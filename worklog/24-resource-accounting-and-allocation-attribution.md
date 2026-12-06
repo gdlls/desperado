@@ -220,6 +220,28 @@
    - `send_shared` 가 뷰어마다 `to_vec()` 하는 하네스 경로는 실제 서버 경로가 아니므로,
      서버 쪽 수치와 분리해서 봐야 한다.
 
+### 6.1 할당 지점 후보 — `encode_update` (코드 확인, 계측은 다음 단계)
+
+`FanOut::run`(`crates/soulshale-server/src/players.rs:99-208`)은 이미 정교하다. 프레임을 아레나에
+한 번 인코딩하고, 같은 뷰어 목록을 공유하는 인접 메시지를 하나의 run 으로 합치고,
+뷰어별 배치는 직전 틱 크기로 용량을 잡는다. 즉 **뷰어 팬아웃 자체는 재사용 구조**다.
+
+남는 할당은 인코딩 앞단이다.
+
+- `soulshale_game::player::encode::encode_update(message, entities) -> Option<Encoded>`
+  (`crates/soulshale-game/src/player/encode.rs:895`), `pub type Encoded = Vec<Arc<SharedPacket>>`
+  (`:28`). **메시지마다 `Vec` 하나, 패킷마다 `Arc<SharedPacket>` 하나(그 안에 본문 `Vec<u8>`)** 를
+  새로 만든다. 200p/200m 은 틱당 16 029 패킷이므로 메시지당 2~3회 할당이면 트래킹의
+  14 951 allocs/tick 과 같은 자릿수가 된다.
+- `FanOut` 은 그 뒤에 `encode_frame(packet.body(), …)` 로 아레나에 **다시** 프레임을 쓴다.
+  즉 본문이 두 번 만들어진다(패킷 본문 → 아레나 프레임).
+
+**다음 단계(계측 → 구현 → A/B)**: `encode_update` 를 호출자 소유의 스크래치 버퍼에 쓰는
+형태로 바꾸거나, `SharedPacket` 을 거치지 않고 아레나에 직접 인코딩하는 경로를 추가한다.
+플러그인 `tap`(`Stage::Broadcast`/`Stage::Receiver`)이 `SharedPacket` 을 요구하므로,
+그 경로와 바닐라 경로를 분리해야 한다. 검증은 `stream_identity`(바이트 동일)와
+이 문서의 할당·CPU 계측으로 한다.
+
 ---
 
 ## 7. 남은 문제 / 아직 측정하지 못한 것
