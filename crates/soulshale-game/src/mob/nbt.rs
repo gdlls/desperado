@@ -622,7 +622,7 @@ pub fn save_orb(core: &EntityRef<'_>, o: &ExperienceOrbData) -> Compound {
     let mut out = Compound::new();
     save_entity(core, &mut out);
     out.insert("fall_distance", o.fall_distance);
-    out.insert("Fire", -1_i16);
+    out.insert("Fire", 0_i16);
     out.insert("Air", 300_i16);
     out.insert("Health", o.health.clamp(0, 32767) as i16);
     out.insert("Age", o.age.min(32767) as i16);
@@ -702,6 +702,11 @@ pub fn save_item(core: &EntityRef<'_>, d: &crate::item_entity::ItemData) -> Comp
     out.insert("Health", d.health);
     out.insert("Age", d.age);
     out.insert("PickupDelay", d.pickup_delay);
+    if let Some(name) = d.custom_name.as_deref()
+        && let Some(tag) = component_tag(name)
+    {
+        out.insert("CustomName", tag);
+    }
     if let Some(t) = d.thrower {
         out.insert("Thrower", uuid_ints(t));
     }
@@ -739,6 +744,7 @@ pub fn load_item(
     d.health = int(tag, "Health").map_or(5, |v| i16::try_from(v).unwrap_or(5));
     d.fire_ticks = int(tag, "Fire").unwrap_or(0).max(0);
     d.target = uuid_key(tag, "Owner");
+    d.custom_name = tag.get("CustomName").and_then(tag_component);
     Some((e, d))
 }
 
@@ -871,7 +877,7 @@ pub fn save_boat(
     let mut out = Compound::new();
     save_entity(core, &mut out);
     out.insert("fall_distance", b.fall_distance);
-    out.insert("Fire", -1_i16);
+    out.insert("Fire", 0_i16);
     out.insert("Air", 300_i16);
     if let Some(name) = b.custom_name.as_deref()
         && let Some(tag) = component_tag(name)
@@ -964,7 +970,7 @@ pub fn save_minecart(core: &EntityRef<'_>, m: &crate::minecart::MinecartData) ->
     let mut out = Compound::new();
     save_entity(core, &mut out);
     out.insert("fall_distance", m.fall_distance);
-    out.insert("Fire", -1_i16);
+    out.insert("Fire", 0_i16);
     out.insert("Air", 300_i16);
     if let Some(name) = m.custom_name.as_deref()
         && let Some(tag) = component_tag(name)

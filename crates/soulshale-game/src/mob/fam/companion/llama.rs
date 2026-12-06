@@ -251,21 +251,7 @@ pub fn spit_tick(t: &mut MissileTick<'_, '_>) {
         hit.is_some() || hit_event(crate::mob::missile::HitWhat::Block(block, at))
     });
     if let Some(target) = hit {
-        // `Projectile.onHit`: a `#redirectable_projectile` it hits flies off along the owner's
-        // look.
-        crate::mob::attack::aim_deflect(t.ents, target, d.owner, d.owner);
-        if let Some(owner) = d.owner.filter(|o| {
-            t.ents.mob(*o).is_some_and(MobData::is_alive) || t.ents.player(*o).is_some()
-        }) {
-            let kind = t.env.types.named("minecraft:spit");
-            let source = crate::mob::combat::entity_source(t.ents, kind, owner, t.id);
-            if crate::mob::combat::hurt(t.level, t.ents, t.env, t.cx, target, source, 1.0) {
-                crate::mob::attack::post_attack_effects(
-                    t.level, t.ents, t.env, t.cx, target, &source,
-                );
-            }
-        }
-        crate::mob::missile::land_event(t.env.out, t.level, t.id, d.owner, None, end);
+        spit_hit(t, d.owner, target, end);
     } else if let Some((block, at)) = block_hit {
         crate::mob::missile::hit_block(t.level, t.cx, t.id, block, at);
         crate::mob::missile::land_event(t.env.out, t.level, t.id, d.owner, Some(block), at);
@@ -299,6 +285,39 @@ pub fn spit_tick(t: &mut MissileTick<'_, '_>) {
             y_head_rot: 0.0,
         });
     }
+}
+
+/// `LlamaSpit.onHitEntity` with `Projectile.onHit` around it: the redirect, 1 spit damage
+/// from a living owner, then `PROJECTILE_LAND` at `at`.
+fn spit_hit(t: &mut MissileTick<'_, '_>, owner: Option<EntityId>, target: EntityId, at: Vec3) {
+    // `Projectile.onHit`: a `#redirectable_projectile` it hits flies off along the owner's
+    // look.
+    crate::mob::attack::aim_deflect(t.ents, target, owner, owner);
+    if let Some(owner) = owner
+        .filter(|o| t.ents.mob(*o).is_some_and(MobData::is_alive) || t.ents.player(*o).is_some())
+    {
+        let kind = t.env.types.named("minecraft:spit");
+        let source = crate::mob::combat::entity_source(t.ents, kind, owner, t.id);
+        if crate::mob::combat::hurt(t.level, t.ents, t.env, t.cx, target, source, 1.0) {
+            crate::mob::attack::post_attack_effects(t.level, t.ents, t.env, t.cx, target, &source);
+        }
+    }
+    crate::mob::missile::land_event(t.env.out, t.level, t.id, owner, None, at);
+}
+
+/// Paper's `Projectile.hitEntity` of llama spit: its hit on `target` at `at`; false for
+/// another kind.
+pub(crate) fn forced_spit_hit(t: &mut MissileTick<'_, '_>, target: EntityId, at: Vec3) -> bool {
+    let Some(owner) = t
+        .ents
+        .missile(t.id)
+        .filter(|d| d.kind == MissileKind::LlamaSpit)
+        .map(|d| d.owner)
+    else {
+        return false;
+    };
+    spit_hit(t, owner, target, at);
+    true
 }
 
 /// Whether a non-air block is in the box (`findBlocksIn(...).filter(!air)`).
@@ -391,19 +410,18 @@ pub fn interact(ix: &mut Interact<'_, '_>) -> Interaction {
 
 /// Whether the llama is leashed to a wandering trader.
 pub fn leashed_to_trader(ents: &Entities, llama: EntityId) -> bool {
-    ents.leashes
-        .get(&llama)
-        .and_then(|&h| ents.store.get(h))
+    ents.leash_holder(llama)
+        .and_then(|h| ents.store.get(h))
         .is_some_and(|e| e.kind() == ids::WANDERING_TRADER)
 }
 
 /// `TraderLlama.maybeDespawn`.
 pub fn trader_despawn(t: &mut Tick<'_, '_>) {
-    let holder = t.ents.leashes.get(&t.id).copied();
+    let holder = t.ents.leash_holder(t.id);
     let to_trader = leashed_to_trader(t.ents, t.id);
     let other_leash = holder.is_some() && !to_trader;
     let one_player =
-        t.ents.riding.passengers_of(t.id).len() == 1 && super::first_player_passenger(t).is_some();
+        t.ents.passengers_of(t.id).len() == 1 && super::first_player_passenger(t).is_some();
     let m = t.mob_ref();
     if m.tame || other_leash || one_player || m.age_locked || m.persistent {
         return;
@@ -445,7 +463,7 @@ fn has_tail(ents: &Entities, id: EntityId) -> bool {
 }
 
 fn leashed(ents: &Entities, id: EntityId) -> bool {
-    ents.leashes.contains_key(&id)
+    ents.is_leashed(id)
 }
 
 /// `firstIsLeashed`.
@@ -546,7 +564,7 @@ pub fn can_use(t: &mut Tick<'_, '_>, g: &mut Goal) -> bool {
         Goal::DefendTrader {
             found, timestamp, ..
         } => {
-            let Some(&holder) = t.ents.leashes.get(&t.id) else {
+            let Some(holder) = t.ents.leash_holder(t.id) else {
                 return false;
             };
             if !t
@@ -615,7 +633,7 @@ pub fn can_continue(t: &mut Tick<'_, '_>, g: &mut Goal) -> bool {
 
 pub fn start(t: &mut Tick<'_, '_>, g: &mut Goal) {
     if let Goal::DefendTrader { timestamp, .. } = g
-        && let Some(holder) = t.ents.leashes.get(&t.id).copied()
+        && let Some(holder) = t.ents.leash_holder(t.id)
         && let Some(m) = t.ents.mob(holder)
         && m.kind == crate::mob::Kind::WanderingTrader
     {
@@ -648,9 +666,8 @@ pub fn tick(t: &mut Tick<'_, '_>, g: &mut Goal) {
         };
         let on_knot = t
             .ents
-            .leashes
-            .get(&t.id)
-            .and_then(|&k| t.ents.store.get(k))
+            .leash_holder(t.id)
+            .and_then(|k| t.ents.store.get(k))
             .is_some_and(|e| e.kind() == ids::LEASH_KNOT);
         if on_knot {
             return;

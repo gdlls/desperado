@@ -14,10 +14,9 @@ pub fn shear_off_all_leash_connections(
     player: Option<EntityId>,
 ) -> bool {
     let mut tied: Vec<EntityId> = ents
-        .leashes
-        .iter()
-        .filter(|(_, h)| **h == id)
-        .map(|(m, _)| *m)
+        .all_leashes()
+        .filter(|&(_, h)| h == id)
+        .map(|(m, _)| m)
         .collect();
     tied.sort_unstable();
     let own = leash_holder(ents, id).is_some();

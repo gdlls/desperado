@@ -24,9 +24,13 @@ use crate::player::encode::DataWriter;
 mod touch;
 pub use touch::player_touch;
 
+mod archetypes;
 mod interact;
+mod paper;
 mod sulfur;
+pub use archetypes::{ArchetypeItems, Archetypes};
 pub use interact::*;
+pub use paper::*;
 pub use sulfur::*;
 
 /// The state of a cube mob.
@@ -60,17 +64,18 @@ pub struct CubeState {
 /// The effects of the archetypes of a sulfur cube's swallowed block (`floatsInLiquids`,
 /// `explosionData`, `contactDamages`, `knockbackModifier`, `soundSettings` and the
 /// bounciness attribute).
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Traits {
     pub floats: bool,
     /// Power, causes fire, fuse.
     pub explosion: Option<(u8, bool, i32)>,
-    /// `sulfur_cube_hot` contact damage of 1.
-    pub hot: bool,
+    /// The archetypes whose contact damage it deals, in registry order (indices into the
+    /// game data's [`Archetypes`]).
+    pub contact: Vec<usize>,
     /// Horizontal and vertical power of a hit.
     pub knockback: (f32, f32),
-    /// The archetype whose hit and push sounds it uses (index into [`ARCHETYPES`]).
-    pub sounds: usize,
+    /// The archetype whose sound settings it uses; `None` for the default ones.
+    pub sounds: Option<usize>,
     pub bounciness: f64,
 }
 
@@ -79,148 +84,13 @@ impl Default for Traits {
         Traits {
             floats: false,
             explosion: None,
-            hot: false,
+            contact: Vec::new(),
             knockback: (0.33, 0.06),
-            sounds: REGULAR,
+            sounds: None,
             bounciness: 0.0,
         }
     }
 }
-
-/// A `minecraft:sulfur_cube_archetype` of Vanilla 26.3 (`SulfurCubeArchetypes.bootstrap`).
-struct Archetype {
-    /// The path of the archetype and of its item tag `#sulfur_cube_archetype/<name>`.
-    name: &'static str,
-    /// `archetype(speed, bounce, friction, drag)`.
-    speed: f32,
-    bounce: f32,
-    friction: f32,
-    drag: f32,
-    buoyant: bool,
-    explosion: Option<(u8, bool, i32)>,
-    hot: bool,
-    knockback: (f32, f32),
-    /// `push_sound_impulse_threshold`, `push_sound_cooldown` (seconds).
-    push_sound: (f32, f32),
-}
-
-const fn archetype(
-    name: &'static str,
-    (speed, bounce, friction, drag): (f32, f32, f32, f32),
-    buoyant: bool,
-    knockback: (f32, f32),
-    push_sound: (f32, f32),
-) -> Archetype {
-    Archetype {
-        name,
-        speed,
-        bounce,
-        friction,
-        drag,
-        buoyant,
-        explosion: None,
-        hot: false,
-        knockback,
-        push_sound,
-    }
-}
-
-/// The archetypes in registry order (the data pack files sorted by name).
-const ARCHETYPES: [Archetype; 12] = [
-    archetype(
-        "bouncy",
-        (2.0, 0.9, 0.3, 0.01),
-        true,
-        (0.4125, 0.105),
-        (0.3, 0.7),
-    ),
-    Archetype {
-        explosion: Some((3, false, 120)),
-        ..archetype(
-            "explosive",
-            (1.0, 0.5, 0.3, 0.3),
-            true,
-            (0.4125, 0.09),
-            (0.1, 0.7),
-        )
-    },
-    archetype(
-        "fast_flat",
-        (1.0, 0.5, 0.2, 0.01),
-        false,
-        (0.9125, 0.09),
-        (0.03, 0.9),
-    ),
-    archetype(
-        "fast_sliding",
-        (-0.5, 0.1, 0.05, 0.01),
-        false,
-        (0.6625, 0.09),
-        (0.05, 1.0),
-    ),
-    archetype(
-        "high_resistance",
-        (-0.7, 0.2, 1.0, 0.01),
-        false,
-        (0.4125, 0.09),
-        (0.03, 0.7),
-    ),
-    Archetype {
-        hot: true,
-        ..archetype(
-            "hot",
-            (1.0, 0.5, 0.3, 0.1),
-            true,
-            (0.4125, 0.09),
-            (0.2, 0.7),
-        )
-    },
-    archetype(
-        "light",
-        (1.0, 1.0, 0.3, 1.8),
-        true,
-        (0.4125, 0.18),
-        (0.2, 0.7),
-    ),
-    archetype(
-        "regular",
-        (1.0, 0.5, 0.3, 0.1),
-        true,
-        (0.4125, 0.09),
-        (0.2, 0.5),
-    ),
-    archetype(
-        "slow_bouncy",
-        (-0.4, 0.6, 0.3, 0.05),
-        false,
-        (0.4125, 0.24),
-        (0.05, 0.5),
-    ),
-    archetype(
-        "slow_flat",
-        (-0.5, 0.4, 0.4, 0.1),
-        false,
-        (0.4125, 0.105),
-        (0.03, 0.9),
-    ),
-    archetype(
-        "slow_sliding",
-        (-0.8, 0.1, 0.05, 0.01),
-        false,
-        (0.4125, 0.09),
-        (0.02, 1.0),
-    ),
-    archetype(
-        "sticky",
-        (2.0, 0.0, 2.0, 0.01),
-        false,
-        (0.4125, 0.09),
-        (0.05, 0.5),
-    ),
-];
-
-/// [`ARCHETYPES`] index of `regular`, whose sounds are the default ones.
-const REGULAR: usize = 7;
 
 impl Default for CubeState {
     fn default() -> Self {
@@ -1014,6 +884,12 @@ fn tempting_player(t: &mut Tick<'_, '_>) -> Option<EntityId> {
     best.map(|(id, _)| id)
 }
 
+/// Paper's `canWander`: whether the cube wanders and jumps on its own (true without a
+/// plugin's change).
+fn wanders(t: &Tick<'_, '_>) -> bool {
+    t.ents.paper(t.id).is_none_or(|p| p.more.cube_wander)
+}
+
 pub fn goal_can_use(t: &mut Tick<'_, '_>, g: &mut Goal) -> bool {
     match g {
         Goal::CubeFloat => {
@@ -1025,14 +901,16 @@ pub fn goal_can_use(t: &mut Tick<'_, '_>, g: &mut Goal) -> bool {
             .target
             .is_some_and(|id| goals::can_attack(t, id)),
         Goal::CubeRandomDirection { .. } => {
+            let wanders = wanders(t);
             let m = t.mob_ref();
-            m.target.is_none()
+            wanders
+                && m.target.is_none()
                 && (t.on_ground()
                     || m.fluids.in_water()
                     || m.fluids.in_lava()
                     || m.effects.has(crate::effect::MobEffect::LEVITATION))
         }
-        Goal::CubeKeepOnJumping => t.ents.vehicle_of(t.id).is_none(),
+        Goal::CubeKeepOnJumping => wanders(t) && t.ents.vehicle_of(t.id).is_none(),
         Goal::SulfurTempt { player, calm_down } => {
             if *calm_down > 0 {
                 *calm_down -= 1;

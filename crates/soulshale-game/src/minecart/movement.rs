@@ -146,7 +146,7 @@ impl Cart<'_, '_> {
 
     /// `isVehicle`.
     pub(super) fn is_vehicle(&self) -> bool {
-        !self.ents.riding.passengers_of(self.id).is_empty()
+        !self.ents.passengers_of(self.id).is_empty()
     }
 
     pub(super) fn conductor(&self, pos: BlockPos) -> bool {
@@ -293,7 +293,7 @@ fn move_along_track(c: &mut Cart<'_, '_>, pos: BlockPos, state: BlockState) {
     let pow = 2.0_f64.min((movement.x * movement.x + movement.z * movement.z).sqrt());
     c.set_velocity(Vec3::new(pow * xd / length, movement.y, pow * zd / length));
     // A player riding the minecart starts it with its movement keys.
-    let rider = c.ents.riding.passengers_of(c.id).first().copied();
+    let rider = c.ents.passengers_of(c.id).first().copied();
     let intent = rider.map_or(Vec3::ZERO, |r| move_intent(c.ents, r));
     if rider.is_some_and(|r| c.ents.player(r).is_some()) && intent.length_sqr() > 0.0 {
         let rider_movement = intent.normalize();
@@ -1114,10 +1114,10 @@ pub(super) fn entity_push(
     za *= pow;
     xa *= f64::from(0.05_f32);
     za *= f64::from(0.05_f32);
-    if ents.riding.passengers_of(this).is_empty() && pushable(chunks, ents, this) {
+    if ents.passengers_of(this).is_empty() && pushable(chunks, ents, this) {
         add_velocity(ents, this, -xa, -za);
     }
-    if ents.riding.passengers_of(other).is_empty() && pushable(chunks, ents, other) {
+    if ents.passengers_of(other).is_empty() && pushable(chunks, ents, other) {
         add_velocity(ents, other, xa, za);
     }
 }

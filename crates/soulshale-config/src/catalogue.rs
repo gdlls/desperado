@@ -40,6 +40,13 @@ rules! {
             /// core with a worker about 90 % of it. 0 = the same priority as the tick threads.
             compute_nice: u8 = "compute-nice", Setting, range = [0, 19], restart = true,
                 vanilla = 10;
+            /// Runs the compute workers at the idle CPU priority (Linux `SCHED_IDLE`) when the
+            /// server may use two cores or more: a tick thread, tick helper or network thread
+            /// that wakes takes a core from a worker at once instead of waiting for the end of the
+            /// worker's time slice. Workers still get every core nobody else wants, so
+            /// generation runs as fast as before on a machine with spare cores. `false`: only
+            /// `compute-nice`. With less than two cores `compute-nice` applies anyway.
+            compute_idle: bool = "compute-idle", Setting, restart = true, vanilla = true;
             /// I/O threads of the network (connections, encryption, compression of outgoing
             /// packets). 0 = one per two cores, at least 2; 1 with less than two cores, so the
             /// tick keeps the only core.
@@ -268,6 +275,23 @@ rules! {
             /// Players stay connected (Linux): the server saves and replaces itself with its
             /// program (`<name>.new` next to it first), which takes them over. Else: `exit-code`.
             keep_players: bool = "keep-players", Setting, vanilla = true;
+        }
+        /// New Soulshale releases: shortly after the start and then once a day the server asks
+        /// GitHub for the list of Soulshale releases
+        /// (`https://api.github.com/repos/hthoene/soulshale/releases`, a plain request with
+        /// `Soulshale/<version>` as its User-Agent; nothing else is sent).
+        updates: UpdateRules = "updates" {
+            /// Say in the console when a newer release is out (once per release). Asks
+            /// `https://api.github.com/repos/hthoene/soulshale/releases` shortly after the start
+            /// and then once a day; nothing is sent but the request, with `Soulshale/<version>`
+            /// as its User-Agent. Off: no request at all.
+            check: bool = "check", Setting, vanilla = true;
+            /// Also download a newer release for the same Minecraft version in the
+            /// background, verified against the checksums the release publishes, as
+            /// `<program>.new` next to the server program: it replaces the program on the next
+            /// start or restart (or at once with `/soulshale restart update`); the previous one
+            /// is kept as `<program>.old`. Never restarts the server by itself. Needs `check`.
+            auto_update: bool = "auto-update", Setting, vanilla = false;
         }
         /// Chunk pregeneration (`/soulshale pregen`).
         pregen: PregenRules = "pregen" {
@@ -683,8 +707,9 @@ rules! {
         bedrock: BedrockRules = "bedrock" {
             /// Accept Bedrock players.
             enabled: bool = "enabled", Setting, restart = true, vanilla = false;
-            /// UDP and TCP port (Bedrock 1.26.60 and newer join over NetherNet, which needs
-            /// both). Bedrock's default is 19132.
+            /// UDP and TCP port (Bedrock 1.26.60 and newer join over NetherNet: UDP, after a
+            /// short handshake over TCP). May be the Java port (`server-port`): the Java listener
+            /// then hands the handshake on. Bedrock's default is 19132.
             port: u16 = "port", Setting, range = [1, 65535], restart = true, vanilla = 19132;
             /// Require an Xbox Live login. Off accepts any identity a client claims: only for
             /// tests on closed networks.
@@ -744,7 +769,9 @@ rules! {
         voice: VoiceRules = "voice" {
             /// Run the voice chat.
             enabled: bool = "enabled", Setting, restart = true, vanilla = false;
-            /// UDP port of the voice chat; -1 = the game port (UDP and TCP may share it).
+            /// UDP port of the voice chat; -1 = the game port (UDP and TCP may share it). Not the
+            /// UDP port of Bedrock (`bedrock.port`, by default the game port on hosting panels):
+            /// then the voice chat stays off with a warning.
             port: i32 = "port", Setting, range = [-1, 65535], restart = true, vanilla = 24454;
             /// Address the voice chat binds to. Empty = `server-ip` (all addresses when that
             /// is empty), `*` = all addresses.

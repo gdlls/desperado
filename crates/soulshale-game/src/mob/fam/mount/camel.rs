@@ -64,7 +64,7 @@ pub fn ai_step(t: &mut Tick<'_, '_>) {
         t.core_mut().mark_data_dirty();
     }
     let eating = camel(t.mob_ref()).is_some_and(|c| c.horse_flags & EATING != 0);
-    let vehicle = !t.ents.riding.passengers_of(t.id).is_empty();
+    let vehicle = !t.ents.passengers_of(t.id).is_empty();
     if !eating && !vehicle && t.mob().random.next_int_bounded(300) == 0 {
         let p = t.block_pos();
         let below = t.level.block(BlockPos::new(p.x, p.y - 1, p.z));
@@ -302,7 +302,7 @@ pub fn after_tick(t: &mut Tick<'_, '_>) {
     }
     let on_ground = t.on_ground();
     let in_liquid = t.mob_ref().fluids.in_water() || t.mob_ref().fluids.in_lava();
-    let passenger = t.ents.riding.vehicle_of(t.id).is_some();
+    let passenger = t.ents.vehicle_of(t.id).is_some();
     let c = camel_mut(t.mob());
     if c.dash && c.dash_cooldown < 50 && (on_ground || in_liquid || passenger) {
         c.dash = false;
@@ -361,7 +361,7 @@ pub fn travel(t: &mut Tick<'_, '_>, input: soulshale_base::Vec3) -> bool {
 /// `CamelMoveControl`: a camel told to move stands up first.
 pub fn move_control(t: &mut Tick<'_, '_>) -> bool {
     let now = t.game_time();
-    let leashed = t.ents.leashes.contains_key(&t.id);
+    let leashed = t.ents.is_leashed(t.id);
     if t.mob_ref().move_ctl.operation == crate::mob::nav::Operation::MoveTo
         && !leashed
         && is_sitting(t.mob_ref())
@@ -375,7 +375,7 @@ pub fn move_control(t: &mut Tick<'_, '_>) -> bool {
 
 /// `CamelLookControl`: no looking around while ridden.
 pub fn look_control(t: &mut Tick<'_, '_>) -> bool {
-    !t.ents.riding.passengers_of(t.id).is_empty() && is_saddled(t.mob_ref())
+    !t.ents.passengers_of(t.id).is_empty() && is_saddled(t.mob_ref())
 }
 
 /// `customServerAiStep`: the brain and `CamelAi.updateActivity`.
@@ -429,7 +429,7 @@ pub fn interact(ix: &mut Interact<'_, '_>) -> Interaction {
     if crate::mob::animal::is_food(kind, ix.stack.item) {
         return fed_food(ix);
     }
-    let riders = ix.ents.riding.passengers_of(ix.target).len();
+    let riders = ix.ents.passengers_of(ix.target).len();
     if riders < 2 && !baby {
         // `doPlayerRide`: no more eating (camels never stand), the player turns the camel's
         // way, then gets on.

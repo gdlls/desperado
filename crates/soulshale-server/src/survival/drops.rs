@@ -99,6 +99,29 @@ pub(super) fn spawn_drops(
             );
             entities.spawned(level, id, soulshale_abi::spawn_reason::DEFAULT, 0);
         }
+        if let Effect::DyingPose(id) = *effect {
+            soulshale_game::gameplay_actions::pose_changed(
+                entities,
+                id,
+                soulshale_world::entity::Pose::Dying,
+            );
+        }
+        if let Effect::DeathStats(id) = *effect {
+            soulshale_game::gameplay_events::fire_player_stats(entities, id);
+        }
+    }
+    // Where Paper's tracker sends the motion: after the deaths.
+    for effect in effects {
+        if let Effect::DyingVelocity { player, velocity } = *effect {
+            soulshale_game::survival::player::velocity::dying_velocity(entities, player, velocity);
+        }
+    }
+    // Then the dead player's `broadcastChanges`: the slots its drops emptied
+    // (`PlayerInventorySlotChangeEvent`), before its equipment check.
+    for effect in effects {
+        if let Effect::DeathStats(id) = *effect {
+            soulshale_game::player::sync_inventory(entities, id);
+        }
     }
 }
 
@@ -111,15 +134,17 @@ pub(super) fn award_experience(
     network_ids: &soulshale_world::entity::NetworkIds,
     random: &mut LegacyRandom,
 ) {
-    if let Effect::Experience { pos, amount } = *effect {
-        soulshale_game::experience_orb::award_in(
-            entities,
-            level,
-            network_ids,
-            random,
-            pos,
-            Vec3::default(),
-            amount,
-        );
+    if let Effect::Experience { pos, amount, cause } = *effect {
+        entities.with_orb_cause(cause, |entities| {
+            soulshale_game::experience_orb::award_in(
+                entities,
+                level,
+                network_ids,
+                random,
+                pos,
+                Vec3::default(),
+                amount,
+            );
+        });
     }
 }

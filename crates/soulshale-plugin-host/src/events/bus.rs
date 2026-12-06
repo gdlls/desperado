@@ -155,6 +155,17 @@ impl Events {
             .is_some_and(|m| m.load(Ordering::Relaxed) & (1 << (kind % 64)) != 0)
     }
 
+    /// Whether `ok` holds for the plugin of every subscription.
+    pub(crate) fn all_subscribers(&self, ok: impl Fn(u32) -> bool) -> bool {
+        let table = self.table.load();
+        table
+            .kinds
+            .iter()
+            .chain(&table.custom)
+            .flat_map(|list| list.iter())
+            .all(|s| ok(s.plugin))
+    }
+
     /// The subscribers of a slot.
     pub(crate) fn list(&self, slot: Slot) -> Option<Arc<[Subscriber]>> {
         self.table.load().list(slot).cloned()

@@ -216,4 +216,8 @@ impl DataHost for HostCall<'_> {
     fn key_name(&self, key: Key) -> Result<String> {
         keys::require(key).map(str::to_owned)
     }
+
+    fn modify_registry(&self, spec: &RegistryModifierSpec) -> Result<()> {
+        self.inner.add_registry_modifier(self.plugin, spec)
+    }
 }

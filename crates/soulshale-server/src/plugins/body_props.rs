@@ -43,7 +43,11 @@ fn stuck(ents: &Entities, id: EntityId) -> Result<StuckArrows> {
         return Ok(p.survival.arrows);
     }
     if ents.mob(id).is_some() {
-        return Ok(ents.stuck_arrows.get(&id).copied().unwrap_or_default());
+        return Ok(ents
+            .part_of(id)
+            .and_then(|p| p.stuck_arrows.get(&id))
+            .copied()
+            .unwrap_or_default());
     }
     Err(status::INVALID_ARGUMENT)
 }
@@ -212,9 +216,10 @@ fn set_stuck(ents: &mut Entities, id: EntityId, p: u32, v: &Value) -> Result<()>
     if let Some(player) = ents.player_mut(id) {
         player.survival.arrows = stuck_now;
     } else if stuck_now.is_empty() {
-        ents.stuck_arrows.remove(&id);
-    } else {
-        ents.stuck_arrows.insert(id, stuck_now);
+        ents.part_of_mut(id)
+            .and_then(|p| p.stuck_arrows.remove(&id));
+    } else if let Some(part) = ents.part_of_mut(id) {
+        part.stuck_arrows.insert(id, stuck_now);
     }
     let mut entity = ents.store.get_mut(id).ok_or(status::NOT_FOUND)?;
     entity.mark_data_dirty();

@@ -103,7 +103,10 @@ fn set_decor_flag(entities: &mut Entities, id: EntityId, key: &str, on: bool) ->
 fn portal_cooldown(entities: &Entities, id: EntityId) -> i32 {
     match entities.player(id) {
         Some(p) => p.survival.portal.cooldown,
-        None => entities.portals.get(&id).map_or(0, |p| p.cooldown),
+        None => entities
+            .part_of(id)
+            .and_then(|p| p.portals.get(&id))
+            .map_or(0, |p| p.cooldown),
     }
 }
 
@@ -138,6 +141,13 @@ pub(super) fn entity_get(w: &impl ReadWorld, entity: u128, prop: u32) -> Result<
         v2_prop::GLIDING => return Ok(flag(flags.contains(EntityFlags::FALL_FLYING))),
         v2_prop::SWIMMING => return Ok(flag(flags.contains(EntityFlags::SWIMMING))),
         p::PORTAL_COOLDOWN => return Ok(f64::from(portal_cooldown(entities, id))),
+        p::FALL_DISTANCE => {
+            // The acting player in the events of its own packets (NoCheatPlus compares it
+            // with its own in every move event).
+            if let Some(lent) = lent_player(w, entities, id, entity) {
+                return Ok(lent.fall_distance);
+            }
+        }
         _ => {}
     }
     if let Some(key) = decor_key(prop)
@@ -171,8 +181,9 @@ pub(super) fn entity_get(w: &impl ReadWorld, entity: u128, prop: u32) -> Result<
                     .map_or(0, |u| u.duration.saturating_sub(u.ticks)),
             ),
             p::ITEM_USE_START | p::ITEM_USE_END => 0.0,
-            // Players here are never silent, invulnerable as an entity or name-tagged.
-            p::SILENT | p::INVULNERABLE | p::CUSTOM_NAME_VISIBLE => 0.0,
+            // Players here are never silent or invulnerable as an entity.
+            p::SILENT | p::INVULNERABLE => 0.0,
+            p::CUSTOM_NAME_VISIBLE => flag(flags.contains(EntityFlags::NAME_VISIBLE)),
             _ => return Err(status::INVALID_ARGUMENT),
         });
     }
@@ -195,8 +206,9 @@ pub(super) fn entity_get(w: &impl ReadWorld, entity: u128, prop: u32) -> Result<
             p::ITEM_USE_HAND if m.using_item >= 0 => f64::from(hand::MAIN),
             p::ITEM_USE_HAND => -1.0,
             p::ITEM_USE_END => 0.0,
-            // Mobs here keep neither flag: none is invulnerable or shows its name always.
-            p::INVULNERABLE | p::CUSTOM_NAME_VISIBLE => 0.0,
+            // Mobs here keep no invulnerable flag.
+            p::INVULNERABLE => 0.0,
+            p::CUSTOM_NAME_VISIBLE => flag(flags.contains(EntityFlags::NAME_VISIBLE)),
             _ => return Err(status::INVALID_ARGUMENT),
         });
     }
@@ -286,11 +298,14 @@ pub(super) fn entity_set(
     match prop {
         // `setNoGravity`, `setInvisible`: the shared flags (an invisibility effect sets the
         // latter again when the effects change, as in Vanilla).
-        p::NO_GRAVITY | p::INVISIBLE => {
-            let bit = if prop == p::NO_GRAVITY {
-                EntityFlags::NO_GRAVITY
-            } else {
-                EntityFlags::INVISIBLE
+        // `setCustomNameVisible` of a player or mob: the flag its data and NBT show.
+        p::NO_GRAVITY | p::INVISIBLE | p::CUSTOM_NAME_VISIBLE
+            if prop != p::CUSTOM_NAME_VISIBLE || is_player || is_mob =>
+        {
+            let bit = match prop {
+                p::NO_GRAVITY => EntityFlags::NO_GRAVITY,
+                p::INVISIBLE => EntityFlags::INVISIBLE,
+                _ => EntityFlags::NAME_VISIBLE,
             };
             let mut e =
                 w.0.entities_mut()
@@ -318,11 +333,16 @@ pub(super) fn entity_set(
             return Ok(());
         }
         p::PORTAL_COOLDOWN => {
-            let cooldown = whole(value, 0..=i32::MAX)?;
+            // Vanilla's field is any int: a negative cooldown counts as none
+            let cooldown = whole(value, i32::MIN..=i32::MAX)?;
             let entities = w.0.entities_mut();
             match entities.player_mut(id) {
                 Some(player) => player.survival.portal.cooldown = cooldown,
-                None => entities.portals.entry(id).or_default().cooldown = cooldown,
+                None => {
+                    if let Some(part) = entities.part_of_mut(id) {
+                        part.portals.entry(id).or_default().cooldown = cooldown;
+                    }
+                }
             }
             return Ok(());
         }
@@ -373,7 +393,7 @@ fn set_player(
             s.fall_distance = value;
             return Ok(());
         }
-        p::SILENT | p::INVULNERABLE | p::CUSTOM_NAME_VISIBLE => return Err(status::UNSUPPORTED),
+        p::SILENT | p::INVULNERABLE => return Err(status::UNSUPPORTED),
         _ => return Err(status::INVALID_ARGUMENT),
     }
     if let Some(mut e) = entities.store.get_mut(id) {
@@ -447,7 +467,29 @@ fn set_mob(w: &mut PluginWorld<'_>, id: EntityId, prop: u32, value: f64, on: boo
     use entity_prop as p;
     if prop == p::HEALTH && value == 0.0 {
         let dimension = w.0.dimension().to_owned();
-        crate::commands::kill_any(w.0.level_mut(), w.1, &dimension, id);
+        let dragon =
+            w.0.entities()
+                .mob(id)
+                .is_some_and(|m| m.kind == soulshale_game::mob::Kind::EnderDragon);
+        if dragon {
+            crate::commands::kill_any(w.0.level_mut(), w.1, &dimension, id);
+            return Ok(());
+        }
+        // CraftBukkit: `setHealth(0)`, then `die(generic)` at once (no damage, as Paper).
+        let source =
+            soulshale_game::survival::damage::DamageSource::of(w.1.level.damage_types.generic);
+        crate::survival::WorldSurvival::with_entities(
+            w.0.level_mut(),
+            w.1,
+            &dimension,
+            |level, ents, e, cx| {
+                match ents.mob_mut(id) {
+                    Some(m) if !m.is_dead_or_dying() => m.health = 0.0,
+                    _ => return,
+                }
+                soulshale_game::mob::combat::blame_and_die(level, ents, e, cx, id, source);
+            },
+        );
         return Ok(());
     }
     let entities = w.0.entities_mut();
@@ -496,7 +538,7 @@ fn set_mob(w: &mut PluginWorld<'_>, id: EntityId, prop: u32, value: f64, on: boo
             m.tick_count = whole(value, 0..=i32::MAX)?;
             data_changed = false;
         }
-        p::INVULNERABLE | p::CUSTOM_NAME_VISIBLE => return Err(status::UNSUPPORTED),
+        p::INVULNERABLE => return Err(status::UNSUPPORTED),
         _ => return Err(status::INVALID_ARGUMENT),
     }
     if data_changed && let Some(mut e) = entities.store.get_mut(id) {
@@ -516,6 +558,9 @@ fn name_slot(entities: &mut Entities, id: EntityId) -> Option<&mut Option<Box<[u
     if entities.boat(id).is_some() {
         return entities.boat_mut(id).map(|b| &mut b.custom_name);
     }
+    if entities.item(id).is_some() {
+        return entities.item_mut(id).map(|i| &mut i.custom_name);
+    }
     entities.minecart_mut(id).map(|c| &mut c.custom_name)
 }
 
@@ -529,6 +574,9 @@ fn name_of(entities: &Entities, id: EntityId) -> Option<&[u8]> {
     if let Some(b) = entities.boat(id) {
         return b.custom_name.as_deref();
     }
+    if let Some(i) = entities.item(id) {
+        return i.custom_name.as_deref();
+    }
     entities.minecart(id)?.custom_name.as_deref()
 }
 
@@ -541,7 +589,7 @@ pub(super) fn entity_name(w: &impl ReadWorld, entity: u128) -> Result<Option<Str
         .map(|tag| Component::from_nbt(&tag).to_json_string()))
 }
 
-/// `setCustomName`: mobs, decorations, boats and minecarts keep one.
+/// `setCustomName`: mobs, decorations, boats, minecarts and item entities keep one.
 pub(super) fn set_entity_name(
     w: &mut PluginWorld<'_>,
     entity: u128,
@@ -575,7 +623,6 @@ pub(super) fn passengers(w: &impl ReadWorld, entity: u128) -> Result<Vec<u128>> 
     let entities = w.entities()?;
     let id = any_entity(entities, entity)?;
     Ok(entities
-        .riding
         .passengers_of(id)
         .iter()
         .filter_map(|&p| entities.store.get(p).map(|e| e.uuid()))
@@ -597,7 +644,9 @@ pub(super) fn mount(w: &mut PluginWorld<'_>, passenger: u128, vehicle: u128) -> 
     let entities = w.0.entities();
     let t = any_entity(entities, passenger)?;
     let v = any_entity(entities, vehicle)?;
-    if crate::commands::mount_refusal(entities, t, v).is_some() {
+    // Plugins may seat entities on players (`startRiding(vehicle, true)`); only `/ride` refuses
+    // player vehicles.
+    if entities.player(v).is_none() && crate::commands::mount_refusal(entities, t, v).is_some() {
         return Err(status::INVALID_ARGUMENT);
     }
     let dimension = w.0.dimension().to_owned();

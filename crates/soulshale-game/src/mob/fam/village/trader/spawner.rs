@@ -178,7 +178,7 @@ fn spawn(level: &mut Level, s: &mut TraderSpawner, input: &TraderInput<'_>) -> b
             let mut llama = MobData::new(Kind::TraderLlama, crate::mob::new_entity_seed());
             let llama_id = spawn_event(level, input, &mut llama, lpos);
             // `setLeashedTo(trader, true)`.
-            level.entities.leashes.insert(llama_id, trader_id);
+            level.entities.set_leash(llama_id, trader_id);
         }
     }
     if let Some(m) = level.entities.mob_mut(trader_id) {

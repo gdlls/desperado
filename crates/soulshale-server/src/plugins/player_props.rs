@@ -223,8 +223,24 @@ pub(super) fn player_set(
         player_prop::PLAYER_TIME_FIXED => return set_player_time(w, id, false, value),
         player_prop::PLAYER_WEATHER => return set_player_weather(w, id, value),
         player_prop::HEALTH if value == 0.0 => {
+            // CraftBukkit: `die(generic)` at once, no damage (Paper's death event without one).
             let dimension = w.0.dimension().to_owned();
-            crate::commands::kill_any(w.0.level_mut(), w.1, &dimension, id);
+            let level = w.0.level_mut();
+            let mut events = Vec::new();
+            let mut random = level.lend_random();
+            crate::survival::WorldSurvival::die(
+                &mut level.entities,
+                Some(&level.chunks),
+                &mut random,
+                w.1,
+                &dimension,
+                id,
+                &mut events,
+            );
+            level.restore_random(random);
+            for (event, pos, context) in events {
+                level.game_event(event, pos, context);
+            }
             return Ok(());
         }
         player_prop::MAX_HEALTH => return Err(status::INVALID_ARGUMENT),

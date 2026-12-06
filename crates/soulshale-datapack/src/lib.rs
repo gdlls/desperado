@@ -19,7 +19,8 @@ use std::fmt;
 use std::path::PathBuf;
 
 pub use loader::{
-    DynamicRegistry, Entry, LoadedPacks, OpenedPack, Tags, load, load_opened, load_tags_of,
+    DynamicRegistry, Entry, LoadedPacks, OpenedPack, RegistryModifier, Tags, load, load_opened,
+    load_opened_with, load_tags_of,
 };
 
 /// Errors of fetching and loading data packs.

@@ -1,9 +1,11 @@
 //! Connections by their number (the packet tap's `connection`), for plugins that talk to a
 //! connection in any state: protocol translators that answer in the server's place before the
-//! login, and configuration tasks that keep a client in configuration.
+//! login, configuration tasks that keep a client in configuration, and identity plugins that
+//! give a logging-in connection its profile (Floodgate).
 
 use crate::outbound::Outbound;
 use crate::player::Injector;
+use soulshale_protocol::types::GameProfile;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, PoisonError};
 use tokio::sync::Notify;
@@ -77,11 +79,55 @@ impl Holds {
     }
 }
 
+/// The profile a plugin gives a connection before the server handles its login hello.
+#[derive(Debug)]
+pub(crate) struct LoginProfile(Mutex<Slot>);
+
+#[derive(Debug)]
+enum Slot {
+    /// The hello is not handled yet; the profile a plugin gave so far.
+    Open(Option<GameProfile>),
+    /// The hello is handled, or proxy forwarding gives the identities.
+    Closed,
+}
+
+impl LoginProfile {
+    /// Open while the hello is not handled; `closed` refuses every profile (proxy forwarding).
+    pub(crate) fn new(closed: bool) -> Arc<Self> {
+        Arc::new(Self(Mutex::new(if closed {
+            Slot::Closed
+        } else {
+            Slot::Open(None)
+        })))
+    }
+
+    fn set(&self, profile: GameProfile) -> Result<(), ConnectionError> {
+        let mut slot = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        match &mut *slot {
+            Slot::Open(given) => {
+                *given = Some(profile);
+                Ok(())
+            }
+            Slot::Closed => Err(ConnectionError::WrongPhase),
+        }
+    }
+
+    /// The server handles the hello: the profile a plugin gave, if any; later ones are refused.
+    pub(crate) fn close(&self) -> Option<GameProfile> {
+        let mut slot = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        match std::mem::replace(&mut *slot, Slot::Closed) {
+            Slot::Open(given) => given,
+            Slot::Closed => None,
+        }
+    }
+}
+
 /// What a plugin reaches of one open connection.
 struct Entry {
     out: Outbound,
     injector: Injector,
     holds: Arc<Holds>,
+    login: Arc<LoginProfile>,
 }
 
 /// The open connections by number. Cheap to clone.
@@ -101,6 +147,7 @@ impl Connections {
         out: Outbound,
         injector: Injector,
         holds: Arc<Holds>,
+        login: Arc<LoginProfile>,
     ) {
         self.0
             .lock()
@@ -111,6 +158,7 @@ impl Connections {
                     out,
                     injector,
                     holds,
+                    login,
                 },
             );
     }
@@ -165,6 +213,17 @@ impl Connections {
     /// Keeps the connection in configuration until `plugin` releases it.
     pub fn hold_configuration(&self, plugin: u32, connection: u64) -> Result<(), ConnectionError> {
         self.with(connection, |e| e.holds.hold(plugin))
+    }
+
+    /// Gives the connection the profile it logs in with, past authentication; the last call
+    /// before the server handles the login hello wins. [`ConnectionError::WrongPhase`] after
+    /// the hello and while proxy forwarding gives identities.
+    pub fn set_login_profile(
+        &self,
+        connection: u64,
+        profile: GameProfile,
+    ) -> Result<(), ConnectionError> {
+        self.with(connection, |e| e.login.set(profile))
     }
 
     /// Releases `plugin`'s hold on the connection; nothing when it holds none.

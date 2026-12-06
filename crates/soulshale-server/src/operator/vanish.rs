@@ -158,8 +158,7 @@ fn refresh(global: &Global, uuid: u128, vanished: bool) {
         global.run_in_world(world, move |w| {
             let entities = w.entities_mut();
             let ids: Vec<(soulshale_world::entity::EntityId, u128)> = entities
-                .players
-                .iter()
+                .all_players()
                 .filter_map(|(id, _)| entities.store.get(id).map(|e| (id, e.uuid())))
                 .collect();
             for (id, player_uuid) in ids {

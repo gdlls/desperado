@@ -321,6 +321,38 @@ impl GeneratorFailure {
 }
 
 impl PluginHost {
+    /// A stand-in for the plugin generator `generator` (`<name>:<id>`) of an existing world
+    /// that is not there (its plugin did not load, or created none): failed from the start, so
+    /// the world loads its saved chunks but generates none, and operators and `/plugins` are
+    /// told like for a generator that failed (#763). `what` says why it is missing.
+    pub fn missing_generator(
+        &self,
+        world: &WorldInfo,
+        generator: &str,
+        what: String,
+    ) -> Arc<dyn ChunkGenerator> {
+        let mut parts = generator.split(':');
+        let host = parts.next().unwrap_or_default().to_owned();
+        let plugin = parts
+            .next()
+            .filter(|p| !p.is_empty())
+            .map_or_else(|| host.clone(), str::to_owned);
+        self.inner
+            .generator_failures
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(GeneratorFailure {
+                plugin,
+                host,
+                world: world.dimension.clone(),
+                what,
+            });
+        Arc::new(MissingGenerator {
+            host: Arc::clone(&self.inner),
+            world: world.clone(),
+        })
+    }
+
     /// The plugin world generators that failed and whose worlds are still loaded, in the
     /// order they failed.
     pub fn generator_failures(&self) -> Vec<GeneratorFailure> {
@@ -798,6 +830,43 @@ impl ChunkGenerator for PluginGenerator {
 
     fn failed(&self) -> bool {
         self.broken.load(Ordering::Acquire)
+    }
+}
+
+/// [`PluginHost::missing_generator`].
+struct MissingGenerator {
+    host: Arc<Inner>,
+    world: WorldInfo,
+}
+
+impl std::fmt::Debug for MissingGenerator {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("MissingGenerator")
+            .field("world", &self.world.dimension)
+            .finish_non_exhaustive()
+    }
+}
+
+impl ChunkGenerator for MissingGenerator {
+    fn new_chunk(&self, pos: ChunkPos) -> ProtoChunk {
+        ProtoChunk::empty(pos, &self.world)
+    }
+
+    fn generate(&self, _: ChunkStatus, _: &mut [ProtoChunk], _: &mut Neighbours<'_>) {}
+
+    fn failed(&self) -> bool {
+        true
+    }
+}
+
+impl Drop for MissingGenerator {
+    fn drop(&mut self) {
+        let world = &self.world.dimension;
+        self.host
+            .generator_failures
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .retain(|f| f.world != *world);
     }
 }
 

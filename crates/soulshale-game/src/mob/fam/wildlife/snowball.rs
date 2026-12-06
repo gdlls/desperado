@@ -174,6 +174,7 @@ pub(super) fn fly(t: &mut MissileTick<'_, '_>) -> Flight {
     // `applyEffectsFromBlocks`: End gateways and bubble columns on the way.
     crate::portal::enter_portals(t.level, t.ents, t.id, &mut t.cx.gateways);
     bubble_columns(t.level, t.ents, t.env.random, t.cx, t.id, Some(pos), drag);
+    crate::mob::missile::shoot_after_move(t);
     // `Projectile.checkLeftOwner`, after the move.
     if !left {
         let Some(e) = t.ents.store.get(t.id) else {
@@ -274,6 +275,17 @@ pub(super) fn tick(t: &mut MissileTick<'_, '_>) {
     let Flight::Hit(target, block, at) = fly(t) else {
         return;
     };
+    snowball_hit(t, owner, target, block, at);
+}
+
+/// A snowball's `onHit`: blazes take 3 damage, everything else a damage-free hit; it breaks.
+fn snowball_hit(
+    t: &mut MissileTick<'_, '_>,
+    owner: Option<EntityId>,
+    target: Option<EntityId>,
+    block: Option<soulshale_base::BlockPos>,
+    at: Vec3,
+) {
     if let Some(target) = target {
         let source = thrown_source(t, owner);
         let damage = if t.ents.mob(target).is_some_and(|m| m.kind == Kind::Blaze) {
@@ -293,14 +305,38 @@ pub(super) fn tick(t: &mut MissileTick<'_, '_>) {
     }
 }
 
+/// Paper's `Projectile.hitEntity` of a snowball, egg, experience bottle or ender pearl: its
+/// `onHit` on `target` at `at` (where it stays); false for another kind.
+pub(crate) fn forced_hit(t: &mut MissileTick<'_, '_>, target: EntityId, at: Vec3) -> bool {
+    let Some((kind, owner)) = t.ents.missile(t.id).map(|d| (d.kind, d.owner)) else {
+        return false;
+    };
+    match kind {
+        MissileKind::Snowball | MissileKind::Egg | MissileKind::ExperienceBottle => {
+            // `Projectile.onHit`: a `#redirectable_projectile` it hits flies off along the
+            // owner's look.
+            crate::mob::attack::aim_deflect(t.ents, target, owner, owner);
+            if kind == MissileKind::Snowball {
+                snowball_hit(t, owner, Some(target), None, at);
+            } else {
+                egg_or_bottle_hit(t, kind, owner, Some(target), None, at, None);
+            }
+            true
+        }
+        MissileKind::EnderPearl => super::ender_pearl::forced_hit(t, target, at),
+        _ => false,
+    }
+}
+
 /// The break particles of a thrown item (entity event 3).
 fn break_event(t: &mut MissileTick<'_, '_>) {
     if let Some(e) = t.ents.store.get(t.id) {
         let network_id = e.network_id().0;
         let id = t.id;
-        t.env.out.push(crate::survival::Effect::Tracking {
+        // The projectile is discarded right after: the packet goes where it was.
+        t.env.out.push(crate::survival::Effect::TrackingAt {
             entity: id,
-            with_self: false,
+            pos: e.pos(),
             packet: soulshale_protocol::SharedPacket::of(
                 &soulshale_protocol::packets::play::clientbound::EntityEvent {
                     entity_id: network_id,
@@ -416,6 +452,19 @@ fn tick_egg_or_bottle(t: &mut MissileTick<'_, '_>) {
     let Flight::Hit(target, block, hit_at) = fly(t) else {
         return;
     };
+    egg_or_bottle_hit(t, kind, owner, target, block, hit_at, before);
+}
+
+/// `onHit` of an egg (the chicks) or an experience bottle (the experience); it is gone.
+fn egg_or_bottle_hit(
+    t: &mut MissileTick<'_, '_>,
+    kind: MissileKind,
+    owner: Option<EntityId>,
+    target: Option<EntityId>,
+    block: Option<soulshale_base::BlockPos>,
+    hit_at: Vec3,
+    before: Option<(Vec3, Vec3)>,
+) {
     let Some((at, velocity)) = t.core().map(|e| (e.pos(), e.velocity())) else {
         return;
     };
@@ -510,15 +559,27 @@ fn tick_egg_or_bottle(t: &mut MissileTick<'_, '_>) {
             _ => velocity * -1.0,
         };
         let network_ids = std::sync::Arc::clone(t.level.network_ids_arc());
-        crate::experience_orb::award_in(
-            t.ents,
-            Some(t.level),
-            &network_ids,
-            t.env.random,
-            at,
-            direction,
-            amount,
+        // Paper's cause: the bottle, thrown by its owner.
+        let uuid =
+            |id: Option<EntityId>| id.and_then(|i| t.ents.store.get(i)).map_or(0, |e| e.uuid());
+        let owner = t.ents.missile(t.id).and_then(|d| d.owner);
+        let cause = crate::paper_more::orb_cause(
+            soulshale_abi::v2::entities::xp_orb_reason::EXP_BOTTLE,
+            uuid(Some(t.id)),
+            uuid(owner),
         );
+        let (level, random) = (t.level, &mut *t.env.random);
+        t.ents.with_orb_cause(cause, |ents| {
+            crate::experience_orb::award_in(
+                ents,
+                Some(level),
+                &network_ids,
+                random,
+                at,
+                direction,
+                amount,
+            );
+        });
     }
     if let Some(d) = t.data() {
         d.random_state = random.state();

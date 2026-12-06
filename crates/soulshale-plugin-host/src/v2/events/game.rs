@@ -90,6 +90,7 @@ fn player(e: &mut GameEvent<'_>, text: &TextSlot, c: &mut bool, conv: &mut Conv,
                     flags: e.flags
                 }
             );
+            e.from = from_location(r.from);
             e.to = from_location(r.to);
         }
         k::PLAYER_TELEPORT => {
@@ -783,7 +784,9 @@ fn world(e: &mut GameEvent<'_>, c: &mut bool, conv: &mut Conv, h: Handlers<'_>) 
                 e2::WeatherChangeEvent {
                     world,
                     to: e.cause,
-                    from: count(e.extra)
+                    from: count(e.extra),
+                    cause: u32::try_from(e.value).unwrap_or(0),
+                    thunder: e.flags
                 }
             );
         }

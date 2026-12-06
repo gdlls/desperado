@@ -8,9 +8,11 @@
 //! the `debug` helpers) becomes an egg variable named like its `SOULSHALE_<KEY>` override. The
 //! curated [`ESSENTIALS`] come first, in their order and with plain names; every other variable
 //! follows, grouped by area ([`AREAS`]) with the area as name prefix. The simple egg holds only
-//! [`SIMPLE`]; what it leaves out keeps the profile's value. Rule variables keep the
-//! profile's value until a value is entered in the panel: text fields stay empty, dropdowns of
-//! booleans and enumerations offer `default` (both are ignored by the server).
+//! [`SIMPLE`]; what it leaves out keeps the file's or the profile's value. A variable decides
+//! only once a value is entered in the panel: text fields start empty, dropdowns of booleans
+//! and enumerations start at `default` (both are ignored by the server), so `server.properties`
+//! and `soulshale.toml` keep deciding (precedence: panel > file > profile). Only the EULA, the
+//! log level and the ports (from the allocation, in [`STARTUP`]) are always set by the panel.
 //!
 //! How the panels render a variable (Pterodactyl 1.x `VariableBox`, Pelican `StartupVariable`):
 //! the rule `in:true,false` is a switch in Pterodactyl (a dropdown in Pelican), any other `in:`
@@ -23,7 +25,8 @@ use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 use soulshale_config::{
-    PropertyKind, RuleInfo, RuleSet, ServerProperties, ServerRules, ValueType, WorldRules, env_name,
+    KEEP, PropertyKind, RuleInfo, RuleSet, ServerProperties, ServerRules, ValueType, WorldRules,
+    env_name,
 };
 
 use crate::Result;
@@ -67,8 +70,9 @@ const STARTUP: &str = "env SOULSHALE_SERVER_PORT={{SERVER_PORT}} \
 const DONE: &str = ")! For help, type ";
 /// Rule groups that never belong on a hosted server.
 const HIDDEN_GROUPS: &[&str] = &["debug"];
-/// The value of a dropdown that keeps the profile's value (ignored by the server).
-const KEEP: &str = "default";
+/// What an empty `Bedrock: Port` means: [`STARTUP`] fills in the allocation's port.
+const BEDROCK_PORT_EMPTY: &str = "Empty: the server's port, the same number as Java (Java \
+     owns TCP there and hands the Bedrock handshake on).";
 
 /// A variable shown first, with a plain name and a one-sentence description. `key` is a
 /// `server.properties` key, a `soulshale.toml` rule or one of `eula`, `profile`.
@@ -89,11 +93,12 @@ const ESSENTIALS: &[Essential] = &[
     Essential {
         key: "profile",
         name: "Profile",
-        description: "Preset of all technical settings below: paper (the default: behaves \
-                      like a default Paper server), vanilla (reproduces Vanilla behaviour as \
-                      exactly as possible: choose it for exact Vanilla), technical (Vanilla plus \
-                      what technical players need), spigot (its defaults) or performance \
-                      (faster, deviates a little from Vanilla).",
+        description: "Preset of all technical settings below: paper (behaves like a default \
+                      Paper server), vanilla (reproduces Vanilla behaviour as exactly as \
+                      possible: choose it for exact Vanilla), technical (Vanilla plus what \
+                      technical players need), spigot (its defaults) or performance (faster, \
+                      deviates a little from Vanilla). default: the profile in soulshale.toml \
+                      (paper on a new server).",
     },
     Essential {
         key: "motd",
@@ -151,8 +156,10 @@ const ESSENTIALS: &[Essential] = &[
     Essential {
         key: "bedrock.enabled",
         name: "Bedrock Players",
-        description: "Let Bedrock Edition players join, on the server's port (UDP) unless \
-                      \"Bedrock: Port\" says otherwise.",
+        description: "Let Bedrock Edition players join. They use the same port number as \
+                      Java unless \"Bedrock: Port\" is set: over UDP, with a short handshake over \
+                      TCP that the Java listener hands on. Bedrock players enter this port in \
+                      their client (its default is 19132); your host must let UDP through on it.",
     },
 ];
 
@@ -168,8 +175,8 @@ const SIMPLE: &[Essential] = &[
     Essential {
         key: "profile",
         name: "Server Type (Profile)",
-        description: "How the server plays. paper (default): behaves like a default Paper \
-                      server. vanilla: as close to the official Minecraft server as possible; \
+        description: "How the server plays. default: the type saved on the server (paper \
+                      on a new server). paper: behaves like a default Paper server. vanilla: as close to the official Minecraft server as possible; \
                       choose it for exact Vanilla behaviour. performance: faster with many \
                       players, a few small differences to Vanilla. spigot: behaves like a \
                       Spigot server. technical: like Vanilla, with extras for technical players.",
@@ -234,7 +241,30 @@ const SIMPLE: &[Essential] = &[
         key: "bedrock.enabled",
         name: "Bedrock Players",
         description: "Switch on to let players of Minecraft Bedrock Edition (phones, consoles, \
-                      Windows) join on the same port.",
+                      Windows) join. They use the same port number as Java, over UDP (unless \
+                      Bedrock Port is set). Bedrock players enter this port in their client \
+                      (the default there is 19132); your host must let UDP through on it.",
+    },
+    Essential {
+        key: "bedrock.port",
+        name: "Bedrock Port",
+        description: "Leave empty to use the same port number as Java. Or enter the port of a \
+                      second allocation of this server (Network tab), e.g. 19132 so Bedrock \
+                      players need not type a port; Bedrock uses UDP and TCP on it.",
+    },
+    Essential {
+        key: "voice.enabled",
+        name: "Voice Chat",
+        description: "Switch on for proximity voice chat for players with the Simple Voice Chat \
+                      mod. It needs a UDP port of its own: see Voice Chat Port.",
+    },
+    Essential {
+        key: "voice.port",
+        name: "Voice Chat Port",
+        description: "The UDP port of the voice chat. -1 uses the server's port (no extra \
+                      allocation), but not together with Bedrock players on that port: then \
+                      enter the port of a second allocation (Network tab). Empty: 24454, which \
+                      also needs an allocation with that port.",
     },
 ];
 
@@ -365,8 +395,6 @@ struct Entry {
     env: String,
     default: String,
     rules: String,
-    /// A rule's value in the default profile (empty for other variables).
-    preset: String,
 }
 
 /// The egg as pretty JSON with a trailing newline.
@@ -380,7 +408,6 @@ pub fn render(root: &Path, kind: Egg) -> Result<String> {
             env: "SOULSHALE_EULA".to_owned(),
             default: "false".to_owned(),
             rules: "required|string|in:true,false".to_owned(),
-            preset: String::new(),
         },
         Entry {
             key: "profile".to_owned(),
@@ -388,9 +415,8 @@ pub fn render(root: &Path, kind: Egg) -> Result<String> {
             name: "Profile".to_owned(),
             description: String::new(),
             env: "SOULSHALE_PROFILE".to_owned(),
-            default: soulshale_config::Profile::default().name().to_owned(),
-            rules: "required|string|in:vanilla,technical,paper,spigot,performance".to_owned(),
-            preset: String::new(),
+            default: KEEP.to_owned(),
+            rules: format!("required|string|in:{KEEP},vanilla,technical,paper,spigot,performance"),
         },
         Entry {
             key: "log".to_owned(),
@@ -401,45 +427,53 @@ pub fn render(root: &Path, kind: Egg) -> Result<String> {
             env: "SOULSHALE_LOG".to_owned(),
             default: "info".to_owned(),
             rules: "required|string|in:error,warn,info,debug,trace".to_owned(),
-            preset: String::new(),
         },
     ];
 
     let mut defaults = std::collections::BTreeMap::new();
     ServerProperties::default().write_to_map(&mut defaults);
     for info in ServerProperties::INFO.iter().filter(|i| i.panel) {
-        let default = defaults.get(info.key).cloned().unwrap_or_default();
+        // Empty or `default`: server.properties decides.
+        let fixed = matches!(info.kind, PropertyKind::Bool | PropertyKind::Enum(_));
         let rules = match (info.kind, info.range) {
-            (PropertyKind::Bool, _) => "required|string|in:true,false".to_owned(),
+            (PropertyKind::Bool, _) => format!("nullable|string|in:{KEEP},true,false"),
             (PropertyKind::Integer, Some((min, max))) => {
-                format!("required|integer|between:{min},{max}")
+                format!("nullable|integer|between:{min},{max}")
             }
-            (PropertyKind::Integer, None) => "required|integer".to_owned(),
+            (PropertyKind::Integer, None) => "nullable|integer".to_owned(),
             (PropertyKind::Text, _) => "nullable|string".to_owned(),
-            (PropertyKind::Enum(names), _) => format!("required|string|in:{}", names.join(",")),
+            (PropertyKind::Enum(names), _) => {
+                format!("nullable|string|in:{KEEP},{}", names.join(","))
+            }
         };
         let mut description = sentence(info.doc);
         if let Some((min, max)) = info.range {
             description.push_str(&format!(" Range: {min} to {max}."));
         }
-        if default.is_empty() {
-            description.push_str(" Default: empty.");
+        let minecraft = defaults.get(info.key).map_or("", String::as_str);
+        let minecraft = if minecraft.is_empty() {
+            "empty"
         } else {
-            description.push_str(&format!(" Default: {default}."));
-        }
-        if info.kind == PropertyKind::Text {
-            description.push_str(" Empty: the value in server.properties.");
-        }
-        description.push_str(&format!(" server.properties: {}.", info.key));
+            minecraft
+        };
+        let keep = if fixed { KEEP } else { "Empty" };
+        description.push_str(&format!(
+            " {keep}: the value in server.properties (Minecraft's default: {minecraft}). \
+             server.properties: {}.",
+            info.key
+        ));
         entries.push(Entry {
             key: info.key.to_owned(),
             area: "Server".to_owned(),
             name: title(info.key),
             description,
             env: env_name(info.key),
-            default,
+            default: if fixed {
+                KEEP.to_owned()
+            } else {
+                String::new()
+            },
             rules,
-            preset: String::new(),
         });
     }
 
@@ -456,12 +490,7 @@ pub fn render(root: &Path, kind: Egg) -> Result<String> {
             .iter()
             .position(|e| e.key == essential.key)
             .ok_or_else(|| format!("egg: essential {:?} is not a setting", essential.key))?;
-        let mut entry = entries.remove(i);
-        if let Some(choices) = entry.rules.strip_prefix("nullable|string|in:default,") {
-            // A switch or dropdown of its own, starting at the default profile's value.
-            entry.default = entry.preset.clone();
-            entry.rules = format!("required|string|in:{choices}");
-        }
+        let entry = entries.remove(i);
         variables.push(variable(
             essential.name,
             essential.description,
@@ -493,8 +522,10 @@ pub fn render(root: &Path, kind: Egg) -> Result<String> {
              Vanilla in game; fast, multithreaded and low on RAM. A fork of Soulshale \
              (https://github.com/hthoene/soulshale). The startup page shows the \
              essential settings first, then every server.properties and soulshale.toml \
-             setting, grouped by area. For only the basic settings use the egg \
-             \"Desperado (Simple)\". The image (Startup page) picks the Minecraft version; the default \
+             setting, grouped by area. A value entered here overrides server.properties and \
+             soulshale.toml at every start (the files keep their own value, the console names \
+             each override); empty or \"default\" lets the files decide. For only the basic \
+             settings use the egg \"Desperado (Simple)\". The image (Startup page) picks the Minecraft version; the default \
              \"Latest Minecraft\" always runs the newest release (the newest beta while no \
              release exists) and follows new versions on the next restart, other new versions \
              appear after re-importing this egg. https://github.com/gdlls/desperado",
@@ -504,7 +535,9 @@ pub fn render(root: &Path, kind: Egg) -> Result<String> {
             "Desperado: a Minecraft Java Edition server that plays exactly like the official \
              one, but is faster and needs less memory. A fork of Soulshale \
              (https://github.com/hthoene/soulshale). This egg shows only the basic \
-             settings; everything else uses the defaults of the chosen server type. For every \
+             settings; everything else uses the defaults of the chosen server type. A value \
+             entered here wins over server.properties at every start; empty or \"default\" \
+             lets the file decide. For every \
              setting use the egg \"Desperado\" (servers can switch between the two). The image (Startup page) picks the Minecraft version; the default \
              \"Latest Minecraft\" always runs the newest release (the newest beta while no \
              release exists) and follows new versions on the next restart, other new versions \
@@ -702,11 +735,15 @@ fn rule_entries<R: RuleSet>(entries: &mut Vec<Entry>, scope: &str) {
         if let Some(keyword) = info.value.keyword {
             description.push_str(&format!(" Also accepts {keyword}."));
         }
-        let keep = if fixed { KEEP } else { "Empty" };
-        description.push_str(&format!(
-            " {keep}: the profile's value ({profile} profile: {shown}). soulshale.toml: {}.",
-            info.key
-        ));
+        let keep = if info.key == "bedrock.port" {
+            BEDROCK_PORT_EMPTY.to_owned()
+        } else {
+            let keep = if fixed { KEEP } else { "Empty" };
+            format!(
+                "{keep}: soulshale.toml decides, else the profile ({profile} profile: {shown})."
+            )
+        };
+        description.push_str(&format!(" {keep} soulshale.toml: {}.", info.key));
         let (area, sub) = info.group.split_once('.').unwrap_or((info.group, ""));
         let name = if sub.is_empty() {
             title(info.name)
@@ -725,7 +762,6 @@ fn rule_entries<R: RuleSet>(entries: &mut Vec<Entry>, scope: &str) {
                 String::new()
             },
             rules: rule_rules(info),
-            preset: shown,
         });
     }
 }

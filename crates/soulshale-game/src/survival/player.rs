@@ -64,13 +64,18 @@ use client_travel::{handle_on_climbable, server_step, travel_motion};
 use freeze::{player_can_freeze, tick_freezing};
 mod lend;
 pub use lend::{LendSpares, PlayerLend, regain, with_player};
-use lend::{event_world, lend_world};
+use lend::{event_world, exhaust_now, fire_stats, lend_world};
 mod body;
 use body::exhaustion_events;
 use body::hurt_armor;
 use body::update_swimming;
+mod direct_death;
+use direct_death::player_sound;
+mod enchanted;
+use enchanted::{immune_to_damage, protection, protection_preview};
+mod kept;
 mod totem;
-use totem::use_totem;
+pub mod velocity;
 
 pub mod entity_event {
     pub const DEATH: i8 = 3;
@@ -328,6 +333,9 @@ pub struct Survival {
     pub xp: Experience,
     /// `DATA_SCORE_ID`.
     pub score: i32,
+    /// Paper's origin (`Paper.Origin`): where the player first joined while plugins were
+    /// loaded; kept through respawns.
+    pub origin: Option<Vec3>,
     /// `LastDeathLocation`: dimension and block position.
     pub last_death: Option<(String, BlockPos)>,
     /// `respawn` (`ServerPlayer.RespawnConfig`): where the player respawns.
@@ -443,8 +451,10 @@ pub struct Survival {
     /// The server moves the player itself (`canSimulateMovement` for a player no client
     /// moves: the parity scenarios' mock players), see [`simulate_travel`].
     pub simulate_movement: bool,
-    /// `yBodyRot`, only kept while the server moves the player.
+    /// `yBodyRot`: turned every tick towards the walk direction and the head (`tickHeadTurn`).
     pub y_body_rot: f32,
+    /// `hurtDir`: where the camera last tilted from a hit ([`body::indicate_damage`]).
+    pub hurt_dir: f32,
     /// `horizontalCollision` of the last server-side move.
     pub(crate) horizontal_collision: bool,
     /// `fallFlyTicks`: ticks gliding.
@@ -593,8 +603,8 @@ pub struct Env<'a> {
     /// scoreboard team.
     pub entity_team: &'a dyn Fn(&str) -> Option<crate::scoreboard::TeamFacts>,
     /// The players' walks through the blocks of this tick (`applyEffectsFromBlocks`) worked
-    /// out ahead, by player row ([`blocks::inside_blocks_ahead`]); empty: none.
-    pub inside_ahead: &'a [blocks::InsideAhead],
+    /// out ahead, by partition and player row ([`blocks::inside_blocks_ahead`]); empty: none.
+    pub inside_ahead: &'a [Vec<blocks::InsideAhead>],
 }
 
 impl std::fmt::Debug for Env<'_> {
@@ -705,6 +715,7 @@ impl Survival {
             seed: int(data, "XpSeed").unwrap_or(0),
         };
         s.score = int(data, "Score").unwrap_or(0);
+        s.origin = crate::paper_extra::load_origin(data);
         if let Some(Tag::Compound(abilities)) = data.get("abilities") {
             (s.abilities, s.flying) = Abilities::load(abilities);
             // `Player.readAdditionalSaveData`: the walking speed is the movement speed base.
@@ -772,6 +783,7 @@ impl Survival {
         out.insert("XpTotal", Tag::Int(self.xp.total));
         out.insert("XpSeed", Tag::Int(self.xp.seed));
         out.insert("Score", Tag::Int(self.score));
+        crate::paper_extra::save_origin(self.origin, out);
         out.insert(
             "warden_spawn_tracker",
             Tag::Compound(self.warden_spawn_tracker.save()),
@@ -835,6 +847,9 @@ impl Survival {
             tracking: self.tracking.respawned(),
             own_time: self.own_time,
             own_weather: self.own_weather,
+            // Paper keeps `getLastDamage`; a new hit sets it before it counts.
+            last_hurt: self.last_hurt,
+            origin: self.origin,
             ..Survival::default()
         };
         if keep_inventory {
@@ -1139,6 +1154,10 @@ pub struct PlayerHurt {
     attackers: (Option<u128>, Option<u128>),
     names: SourceNames,
     stage: HurtStage,
+    /// A death without a hurt ([`PlayerHurt::die`]): no hurt's end.
+    direct: bool,
+    /// The enchantments' damage protection the damage event reports.
+    protection: f32,
 }
 
 /// Where a [`PlayerHurt`] goes on; the stages before a plugin event hold its answer.
@@ -1153,10 +1172,9 @@ enum HurtStage {
     Totem {
         tail: HurtTail,
         took_full: bool,
-        hand: Option<(
-            crate::item::EquipmentSlot,
-            Vec<crate::consumable::ConsumeEffect>,
-        )>,
+        hand: totem::Hand,
+        /// Saved without a totem: a plugin allowed the resurrection the server refused.
+        revive: bool,
     },
     /// Dead, with the death the plugins may change (`PLAYER_DEATH`).
     Death {
@@ -1193,6 +1211,8 @@ impl PlayerHurt {
             attackers,
             names,
             stage: HurtStage::Start(amount),
+            direct: false,
+            protection: 0.0,
         }
     }
 
@@ -1214,6 +1234,7 @@ impl PlayerHurt {
                     };
                     self.stage = HurtStage::Damage(Some(damage));
                     if env.hooks.wants(soulshale_abi::event::ENTITY_DAMAGE) {
+                        self.protection = protection_preview(entity, player, env, &source);
                         return None;
                     }
                 }
@@ -1241,21 +1262,14 @@ impl PlayerHurt {
                         }
                         return Some(hurt_tail(entity, player, env, source, tail));
                     }
-                    // `checkTotemDeathProtection`.
-                    let hand = if crate::totem::can_protect(env.types, source.kind) {
-                        crate::totem::protecting_hand(
-                            player.inventory.selected_item(),
-                            &player.inventory.offhand,
-                        )
-                    } else {
-                        None
-                    };
+                    let (hand, protectable) = totem::protection(player, env, source.kind);
                     let ask =
-                        hand.is_some() && env.hooks.wants(soulshale_abi::event::ENTITY_RESURRECT);
+                        protectable && env.hooks.wants(soulshale_abi::event::ENTITY_RESURRECT);
                     self.stage = HurtStage::Totem {
                         tail,
                         took_full,
                         hand,
+                        revive: false,
                     };
                     if ask {
                         return None;
@@ -1265,9 +1279,9 @@ impl PlayerHurt {
                     tail,
                     took_full,
                     hand,
+                    revive,
                 } => {
-                    if let Some((slot, effects)) = hand {
-                        use_totem(entity, player, env, slot, effects);
+                    if totem::save(entity, player, env, hand, revive) {
                         return Some(hurt_tail(entity, player, env, source, tail));
                     }
                     if took_full {
@@ -1285,11 +1299,11 @@ impl PlayerHurt {
                         self.stage = HurtStage::Drops { tail, drops };
                         return None;
                     }
-                    return Some(hurt_tail(entity, player, env, source, tail));
+                    return Some(!self.direct && hurt_tail(entity, player, env, source, tail));
                 }
                 HurtStage::Drops { tail, drops } => {
                     die_end(entity, player, env, source, *drops);
-                    return Some(hurt_tail(entity, player, env, source, tail));
+                    return Some(!self.direct && hurt_tail(entity, player, env, source, tail));
                 }
                 HurtStage::Done => return Some(false),
             }
@@ -1306,6 +1320,7 @@ impl PlayerHurt {
     ) {
         let damage_type = &types.get(self.source.kind).id;
         let (uuid, (attacker, direct)) = (self.uuid, self.attackers);
+        let protection = self.protection;
         match &mut self.stage {
             HurtStage::Damage(damage) => {
                 if let Some(amount) = *damage {
@@ -1315,15 +1330,18 @@ impl PlayerHurt {
                         "minecraft:player",
                         damage_type,
                         amount,
+                        protection,
                         attacker,
                         direct,
                     );
                 }
             }
-            HurtStage::Totem { hand, .. } => {
-                if hand.is_some() && !hooks.entity_resurrect(world, uuid, "minecraft:player") {
+            HurtStage::Totem { hand, revive, .. } => {
+                let saved = hooks.entity_resurrect(world, uuid, "minecraft:player", hand.is_none());
+                if !saved {
                     *hand = None;
                 }
+                *revive = saved && hand.is_none();
             }
             HurtStage::Death { death, .. } => {
                 hooks.player_death(world, uuid, damage_type, attacker, &mut death.death);
@@ -1417,7 +1435,7 @@ fn hurt_apply(
         damage = f32::MAX;
     }
     let cause_name = names.cause.as_ref().map(|a| a.name.clone());
-    let source_ids = (names.cause_id, names.direct_id);
+    let (source_ids, cause_uuid) = ((names.cause_id, names.direct_id), names.cause_uuid);
     let responsible_name = names.responsible.clone();
     let s = &mut player.survival;
     let took_full = if s.cooling_down() && !types.is(kind, tag::BYPASSES_COOLDOWN) {
@@ -1510,6 +1528,8 @@ fn hurt_apply(
         });
     }
     if took_full {
+        // A player's attack: Paper's `PlayerVelocityEvent` shows the velocity before the hit.
+        let before = (kind == types.player_attack).then(|| entity.as_ref().velocity());
         if !types.is(kind, tag::NO_IMPACT) && (!blocked || damage > 0.0) {
             entity.set_flags(EntityFlags::HURT_MARKED, true);
         }
@@ -1531,18 +1551,12 @@ fn hurt_apply(
                 &mut player.survival.random,
             )
             .and_then(|v| {
-                let cause = if source.cause.is_some() {
-                    crate::gameplay_actions::knockback_cause::ENTITY_ATTACK
-                } else {
-                    crate::gameplay_actions::knockback_cause::DAMAGE
-                };
                 crate::gameplay_actions::player_knockback(
                     env.hooks,
                     env.hook_world,
                     entity.as_ref().uuid(),
-                    0,
-                    cause,
-                    f64::from(0.4_f32),
+                    (source.cause, cause_uuid),
+                    f64::from(0.4_f32) * (1.0 - resistance),
                     velocity,
                     v,
                 )
@@ -1553,20 +1567,10 @@ fn hurt_apply(
                 entity.set_flags(EntityFlags::HAS_IMPULSE, true);
             }
             if !blocked {
-                // `ServerPlayer.indicateDamage`: the camera tilts away from the source.
-                let yaw = (zd.atan2(xd) * 180.0 / f64::from(std::f32::consts::PI)
-                    - f64::from(entity.as_ref().rot().y_rot)) as f32;
-                env.out.push(Effect::To {
-                    player: id,
-                    packet: SharedPacket::of(
-                        &soulshale_protocol::packets::play::clientbound::HurtAnimation {
-                            entity_id: entity.as_ref().network_id().0,
-                            yaw,
-                        },
-                    ),
-                });
+                body::indicate_damage(entity, &mut player.survival, env, id, (xd, zd));
             }
         }
+        velocity::hurt_marked(entity, &player.survival, env, before);
     }
     Some((
         HurtTail {
@@ -1631,27 +1635,6 @@ fn hurt_tail(
     !blocked || damage > 0.0
 }
 
-/// `Player.playSound`: heard by everyone near except the player itself (its client plays it).
-/// A player's voice pitch is constant (`Player.getVoicePitch`): no draws.
-fn player_sound(
-    env: &mut Env<'_>,
-    except: soulshale_world::entity::EntityId,
-    pos: Vec3,
-    sound: &str,
-) {
-    let seed = crate::survival::sound_seed();
-    play_sound(
-        env.out,
-        Some(except),
-        pos,
-        sound,
-        SoundSource::Players,
-        1.0,
-        1.0,
-        seed,
-    );
-}
-
 /// `Player.actuallyHurt` without armour items (the formula runs with zero armour).
 fn actually_hurt(
     entity: &mut EntityMut<'_>,
@@ -1704,12 +1687,8 @@ fn actually_hurt(
         player.stats.award(custom::DAMAGE_ABSORBED, v);
     }
     if remaining != 0.0 {
-        let exhaustion = types.get(kind).exhaustion;
-        cause_food_exhaustion(
-            player,
-            exhaustion,
-            crate::gameplay_events::exhaustion_reason::DAMAGED,
-        );
+        let reason = crate::gameplay_events::exhaustion_reason::DAMAGED;
+        exhaust_now(entity, player, env, types.get(kind).exhaustion, reason);
         let s = &mut player.survival;
         let entry = CombatEntry {
             source,
@@ -1728,6 +1707,7 @@ fn actually_hurt(
         set_health(entity, s, health);
         if let Some(v) = damage_stat(remaining) {
             player.stats.award(custom::DAMAGE_TAKEN, v);
+            fire_stats(entity, player, env);
         }
         crate::survival::game_event(
             env.out,
@@ -1752,101 +1732,6 @@ pub fn armor_values(player: &PlayerData) -> (f32, f32) {
         crate::item::attribute_value(0.0, &armor, 0.0, 30.0) as f32,
         crate::item::attribute_value(0.0, &toughness, 0.0, 20.0) as f32,
     )
-}
-
-/// `EnchantmentHelper.getDamageProtection` of a player's equipment.
-fn protection(
-    entity: &EntityMut<'_>,
-    player: &PlayerData,
-    env: &mut Env<'_>,
-    source: &DamageSource,
-) -> f32 {
-    with_damage_context(
-        entity,
-        player,
-        env,
-        source,
-        |enchants, equipment, cx, random| enchants.damage_protection(equipment, cx, random),
-    )
-    .unwrap_or(0.0)
-}
-
-/// `EnchantmentHelper.isImmuneToDamage` of a player's equipment (Frost Walker on magma).
-fn immune_to_damage(
-    entity: &EntityMut<'_>,
-    player: &PlayerData,
-    env: &mut Env<'_>,
-    source: &DamageSource,
-) -> bool {
-    with_damage_context(
-        entity,
-        player,
-        env,
-        source,
-        |enchants, equipment, cx, random| enchants.immune_to_damage(equipment, cx, random),
-    )
-    .unwrap_or(false)
-}
-
-/// Runs `f` with the enchantment context of `source` hurting the player and its non-empty
-/// equipment; `None` without equipment.
-fn with_damage_context<R>(
-    entity: &EntityMut<'_>,
-    player: &PlayerData,
-    env: &mut Env<'_>,
-    source: &DamageSource,
-    f: impl FnOnce(
-        &crate::enchant::Enchantments,
-        &[(crate::item::EquipmentSlot, &crate::item::ItemStack)],
-        &crate::enchant::EnchantContext<'_>,
-        &mut dyn crate::enchant::FloatRandom,
-    ) -> R,
-) -> Option<R> {
-    let data = crate::player::play::game_data()?;
-    let equipment: Vec<(crate::item::EquipmentSlot, &crate::item::ItemStack)> =
-        crate::player::encode::EQUIPMENT_SLOTS
-            .iter()
-            .map(|&s| (s, player.inventory.equipment(s)))
-            .filter(|(_, s)| !s.is_empty())
-            .collect();
-    if equipment.is_empty() {
-        return None;
-    }
-    let flags = entity.as_ref().flags();
-    let this = crate::predicate::EntityFacts {
-        kind: Some(entity.as_ref().kind()),
-        on_fire: player.survival.fire_ticks > 0,
-        baby: false,
-        sneaking: flags.contains(EntityFlags::CROUCHING),
-        sprinting: flags.contains(EntityFlags::SPRINTING),
-        swimming: flags.contains(EntityFlags::SWIMMING),
-        on_ground: flags.contains(EntityFlags::ON_GROUND),
-        smelts_loot: false,
-        sheep_color: None,
-        sheared: false,
-        villager_variant: None,
-        ..Default::default()
-    };
-    let cx = crate::enchant::EnchantContext {
-        types: env.types,
-        tags: &*data,
-        this: Some(this),
-        attacker: None,
-        direct_attacker: None,
-        attacking_player: None,
-        source: Some(crate::predicate::SourceFacts {
-            kind: source.kind,
-            is_direct: source.cause.is_some() && source.cause == source.direct,
-            direct: None,
-            cause: None,
-        }),
-        raining: false,
-        thundering: false,
-        location: None,
-        enchantment_active: None,
-        block_state: None,
-    };
-    Some(f(&data.enchants, &equipment, &cx, env.random))
 }
 
 /// `applyItemBlocking`: the item a player blocks with (`blocks_attacks`, raised for its block
@@ -2151,7 +2036,7 @@ fn die_drops(
             _ => 1.62,
         };
         let eye_y = pos.y + f64::from(eye);
-        let drops = take_drops(&mut player.inventory);
+        let drops = kept::take_drops(&mut player.inventory);
         // `getBaseExperienceReward`.
         let amount = player.survival.xp.level.saturating_mul(7).min(100);
         let from = Vec3::new(pos.x, eye_y - f64::from(0.3_f32), pos.z);
@@ -2169,6 +2054,12 @@ fn die_drops(
             return Some(Box::new(rest));
         }
         rest.loot = Some((drops, amount, from));
+    } else if let Some((ev, from)) =
+        kept::drops_event(entity, player, env, &source, death.keep_inventory)
+    {
+        rest.event = Some(ev);
+        rest.loot = Some((Vec::new(), 0, from));
+        return Some(Box::new(rest));
     }
     die_end(entity, player, env, source, rest);
     None
@@ -2197,10 +2088,10 @@ fn die_end(
             }
             amount = crate::hooks::experience_value(ev.value);
         }
-        let pos = entity.as_ref().pos();
+        let (pos, dead) = (entity.as_ref().pos(), entity.as_ref().uuid());
         throw_drops(drops, &mut player.survival.random, from, env);
         if amount > 0 && !consumed {
-            env.out.push(Effect::Experience { pos, amount });
+            crate::paper_more::player_death_orbs(env, pos, amount, dead, source.cause);
         }
     }
     // `getKillCredit`: `ENTITY_KILLED_BY`, `awardKillScore` (`entity_killed_player`).
@@ -2247,29 +2138,10 @@ fn die_end(
     let s = &mut player.survival;
     s.last_death = Some((env.dimension.to_owned(), block_pos(entity.as_ref().pos())));
     player.stats.award(custom::DEATHS, 1);
+    env.out.push(Effect::DeathStats(id));
     player.stats.reset(custom::TIME_SINCE_DEATH);
     player.stats.reset(custom::TIME_SINCE_REST);
     player.connection.movement.mark_client_unloaded();
-}
-
-/// `destroyVanishingCursedItems` + `Inventory.dropAll`: the stacks that drop, taken out of the
-/// inventory, in drop order.
-fn take_drops(inventory: &mut crate::inventory::PlayerInventory) -> Vec<crate::item::ItemStack> {
-    let vanishing = |stack: &crate::item::ItemStack| {
-        crate::player::play::game_data().is_some_and(|d| d.prevents_equipment_drop(stack))
-    };
-    let inv = inventory;
-    // The main inventory, then the equipment in `EquipmentSlot` order.
-    let slots = inv
-        .items
-        .iter_mut()
-        .chain(std::iter::once(&mut inv.offhand))
-        .chain(inv.armor.iter_mut())
-        .chain([&mut inv.body, &mut inv.saddle]);
-    slots
-        .map(|slot| std::mem::replace(slot, crate::item::ItemStack::EMPTY))
-        .filter(|stack| !stack.is_empty() && !vanishing(stack))
-        .collect()
 }
 
 /// `Inventory.dropAll`'s throws: every stack in a random direction from `from`
@@ -2398,12 +2270,7 @@ pub fn do_tick_base(
         // Removed from the world while the credits roll.
         return Break(TickResult::Alive);
     }
-    {
-        let s = &mut player.survival;
-        s.tick_count = s.tick_count.wrapping_add(1);
-        // `ServerPlayer.tick`: `wardenSpawnTracker.tick()`.
-        s.warden_spawn_tracker.tick();
-    }
+    player.survival.tick_count = player.survival.tick_count.wrapping_add(1);
     // `Entity.baseTick`: `computeSpeed`.
     {
         let pos = entity.as_ref().pos();
@@ -2625,7 +2492,7 @@ pub fn do_tick_ai(
                     player,
                     env,
                     1.0,
-                    crate::hook_events::regain_reason::REGEN,
+                    (crate::hook_events::regain_reason::REGEN, false),
                 )
             {
                 heal(entity, player, amount);
@@ -2698,9 +2565,7 @@ pub fn do_tick_end(
     env: &mut Env<'_>,
     result: TickResult,
 ) -> TickResult {
-    if player.survival.simulate_movement {
-        tick_head_turn(entity, &mut player.survival);
-    }
+    body::tick_head_turn(entity, &mut player.survival);
     crate::elytra::count_fall_fly_ticks(entity, player);
     if player.survival.impulse_grace > 0 {
         player.survival.impulse_grace -= 1;
@@ -2727,6 +2592,8 @@ pub fn do_tick_end(
     exhaustion_events(entity, player, env);
     let s = &mut player.survival;
     let (hooks, world, uuid) = (env.hooks, env.hook_world, entity.as_ref().uuid());
+    // `FoodData.tick`'s fast regeneration (Paper's `isFastRegen`).
+    let fast = s.food.saturation > 0.0 && s.food.food_level >= 20;
     let action = s.food.tick_with(
         env.difficulty,
         env.rules.bool(Rule::NATURAL_HEALTH_REGENERATION),
@@ -2742,7 +2609,7 @@ pub fn do_tick_end(
                 player,
                 env,
                 amount,
-                crate::hook_events::regain_reason::SATIATED,
+                (crate::hook_events::regain_reason::SATIATED, fast),
             ) {
                 heal(entity, player, amount);
             }
@@ -3048,6 +2915,7 @@ fn apply_block_effects(entity: &mut EntityMut<'_>, player: &mut PlayerData, env:
     let pos = e.pos();
     let id = e.id();
     let row = usize::try_from(e.kind_row()).unwrap_or(usize::MAX);
+    let part = entity.part();
     let flags = e.flags();
     let aabb = e.aabb();
     let dims = e.dims();
@@ -3064,9 +2932,9 @@ fn apply_block_effects(entity: &mut EntityMut<'_>, player: &mut PlayerData, env:
         {
             let source = DamageSource::of(env.types.hot_floor);
             hurt(entity, player, env, source, 1.0);
-        } else if on_state.is_some_and(|s| crate::block::contact::has_step_on(s.block()))
-            && !flags.contains(EntityFlags::CROUCHING)
-        {
+        } else if on_state.is_some_and(|s| {
+            crate::block::contact::steps_on(s.block(), flags.contains(EntityFlags::CROUCHING))
+        }) {
             // `RedStoneOreBlock.stepOn`, sculk sensors and shriekers.
             player
                 .survival
@@ -3100,7 +2968,8 @@ fn apply_block_effects(entity: &mut EntityMut<'_>, player: &mut PlayerData, env:
     let fast_fall = player.survival.fall_distance > 2.5;
     let ahead = env
         .inside_ahead
-        .get(row)
+        .get(part)
+        .and_then(|p| p.get(row))
         .and_then(|a| a.get(env.blocks, dims, fast_fall, &path));
     let inside = match ahead {
         Some((inside, cells)) => {
@@ -3407,9 +3276,14 @@ pub fn on_move(
     if mv.moved_upwards {
         reset_fall_distance(player);
     }
-    if player.game_mode != GameMode::Spectator && !(mv.on_ground && crouching) {
+    let mut moving = mv;
+    if mv.to.y - mv.from.y == 0.0 {
+        // `Entity.move` keeps the ground state from before the packet for a level move.
+        moving.on_ground = mv.was_on_ground;
+    }
+    if player.game_mode != GameMode::Spectator && !(moving.on_ground && crouching) {
         let flying = player.survival.flying;
-        movement_emission(entity, player, env, mv, crouching, !flying);
+        movement_emission(entity, player, env, moving, crouching, !flying);
     }
     update_climbable(entity, player, env);
     movement_statistics(player, entity, env, mv);
@@ -3901,12 +3775,8 @@ pub(crate) fn passenger_fall(
     multiplier: f32,
     kind: DamageKind,
 ) {
-    let crate::entities::Entities { store, players, .. } = ents;
-    if let Some(mut entity) = store.get_mut(player) {
-        let row = entity.as_ref().kind_row();
-        if let Some(data) = players.get_mut(row) {
-            cause_fall_damage(&mut entity, data, env, fall_distance, multiplier, kind);
-        }
+    if let Some((mut entity, data)) = ents.player_entity_mut(player) {
+        cause_fall_damage(&mut entity, data, env, fall_distance, multiplier, kind);
     }
 }
 
@@ -4093,11 +3963,7 @@ pub fn lift_player(
     player: EntityId,
     dy: f64,
 ) {
-    let crate::entities::Entities { store, players, .. } = ents;
-    let Some(mut entity) = store.get_mut(player) else {
-        return;
-    };
-    let Some(data) = players.get_mut(entity.as_ref().kind_row()) else {
+    let Some((mut entity, data)) = ents.player_entity_mut(player) else {
         return;
     };
     let v = entity.as_ref().velocity();
@@ -4456,31 +4322,6 @@ fn bounce_restitution(state: soulshale_data::block::BlockState) -> f64 {
 /// `Math.abs(a - b) < 1.0E-5F` as `Mth.equal`.
 fn java_equal(a: f64, b: f64) -> bool {
     (b - a).abs() < f64::from(1.0e-5_f32)
-}
-
-/// `LivingEntity.tick` after `aiStep`: the body turns towards the walk direction
-/// (`tickHeadTurn`), for a player the server moves.
-fn tick_head_turn(entity: &EntityMut<'_>, s: &mut Survival) {
-    let e = entity.as_ref();
-    let d = e.pos() - e.old_pos();
-    let yaw = e.rot().y_rot;
-    let side = (d.x * d.x + d.z * d.z) as f32;
-    let mut target = s.y_body_rot;
-    if side > 0.002_500_000_2 {
-        let walk =
-            soulshale_base::math::atan2(d.z, d.x) as f32 * (180.0 / std::f32::consts::PI) - 90.0;
-        let diff = (soulshale_base::math::wrap_degrees_f(yaw) - walk).abs();
-        target = if 95.0 < diff && diff < 265.0 {
-            walk - 180.0
-        } else {
-            walk
-        };
-    }
-    s.y_body_rot += soulshale_base::math::wrap_degrees_f(target - s.y_body_rot) * 0.3;
-    let head = soulshale_base::math::wrap_degrees_f(yaw - s.y_body_rot);
-    if head.abs() > 50.0 {
-        s.y_body_rot += head - head.signum() * 50.0;
-    }
 }
 
 /// `getAttributeValue(KNOCKBACK_RESISTANCE)` of a player: its equipment's and effects'

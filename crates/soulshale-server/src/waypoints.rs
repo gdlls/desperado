@@ -658,8 +658,7 @@ impl Waypoints {
         }
 
         let threshold = entities
-            .players
-            .iter()
+            .all_players()
             .next()
             .and_then(|(_, player)| player.connection.sink.frame_threshold());
         let tapped = tap.active(Direction::Clientbound);
@@ -1016,8 +1015,8 @@ fn snapshots(entities: &Entities, global: &Global) -> Vec<(EntityId, Snapshot)> 
     let icons = global.systems.waypoints().clone();
     let board = global.systems.scoreboard();
     let receive = Attribute::WAYPOINT_RECEIVE_RANGE.base_of(PLAYER);
-    let mut out = Vec::with_capacity(entities.players.len());
-    for (id, player) in entities.players.iter() {
+    let mut out = Vec::with_capacity(entities.player_count());
+    for (id, player) in entities.all_players() {
         let Some(entity) = entities.store.get(id) else {
             continue;
         };

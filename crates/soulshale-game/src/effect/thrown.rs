@@ -218,14 +218,6 @@ pub fn tick(t: &mut SpecialTick<'_, '_>) {
     };
     p.owner = found;
     p.tick_count = p.tick_count.saturating_add(1);
-    // `Projectile.tick`: the first tick posts `PROJECTILE_SHOOT` from the thrower.
-    if !std::mem::replace(&mut p.has_been_shot, true) {
-        let owner = p.owner;
-        crate::mob::missile::shoot_event(t.env.out, pos, owner);
-    }
-    let Some(p) = thrown_mut(t.ents, id) else {
-        return;
-    };
     let (owner, left_owner, tick_count) = (p.owner, p.left_owner, p.tick_count);
     if !t.level.is_loaded(BlockPos::containing(pos.x, pos.y, pos.z)) {
         return;
@@ -311,6 +303,11 @@ pub fn tick(t: &mut SpecialTick<'_, '_>) {
         drag,
     );
     v = t.ents.store.get(id).map_or(v, |e| e.velocity());
+    // `Projectile.tick` (`super.tick()` after the move): the first tick posts
+    // `PROJECTILE_SHOOT` from the thrower at the new position.
+    if thrown_mut(t.ents, id).is_some_and(|p| !std::mem::replace(&mut p.has_been_shot, true)) {
+        crate::mob::missile::shoot_event(t.env.out, new_pos, owner);
+    }
     // `checkLeftOwner`.
     if !left_owner {
         let probe = new_box.expand_towards(v.x, v.y, v.z).inflate(1.0, 1.0, 1.0);
@@ -349,6 +346,20 @@ fn hit_face(from: Vec3, at: Vec3, b: BlockPos) -> Direction {
         .filter(|f| f.1)
         .min_by(|a, b| a.0.total_cmp(&b.0))
         .map_or(Direction::Up, |f| f.2)
+}
+
+/// Paper's `Projectile.hitEntity` (`target`) and `ThrownPotion.splash` (none) of a thrown
+/// potion: its `onHit` at `at` where it is now, then it is gone; false for another entity.
+pub(crate) fn forced_hit(t: &mut SpecialTick<'_, '_>, target: Option<EntityId>, at: Vec3) -> bool {
+    let Some(SpecialData::ThrownPotion(p)) = t.ents.special(t.id) else {
+        return false;
+    };
+    let m = margin(p.tick_count);
+    let Some(aabb) = t.ents.store.get(t.id).map(|e| e.aabb()) else {
+        return false;
+    };
+    on_hit(t, aabb, m, target, None, at);
+    true
 }
 
 /// `AbstractThrownPotion.onHit` (with `onHitBlock`'s fire dousing), then the potion is gone.

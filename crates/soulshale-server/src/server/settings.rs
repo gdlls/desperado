@@ -70,6 +70,16 @@ impl super::Server {
     pub(super) fn apply_tunnel(&mut self) {
         if let Some(net) = &mut self.net {
             crate::tunnel::apply(net, &self.config, &self.dir);
+            net.apply_updates(&self.config);
+        }
+    }
+
+    /// Checks for new releases (`updates`) from now on; the server binary turns it on, tests
+    /// do not.
+    pub fn check_updates(&mut self) {
+        if let Some(net) = &mut self.net {
+            net.updates = Some(crate::updates::Updates::default());
+            net.apply_updates(&self.config);
         }
     }
 

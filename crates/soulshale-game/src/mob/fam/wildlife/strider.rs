@@ -194,7 +194,7 @@ pub(super) fn interact(ix: &mut Interact<'_, '_>) -> Interaction {
         return Interaction::Pass;
     };
     let saddled = !m.equipment.get(EquipmentSlot::Saddle).is_empty();
-    let ridden = !ix.ents.riding.passengers_of(ix.target).is_empty();
+    let ridden = !ix.ents.passengers_of(ix.target).is_empty();
     if !food && saddled && !ridden && !ix.sneaking {
         crate::riding::start_riding(ix.ents, ix.env, ix.player, ix.target, false);
         return Interaction::Success;

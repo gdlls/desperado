@@ -200,7 +200,7 @@ fn create_state(
     spawner.mob_chunks.clear();
     // `createState`: the non-persistent mobs per category, globally and per player, and the
     // charges of the mobs with a spawn cost.
-    for (id, m) in level.entities.mobs.iter() {
+    for (id, m) in level.entities.all_mobs() {
         if !counts_for_caps(level, id, m) {
             continue;
         }
@@ -375,7 +375,7 @@ pub fn tick_tiled(
             new.extra.retain(|e| match e.relation {
                 Relation::Existing(vehicle) => {
                     level.entities.store.contains(vehicle)
-                        && level.entities.riding.passengers_of(vehicle).is_empty()
+                        && level.entities.passengers_of(vehicle).is_empty()
                 }
                 _ => true,
             });

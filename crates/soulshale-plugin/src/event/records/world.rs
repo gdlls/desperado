@@ -138,6 +138,16 @@ impl<'a> WeatherChangeEvent<'a> {
     pub fn from(&self) -> u32 {
         self.raw.from
     }
+
+    ///  Since 2.17. Why, one of `weather_cause`.
+    pub fn cause(&self) -> u32 {
+        self.raw.cause
+    }
+
+    ///  Since 2.17. The thunder flag before and now (`weather_thunder`).
+    pub fn thunder(&self) -> u32 {
+        self.raw.thunder
+    }
 }
 
 ///  `TIME_SKIP`.
@@ -497,6 +507,17 @@ impl<'a> DifficultyEvent<'a> {
     ///  The old difficulty.
     pub fn previous(&self) -> u32 {
         self.raw.previous
+    }
+
+    ///  Since 2.17. Whether a command (`difficulty`) changed it.
+    pub fn by_command(&self) -> bool {
+        self.raw.by_command != 0
+    }
+
+    ///  Since 2.17. The player who ran the command (`Uuid::NIL` for the console and
+    ///  others).
+    pub fn player(&self) -> abi::Uuid {
+        self.raw.player
     }
 }
 

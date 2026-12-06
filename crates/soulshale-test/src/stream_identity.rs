@@ -27,7 +27,7 @@ use soulshale_protocol::packets::play::serverbound::{
 use soulshale_protocol::sets::ServerboundPlay;
 use soulshale_server::Scheduler;
 
-use crate::phase_threads::PhaseThreads;
+pub use crate::phase_threads::PhaseThreads;
 use crate::scenario::{EntitySpec, Scenario};
 use crate::server_world::ServerWorld;
 use crate::world::{ScenarioWorld, parse_state};

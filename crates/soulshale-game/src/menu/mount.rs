@@ -68,7 +68,7 @@ pub fn request(ents: &Entities, mount: EntityId, player: EntityId) -> Option<Men
         return None;
     }
     if !matches!(m.kind, Kind::Camel | Kind::CamelHusk) {
-        let passengers = ents.riding.passengers_of(mount);
+        let passengers = ents.passengers_of(mount);
         if !m.tame || (!passengers.is_empty() && !passengers.contains(&player)) {
             return None;
         }

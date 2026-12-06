@@ -73,8 +73,7 @@ pub(crate) fn add_player(level: &mut Level, pos: Vec3, game_mode: GameMode) -> E
 fn zombies(level: &Level) -> usize {
     level
         .entities
-        .mobs
-        .iter()
+        .all_mobs()
         .filter(|(_, m)| m.kind == Kind::Zombie && m.is_alive())
         .count()
 }
@@ -196,8 +195,7 @@ fn trial_spawner(level: &Level) -> &TrialSpawner {
 fn despawn_zombies(level: &mut Level) {
     let ids: Vec<EntityId> = level
         .entities
-        .mobs
-        .iter()
+        .all_mobs()
         .filter(|(_, m)| m.kind == Kind::Zombie)
         .map(|(id, _)| id)
         .collect();

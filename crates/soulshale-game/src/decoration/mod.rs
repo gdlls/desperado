@@ -567,10 +567,8 @@ pub(crate) fn play_sound(
 /// entities send their direction and block position, leash knots their block position.
 pub fn add_entity_packet(ents: &Entities, id: EntityId) -> Option<(i32, Vec3)> {
     // `LeashFenceKnotEntity.getAddEntityPacket`: data 0 and the fence's block position.
-    if let Some(e) = ents.store.get(id)
-        && e.kind() == soulshale_data::entity::ids::LEASH_KNOT
-    {
-        return ents.knots.get(e.kind_row()).map(|k| (0, block_vec(k.pos)));
+    if let Some(k) = ents.knot(id) {
+        return Some((0, block_vec(k.pos)));
     }
     match &ents.decor(id)?.data {
         DecorData::Frame(f) => Some((

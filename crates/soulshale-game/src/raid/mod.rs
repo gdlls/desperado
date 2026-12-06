@@ -487,7 +487,7 @@ impl Raid {
             f64::from(origin.y) + 0.5,
             f64::from(origin.z) + 0.5,
         );
-        for (id, _) in level.entities.players.iter() {
+        for (id, _) in level.entities.all_players() {
             let Some(e) = level.entities.store.get(id) else {
                 continue;
             };
@@ -1147,7 +1147,7 @@ impl Raid {
                             if let Some(mut e) = level.entities.store.get_mut(rider) {
                                 e.set_pos(at);
                             }
-                            level.entities.riding.add(rider, vehicle, false);
+                            level.entities.add_passenger(rider, vehicle, false);
                         }
                     }
                 }
@@ -1436,8 +1436,7 @@ pub fn start_pending_raids(
     difficulty: Difficulty,
 ) {
     let pending: Vec<(EntityId, BlockPos, i32)> = ents
-        .players
-        .iter_mut()
+        .all_players_mut()
         .filter_map(|(id, p)| {
             let pos = p.survival.raid_omen.start_raid.take()?;
             Some((id, pos, p.survival.raid_omen.start_amplifier))
@@ -1469,12 +1468,12 @@ pub fn start_pending_raids(
 pub fn update_omen_views(ents: &mut Entities) {
     let Entities {
         store,
-        players,
+        parts,
         poi,
         raids,
         ..
     } = ents;
-    for (id, p) in players.iter_mut() {
+    for (id, p) in parts.iter_mut().flat_map(|part| part.players.iter_mut()) {
         if !p.survival.effects.has(MobEffect::BAD_OMEN) {
             continue;
         }

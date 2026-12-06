@@ -53,12 +53,14 @@ use crate::survival::damage::DamageKind;
 use crate::survival::player::Env;
 
 pub use fam::Family;
+pub use fam::undead::cubes::Archetypes as SulfurArchetypes;
 pub use kinds::Kind;
 pub use soulshale_world::entity::Dimensions;
 
 mod seeds;
 mod tick_access;
 mod world_action;
+mod zone_context;
 pub use seeds::*;
 pub use world_action::*;
 
@@ -209,6 +211,8 @@ pub struct MobData {
     pub dead: bool,
     /// Removed during its own tick (`isRemoved`); the world despawns it after the tick.
     pub removed: bool,
+    /// Removed by `checkDespawn` (Bukkit's removal cause `DESPAWN`).
+    pub despawned: bool,
     pub no_action_time: i32,
     pub fall_distance: f64,
     pub fire_ticks: i32,
@@ -394,6 +398,7 @@ impl MobData {
             death_time: 0,
             dead: false,
             removed: false,
+            despawned: false,
             no_action_time: 0,
             fall_distance: 0.0,
             fire_ticks: 0,
@@ -836,6 +841,9 @@ pub struct MobContext {
     pub has_players: bool,
     /// Entities to remove after the tick (`discard` of other entities).
     pub discarded: Vec<EntityId>,
+    /// Why entities of `discarded` go, where it is not `DISCARD` (`remove_cause`, as plugins
+    /// see it).
+    pub discard_causes: soulshale_base::hash::FxHashMap<EntityId, u32>,
     /// The boss bars of entities (the wither's), by entity; see
     /// [`boss::wither::sweep_boss_bars`].
     pub boss_bars: soulshale_base::hash::FxHashMap<EntityId, crate::boss_bar::BossBar>,
@@ -863,6 +871,17 @@ pub struct MobContext {
 }
 
 impl MobContext {
+    /// Despawns the entities the tick discarded.
+    pub fn despawn_removed(&mut self, ents: &mut crate::entities::Entities) {
+        for d in std::mem::take(&mut self.discarded) {
+            let cause = self
+                .discard_causes
+                .remove(&d)
+                .unwrap_or(crate::gameplay_actions::remove_cause::DISCARD);
+            ents.despawn_for(d, cause);
+        }
+    }
+
     /// `ServerLevel.sendParticles(particle, x, y, z, count, xDist, yDist, zDist, speed)`.
     pub fn send_particles(
         &mut self,
@@ -1025,7 +1044,7 @@ impl std::fmt::Debug for Tick<'_, '_> {
 /// is a mob that can control vehicles (not in `#non_controlling_rider`). Player controllers
 /// (saddled horses, pigs, striders) are not mobs and never steer through the AI.
 pub fn controlling_mob_passenger(ents: &Entities, vehicle: EntityId) -> Option<EntityId> {
-    let &first = ents.riding.passengers_of(vehicle).first()?;
+    let &first = ents.passengers_of(vehicle).first()?;
     if ents.mob(vehicle)?.no_ai {
         return None;
     }
@@ -1043,8 +1062,7 @@ pub fn controlling_mob_passenger(ents: &Entities, vehicle: EntityId) -> Option<E
 
 /// `hasControllingPassenger`: a player steers `vehicle` or a mob rider does.
 pub fn has_controlling_passenger(ents: &Entities, vehicle: EntityId) -> bool {
-    ents.riding
-        .passengers_of(vehicle)
+    ents.passengers_of(vehicle)
         .first()
         .is_some_and(|&p| crate::riding::controls(ents, p, vehicle))
         || controlling_mob_passenger(ents, vehicle).is_some()

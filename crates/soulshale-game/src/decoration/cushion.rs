@@ -390,7 +390,7 @@ pub fn interact(
     id: EntityId,
     sneaking: bool,
 ) -> Interaction {
-    if sneaking || !ents.riding.passengers_of(id).is_empty() {
+    if sneaking || !ents.passengers_of(id).is_empty() {
         return Interaction::Pass;
     }
     if crate::riding::start_riding(ents, env, player, id, false) {

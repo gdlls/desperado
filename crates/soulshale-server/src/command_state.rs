@@ -342,6 +342,15 @@ impl WaypointIcon {
         Some(out)
     }
 
+    /// `LivingEntity.addAdditionalSaveData`: the `locator_bar_icon` the entity `uuid` has from
+    /// `/waypoint`, put into its saved data `nbt`.
+    pub(crate) fn save_into(global: &crate::global::Global, uuid: u128, nbt: &mut Compound) {
+        let icon = global.systems.waypoints().get(&uuid).and_then(Self::to_nbt);
+        if let Some(icon) = icon {
+            nbt.insert("locator_bar_icon", Tag::Compound(icon));
+        }
+    }
+
     /// Reads `locator_bar_icon`; `None` without data.
     pub(crate) fn from_nbt(data: &Compound) -> Option<WaypointIcon> {
         let style = data

@@ -358,6 +358,20 @@ fn guarded(op: SoulshaleOp, node: Builder<CommandId>) -> Builder<CommandId> {
     node.permission_or_level(permission, default)
 }
 
+/// `<seconds> [<reason>]` of a restart.
+fn restart_seconds(op: SoulshaleOp) -> Builder<CommandId> {
+    argument(
+        "seconds",
+        ArgumentType::Integer {
+            min: Some(0),
+            max: Some(86_400),
+        },
+    )
+    .suggests(suggest::SOULSHALE_SECONDS)
+    .executes(CommandId::Soulshale(op))
+    .then(reason(op))
+}
+
 fn reason(op: SoulshaleOp) -> Builder<CommandId> {
     argument("reason", ArgumentType::String(StringKind::GreedyPhrase))
         .executes(CommandId::Soulshale(op))
@@ -436,17 +450,10 @@ fn operator_nodes(root: Builder<CommandId>) -> Builder<CommandId> {
         status("restart", SoulshaleOp::Restart)
             .then(status("cancel", SoulshaleOp::RestartCancel))
             .then(
-                argument(
-                    "seconds",
-                    ArgumentType::Integer {
-                        min: Some(0),
-                        max: Some(86_400),
-                    },
-                )
-                .suggests(suggest::SOULSHALE_SECONDS)
-                .executes(run(SoulshaleOp::Restart))
-                .then(reason(SoulshaleOp::Restart)),
-            ),
+                status("update", SoulshaleOp::RestartUpdate)
+                    .then(restart_seconds(SoulshaleOp::RestartUpdate)),
+            )
+            .then(restart_seconds(SoulshaleOp::Restart)),
     ))
     .then(guarded(
         SoulshaleOp::BackupStatus,

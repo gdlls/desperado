@@ -15,6 +15,12 @@ pub fn has_step_on(block: BlockId) -> bool {
     super::sculk::has_step_on(block) || is_redstone_ore(block)
 }
 
+/// Whether an entity on `block` steps on it: sculk sensors and shriekers also when it is
+/// stepping carefully (sneaking), redstone ore only when not.
+pub fn steps_on(block: BlockId, careful: bool) -> bool {
+    super::sculk::has_step_on(block) || (!careful && is_redstone_ore(block))
+}
+
 fn is_redstone_ore(block: BlockId) -> bool {
     block == ids::REDSTONE_ORE || block == ids::DEEPSLATE_REDSTONE_ORE
 }

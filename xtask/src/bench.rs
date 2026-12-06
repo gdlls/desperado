@@ -31,6 +31,7 @@ mod servers;
 use crate::loadtest::{self, Session, Target, bench_cmd, bench_json, round};
 use servers::{WORLD_SERVERS, target_of};
 
+mod gate;
 mod measure;
 #[allow(
     unused_imports,
@@ -435,6 +436,7 @@ pub fn run(root: &Path, args: &[&str]) -> Result<()> {
         ["report"] => report(root),
         ["publish", source] => publish(root, source),
         ["nightly", rest @ ..] => nightly(root, rest),
+        ["gate", rest @ ..] => gate::gate(root, rest),
         _ => suite(root, args),
     }
 }

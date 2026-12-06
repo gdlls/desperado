@@ -662,8 +662,10 @@ impl EventKind for EntityTransform {
     type Event<'a> = TransformEvent<'a>;
 }
 
-///  A death protection item is about to save an entity (`EntityEvent`);
-///  cancellable: it dies.
+///  An entity is about to die of damage a death protection item saves from
+///  (`EntityEvent`); cancellable: it dies. Since
+///  2.15 also without such an item in a hand: then it arrives cancelled, and
+///  uncancelled the entity lives on with one health point and nothing is used up.
 #[derive(Debug)]
 pub enum EntityResurrect {}
 
@@ -918,6 +920,115 @@ pub enum EntityWorldChange {}
 
 impl EventKind for EntityWorldChange {
     const KIND: u32 = abi::events::event::ENTITY_WORLD_CHANGE;
+    type Event<'a> = ActionEvent<'a>;
+}
+
+///  Since 2.16. A player's client ended a tick (`client_tick_end`)
+///  (`ActionEvent` with
+///  `gameplay_action::CLIENT_TICK_END`).
+///  Its own kind: it comes every tick of every player.
+#[derive(Debug)]
+pub enum ClientTickEnd {}
+
+impl EventKind for ClientTickEnd {
+    const KIND: u32 = abi::events::event::CLIENT_TICK_END;
+    type Event<'a> = ActionEvent<'a>;
+}
+
+///  Since 2.16. A mob moved or turned in its tick
+///  (`ActionEvent` with
+///  `gameplay_action::ENTITY_MOVE`);
+///  cancellable. Its own kind: it comes every tick of every moving mob.
+#[derive(Debug)]
+pub enum EntityMove {}
+
+impl EventKind for EntityMove {
+    const KIND: u32 = abi::events::event::ENTITY_MOVE;
+    type Event<'a> = ActionEvent<'a>;
+}
+
+///  Since 2.16. A chunk was sent to a player or forgotten by it
+///  (`ActionEvent` with
+///  `gameplay_action::PLAYER_CHUNK_LOAD`
+///  or `gameplay_action::PLAYER_CHUNK_UNLOAD`).
+///  Its own kind: it comes for every chunk of a view.
+#[derive(Debug)]
+pub enum PlayerChunkSend {}
+
+impl EventKind for PlayerChunkSend {
+    const KIND: u32 = abi::events::event::PLAYER_CHUNK_SEND;
+    type Event<'a> = ActionEvent<'a>;
+}
+
+///  Since 2.16. Two entities are about to push each other
+///  (`ActionEvent` with
+///  `gameplay_action::ENTITY_COLLIDE`);
+///  cancellable. Its own kind: it comes every tick for every crowded mob.
+#[derive(Debug)]
+pub enum EntityCollide {}
+
+impl EventKind for EntityCollide {
+    const KIND: u32 = abi::events::event::ENTITY_COLLIDE;
+    type Event<'a> = ActionEvent<'a>;
+}
+
+///  Since 2.16. A status effect is about to apply its tick
+///  (`ActionEvent` with
+///  `gameplay_action::EFFECT_TICK`);
+///  cancellable. Its own kind: some effects apply every tick.
+#[derive(Debug)]
+pub enum EntityEffectTick {}
+
+impl EventKind for EntityEffectTick {
+    const KIND: u32 = abi::events::event::ENTITY_EFFECT_TICK;
+    type Event<'a> = ActionEvent<'a>;
+}
+
+///  Since 2.16. A mob is about to jump
+///  (`ActionEvent` with
+///  `gameplay_action::ENTITY_JUMP`);
+///  cancellable. Its own kind: mobs in water jump every few ticks.
+#[derive(Debug)]
+pub enum EntityJump {}
+
+impl EventKind for EntityJump {
+    const KIND: u32 = abi::events::event::ENTITY_JUMP;
+    type Event<'a> = ActionEvent<'a>;
+}
+
+///  Since 2.16. A mob is about to search a path
+///  (`ActionEvent` with
+///  `gameplay_action::ENTITY_PATHFIND`);
+///  cancellable. Its own kind: mobs search paths all the time.
+#[derive(Debug)]
+pub enum EntityPathfind {}
+
+impl EventKind for EntityPathfind {
+    const KIND: u32 = abi::events::event::ENTITY_PATHFIND;
+    type Event<'a> = ActionEvent<'a>;
+}
+
+///  Since 2.22. An enderman checks whether a player stares at it
+///  (`ActionEvent` with
+///  `gameplay_action::ENDERMAN_ATTACK_PLAYER`);
+///  cancellable. Its own kind: endermen check the players around them often.
+#[derive(Debug)]
+pub enum EndermanAttackPlayer {}
+
+impl EventKind for EndermanAttackPlayer {
+    const KIND: u32 = abi::events::event::ENDERMAN_ATTACK_PLAYER;
+    type Event<'a> = ActionEvent<'a>;
+}
+
+///  Since 2.22. A block is about to act on an entity inside it
+///  (`ActionEvent` with
+///  `gameplay_action::INSIDE_BLOCK`);
+///  cancellable. Its own kind: it comes every tick an entity stays inside.
+#[derive(Debug)]
+pub enum EntityInsideBlock {}
+
+impl EventKind for EntityInsideBlock {
+    const KIND: u32 = abi::events::event::ENTITY_INSIDE_BLOCK;
     type Event<'a> = ActionEvent<'a>;
 }
 

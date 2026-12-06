@@ -414,14 +414,7 @@ pub(crate) fn modify(
                         .into_iter()
                         .collect()
                 }
-                Relation::Leasher => env
-                    .level
-                    .entities
-                    .leashes
-                    .get(&own)
-                    .copied()
-                    .into_iter()
-                    .collect(),
+                Relation::Leasher => env.level.entities.leash_holder(own).into_iter().collect(),
                 // `Targeting.getTarget`.
                 Relation::Target => env
                     .level
@@ -451,15 +444,14 @@ pub(crate) fn modify(
                 // `getControllingPassenger`.
                 Relation::Controller => {
                     let ents = &env.level.entities;
-                    ents.riding
-                        .passengers_of(own)
+                    ents.passengers_of(own)
                         .first()
                         .copied()
                         .filter(|&p| soulshale_game::riding::controls(ents, p, own))
                         .into_iter()
                         .collect()
                 }
-                Relation::Passengers => env.level.entities.riding.passengers_of(own).to_vec(),
+                Relation::Passengers => env.level.entities.passengers_of(own).to_vec(),
             };
             Ok(related
                 .into_iter()
@@ -810,7 +802,7 @@ fn summon_one(
             return Err(failed());
         }
         let entities = &mut env.level.entities;
-        let id = *entities.store.columns().id.last().ok_or_else(failed)?;
+        let id = entities.store.last_row().ok_or_else(failed)?;
         if entities.store.get(id).is_none_or(|e| e.uuid() != uuid) {
             return Err(failed());
         }

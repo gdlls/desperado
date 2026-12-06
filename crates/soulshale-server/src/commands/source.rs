@@ -39,15 +39,31 @@ pub(crate) enum SourceKind {
     CommandBlock(Arc<BlockOutput>),
 }
 
+/// Takes the answer of an RCON command.
+pub(crate) type RconReply = Box<dyn FnOnce(String) + Send>;
+
 /// The answer of an RCON command (`RconConsoleSource`'s buffer). Once it went out, later
 /// lines (of work that went on in the background) go to the log.
 #[derive(Default)]
 pub(crate) struct RconOutput {
     text: std::sync::Mutex<String>,
     answered: std::sync::atomic::AtomicBool,
+    /// The client's `host:port` (`RemoteServerCommandEvent`'s address).
+    address: String,
 }
 
 impl RconOutput {
+    pub(crate) fn new(address: String) -> Self {
+        Self {
+            address,
+            ..Self::default()
+        }
+    }
+
+    pub(crate) fn address(&self) -> &str {
+        &self.address
+    }
+
     fn push(&self, global: &Global, message: &Component) {
         use std::sync::atomic::Ordering;
         let mut text = self

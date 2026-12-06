@@ -51,6 +51,17 @@ pub(crate) fn start(config: &Config, global: &Global) {
         Ok(port) => port,
         Err(_) => p.server_port,
     };
+    let bedrock = &config.server.bedrock;
+    if bedrock.enabled && bedrock.port == port {
+        off(format!(
+            "voice.port ({}) and bedrock.port are both UDP port {port}, which only one of them \
+             can use, so the voice chat stays off. Give the voice chat a port of its own \
+             (voice.port; on a hosting panel the port of a second allocation) or move Bedrock \
+             (bedrock.port)",
+            rules.port
+        ));
+        return;
+    }
     let Some(bind) = bind_address(&rules.bind_address, &p.server_ip, port) else {
         off(format!(
             "voice.bind-address {:?} is no IP address",

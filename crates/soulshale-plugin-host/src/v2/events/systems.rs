@@ -127,7 +127,8 @@ pub(crate) fn fire(
                     address: soulshale_abi::v2::Str::new(e.text),
                     reason: soulshale_abi::v2::events::login_reason::ALLOWED,
                     message: soulshale_abi::v2::Str::new(""),
-                    message_out: text.v2()
+                    message_out: text.v2(),
+                    hostname: soulshale_abi::v2::Str::new(e.state)
                 }
             );
         }
@@ -160,7 +161,9 @@ fn player_entity(e: &mut GameEvent<'_>, kind: u32, c: &mut bool, conv: &mut Conv
                 kind,
                 e2::AdvancementEvent {
                     player: u(e.entity),
-                    advancement: soulshale_abi::v2::Str::new(e.key)
+                    advancement: soulshale_abi::v2::Str::new(e.key),
+                    message: soulshale_abi::v2::Str::new(""),
+                    message_out: std::ptr::null()
                 }
             );
         }
@@ -258,7 +261,9 @@ fn world(
                 e2::DifficultyEvent {
                     world,
                     difficulty: u32::try_from(e.value).unwrap_or(0),
-                    previous: u32::try_from(e.extra).unwrap_or(0)
+                    previous: u32::try_from(e.extra).unwrap_or(0),
+                    by_command: flag(e.flags, 1),
+                    player: u(e.player)
                 }
             );
         }

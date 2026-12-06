@@ -83,3 +83,43 @@ pub(super) fn use_totem(
     let (id, network_id) = (entity.as_ref().id(), entity.as_ref().network_id().0);
     crate::totem::animation(env.out, id, network_id);
 }
+
+/// The death protection item in a hand with its effects.
+pub(super) type Hand = Option<(
+    crate::item::EquipmentSlot,
+    Vec<crate::consumable::ConsumeEffect>,
+)>;
+
+/// `checkTotemDeathProtection`: the hand that saves from damage of `kind`, and whether such
+/// damage is one a death protection item saves from at all (plugins hear of every such death,
+/// refused beforehand without the item).
+pub(super) fn protection(
+    player: &PlayerData,
+    env: &Env<'_>,
+    kind: crate::survival::damage::DamageKind,
+) -> (Hand, bool) {
+    if !crate::totem::can_protect(env.types, kind) {
+        return (None, false);
+    }
+    let hand =
+        crate::totem::protecting_hand(player.inventory.selected_item(), &player.inventory.offhand);
+    (hand, true)
+}
+
+/// Saves the dying player: with the item in a hand used up or, allowed by a plugin without
+/// one (Paper's uncancelled `EntityResurrectEvent`), with one health point and nothing used
+/// up. False when nothing saves it.
+pub(super) fn save(
+    entity: &mut EntityMut<'_>,
+    player: &mut PlayerData,
+    env: &mut Env<'_>,
+    hand: Hand,
+    revive: bool,
+) -> bool {
+    match hand {
+        Some((slot, effects)) => use_totem(entity, player, env, slot, effects),
+        None if revive => set_health(entity, &mut player.survival, 1.0),
+        None => return false,
+    }
+    true
+}

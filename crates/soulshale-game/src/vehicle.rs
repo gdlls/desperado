@@ -174,26 +174,27 @@ pub fn spawn_boat(
         y_head_rot: y_rot,
     };
     let network_id = new.network_id.0;
-    let boats = &mut ents.boats;
-    let id = ents.store.spawn(new, |id| boats.push(id, data));
+    let id = ents.spawn_with(new, |part, id| part.boats.push(id, data));
     ents.by_network_id.insert(network_id, id);
     id
 }
 
 impl Entities {
     /// The boat data of an entity.
+    #[inline]
     pub fn boat(&self, id: EntityId) -> Option<&BoatData> {
-        let e = self.store.get(id)?;
-        BoatKind::of(e.kind())?;
-        self.boats.get(e.kind_row())
+        let loc = self.store.loc(id)?;
+        BoatKind::of(loc.kind)?;
+        self.parts.get(loc.part as usize)?.boats.get(loc.kind_row)
     }
 
     /// The boat data of an entity, mutably.
+    #[inline]
     pub fn boat_mut(&mut self, id: EntityId) -> Option<&mut BoatData> {
-        let e = self.store.get(id)?;
-        BoatKind::of(e.kind())?;
-        let row = e.kind_row();
-        self.boats.get_mut(row)
+        let loc = self.store.loc(id)?;
+        BoatKind::of(loc.kind)?;
+        let row = loc.kind_row;
+        self.parts.get_mut(loc.part as usize)?.boats.get_mut(row)
     }
 }
 
@@ -357,8 +358,7 @@ fn status(level: &Level, aabb: &Aabb, b: &mut BoatData) -> Status {
 
 /// Whether a player controls the boat (`getControllingPassenger() instanceof Player`).
 pub fn player_controlled(ents: &Entities, id: EntityId) -> bool {
-    ents.riding
-        .passengers_of(id)
+    ents.passengers_of(id)
         .first()
         .is_some_and(|&p| ents.player(p).is_some())
 }
@@ -622,7 +622,7 @@ fn bubble_columns(level: &Level, ents: &mut Entities, env: &mut Env<'_>, id: Ent
                 e.mark_data_dirty();
             }
             if splash {
-                let rider = ents.riding.passengers_of(id).first().copied();
+                let rider = ents.passengers_of(id).first().copied();
                 if let Some(p) = ents.store.get(id).map(|e| e.pos()) {
                     crate::survival::game_event(
                         env.out,
@@ -737,7 +737,7 @@ fn board_nearby(
         }
         let fits = ents.store.get(o).is_some_and(|e| e.dims().width < width);
         let boards = add_passengers
-            && ents.riding.passengers_of(id).len() < max
+            && ents.passengers_of(id).len() < max
             && ents.vehicle_of(o).is_none()
             && fits
             && !crate::effect::entity_in_tag(
@@ -784,7 +784,7 @@ pub(crate) fn push_apart(ents: &mut Entities, boat: EntityId, other: EntityId) {
     xa *= f64::from(0.05_f32);
     za *= f64::from(0.05_f32);
     let push = |ents: &mut Entities, id: EntityId, x: f64, z: f64| {
-        if ents.riding.passengers_of(id).is_empty()
+        if ents.passengers_of(id).is_empty()
             && let Some(mut e) = ents.store.get_mut(id)
         {
             let v = e.as_ref().velocity();
@@ -939,7 +939,8 @@ fn move_boat(
             v.y = (compensation - delta.y) * restitution;
             bounced = Some(effect_state.block());
         } else {
-            v.y = 0.0;
+            // `(0 - y) * 1.0 * 0.0`: a boat pressed up against something keeps `-0.0`.
+            v.y = (0.0 - delta.y) * 0.0;
         }
     }
     if let Some(mut e) = ents.store.get_mut(id) {
@@ -1054,6 +1055,10 @@ pub fn hurt_boat(
         if let Some(mut e) = ents.store.get_mut(id) {
             e.set_flags(EntityFlags::HURT_MARKED, false);
         }
+        // `destroy` ends in `kill`: plugins see it die (also from a creative player's hit, as
+        // Paper reports it).
+        cx.discard_causes
+            .insert(id, crate::gameplay_actions::remove_cause::DEATH);
         cx.discarded.push(id);
     }
     if let (Some((table, seed)), Some(pos)) = (loot.filter(|_| !items.is_empty()), pos) {

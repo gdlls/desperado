@@ -1256,7 +1256,7 @@ pub fn teleport_to_owner_if_far(t: &mut Tick<'_, '_>) {
     let Some(owner) = crate::mob::tame::owner_of(t.ents, m) else {
         return;
     };
-    if m.order_to_sit || t.ents.vehicle_of(t.id).is_some() || t.ents.leashes.contains_key(&t.id) {
+    if m.order_to_sit || t.ents.vehicle_of(t.id).is_some() || t.ents.is_leashed(t.id) {
         return;
     }
     let Some(op) = t.ents.store.get(owner).map(|e| e.pos()) else {
@@ -1325,7 +1325,6 @@ pub fn holds(pd: &crate::player::PlayerData, test: impl Fn(&ItemStack) -> bool) 
 /// The first player passenger of a mob.
 pub fn first_player_passenger(t: &Tick<'_, '_>) -> Option<EntityId> {
     t.ents
-        .riding
         .passengers_of(t.id)
         .first()
         .copied()
@@ -1334,7 +1333,7 @@ pub fn first_player_passenger(t: &Tick<'_, '_>) -> Option<EntityId> {
 
 /// Whether the ticking mob carries passengers (`isVehicle`).
 pub fn is_vehicle(t: &Tick<'_, '_>) -> bool {
-    !t.ents.riding.passengers_of(t.id).is_empty()
+    !t.ents.passengers_of(t.id).is_empty()
 }
 
 /// `isInWaterOrRain`.

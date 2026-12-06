@@ -26,7 +26,62 @@ pub(super) fn job_priority(urgency: u8, level: u8, rank: u8) -> u32 {
     u32::from(urgency.min(127)) << 13 | u32::from(level.min(63)) << 7 | u32::from(rank.min(127))
 }
 
+use soulshale_base::ChunkPos;
+use soulshale_chunk::slots::RADIUS_AROUND_FULL;
+
+use super::MAX_FOCUS;
+
 impl super::Chunks {
+    /// Sets the areas whose work goes before all other chunk work (at most [`MAX_FOCUS`]): the
+    /// centres and radii of full chunks a joining player waits for (`PrepareSpawnTask`). The
+    /// chunks their generation needs (up to the structure starts [`RADIUS_AROUND_FULL`]
+    /// further) are loaded and generated first, in their usual order among themselves, so a
+    /// join into new terrain does not wait behind the views of players already online. Chunks
+    /// already queued in an area that became urgent move up at once (else a step queued for
+    /// another player's view could wait behind new work for ever, #691); everything else
+    /// queued before keeps its order until its next step. Only the order of the work changes,
+    /// never its result.
+    pub fn set_urgent(&mut self, areas: &[(ChunkPos, u8)]) {
+        let old = std::mem::take(&mut self.urgent);
+        self.urgent
+            .extend(areas.iter().take(MAX_FOCUS).map(|&(center, radius)| {
+                (
+                    center,
+                    radius.saturating_add(u8::try_from(RADIUS_AROUND_FULL).unwrap_or(u8::MAX)),
+                )
+            }));
+        for i in 0..self.urgent.len() {
+            let area = self.urgent[i];
+            if !old.contains(&area) {
+                self.promote_queued(area);
+            }
+        }
+    }
+
+    /// Gives the chunks queued without urgency in `area` (centre, reach) their urgent place
+    /// in the queue ([`Chunks::set_urgent`]).
+    fn promote_queued(&mut self, (center, reach): (ChunkPos, u8)) {
+        let r = i32::from(reach);
+        for dz in -r..=r {
+            for dx in -r..=r {
+                let pos = ChunkPos::new(center.x.wrapping_add(dx), center.z.wrapping_add(dz));
+                let Some(holder) = self.holders.map_mut().get_mut(&pos) else {
+                    continue;
+                };
+                if !holder.queued || holder.urgent {
+                    continue;
+                }
+                let job = !holder.queued_inline;
+                let (level, reach, rank) = (holder.level, holder.queued_reach, holder.rank);
+                holder.urgent = true;
+                self.check
+                    .remove(&(job, urgency(level, reach, false), level, rank, pos));
+                self.check
+                    .insert((job, urgency(level, reach, true), level, rank, pos));
+            }
+        }
+    }
+
     /// Switches Vanilla's order of features steps ([`super::ChunkSettings::vanilla_feature_order`])
     /// and returns the previous setting, e.g. for the spawn search of a new world, whose terrain
     /// must come out as Vanilla's in every profile. Switched off, the chunks waiting for an

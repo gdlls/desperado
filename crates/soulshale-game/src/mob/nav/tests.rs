@@ -146,7 +146,7 @@ fn block_shape_changed_bench() {
         );
         assert!(level.load_entity(soulshale_nbt::snbt::parse_compound(&nbt).expect("snbt")));
     }
-    assert_eq!(level.entities.mobs.iter().count(), mobs as usize);
+    assert_eq!(level.entities.all_mobs().count(), mobs as usize);
     println!(
         "size_of MobData = {} B, Navigation = {} B",
         std::mem::size_of::<crate::mob::MobData>(),
@@ -168,7 +168,7 @@ fn block_shape_changed_bench() {
     };
     measure(&mut level, "every mob idle");
     // Every mob walks 8 nodes east: a live path the scan has to read to the end.
-    for (n, (_, m)) in level.entities.mobs.iter_mut().enumerate() {
+    for (n, (_, m)) in level.entities.all_mobs_mut().enumerate() {
         let n = i32::try_from(n).unwrap_or(0);
         let x = (n % SIDE) - SIDE / 2;
         let z = (n / SIDE) - SIDE / 2;
@@ -229,7 +229,7 @@ fn explosion_scans_every_mob_bench() {
             assert!(level.load_entity(soulshale_nbt::snbt::parse_compound(&nbt).expect("snbt")));
         }
         if !idle {
-            for (n, (_, m)) in level.entities.mobs.iter_mut().enumerate() {
+            for (n, (_, m)) in level.entities.all_mobs_mut().enumerate() {
                 let n = i32::try_from(n).unwrap_or(0);
                 let x = (n % SIDE) - SIDE / 2;
                 let z = (n / SIDE) - SIDE / 2;
@@ -263,7 +263,7 @@ fn explosion_scans_every_mob_bench() {
         level.finish_explosion();
         let elapsed = start.elapsed();
         let calls = super::block_shape_changed_calls() - before;
-        let left = level.entities.mobs.iter().count();
+        let left = level.entities.all_mobs().count();
         println!(
             "{mobs} mobs, {what}: radius 4 blew up {blown} blocks in {elapsed:?}, {calls} scans, {left} mobs left"
         );

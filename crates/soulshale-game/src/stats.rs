@@ -232,6 +232,11 @@ pub struct StatsCounter {
     values: FxHashMap<Stat, i32>,
     dirty: FxHashSet<Stat>,
     scores: Vec<(Stat, ScoreChange)>,
+    /// The leading entries of `scores` whose `PlayerStatisticIncrementEvent` fired already
+    /// ([`StatsCounter::fire_new`]).
+    fired: usize,
+    /// `fired` of the changes [`StatsCounter::take_score_changes`] handed out last.
+    taken_fired: usize,
 }
 
 impl StatsCounter {
@@ -274,7 +279,18 @@ impl StatsCounter {
 
     /// The score changes since the last call, in order.
     pub fn take_score_changes(&mut self) -> Vec<(Stat, ScoreChange)> {
+        self.taken_fired = std::mem::take(&mut self.fired);
         std::mem::take(&mut self.scores)
+    }
+
+    /// Bukkit's `PlayerStatisticIncrementEvent` for the increases since the last call, at once
+    /// (as Paper fires it inside `awardStat`): a cancelled increase is taken back. The score
+    /// changes stay for [`StatsCounter::take_score_changes`], which fires them no more.
+    pub fn fire_new(&mut self, hooks: &dyn crate::hooks::GameHooks, player: u128) {
+        let mut fresh = self.scores.split_off(self.fired.min(self.scores.len()));
+        self.fire_events(&mut fresh, hooks, player);
+        self.scores.append(&mut fresh);
+        self.fired = self.scores.len();
     }
 
     /// Bukkit's `PlayerStatisticIncrementEvent` for the increases in `changes` (from
@@ -282,6 +298,19 @@ impl StatsCounter {
     /// increase is taken back and its score change dropped. Nothing happens unless a plugin
     /// listens.
     pub fn fire_increases(
+        &mut self,
+        changes: &mut Vec<(Stat, ScoreChange)>,
+        hooks: &dyn crate::hooks::GameHooks,
+        player: u128,
+    ) {
+        // The changes [`StatsCounter::fire_new`] fired already lead the list.
+        let mut fresh = changes.split_off(std::mem::take(&mut self.taken_fired).min(changes.len()));
+        self.fire_events(&mut fresh, hooks, player);
+        changes.append(&mut fresh);
+    }
+
+    /// The events of [`StatsCounter::fire_increases`] for `changes`, the latest changes.
+    fn fire_events(
         &mut self,
         changes: &mut Vec<(Stat, ScoreChange)>,
         hooks: &dyn crate::hooks::GameHooks,

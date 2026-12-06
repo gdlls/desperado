@@ -481,7 +481,7 @@ fn slope_speed(c: &Cart<'_, '_>, v: Vec3, shape: RailShape) -> Vec3 {
 
 /// `calculatePlayerInputSpeed`: a player riding a slow minecart starts it with its keys.
 fn player_input_speed(c: &Cart<'_, '_>, v: Vec3) -> Vec3 {
-    let Some(rider) = c.ents.riding.passengers_of(c.id).first().copied() else {
+    let Some(rider) = c.ents.passengers_of(c.id).first().copied() else {
         return v;
     };
     if c.ents.player(rider).is_none() {

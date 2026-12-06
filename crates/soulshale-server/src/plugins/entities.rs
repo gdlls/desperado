@@ -364,6 +364,9 @@ fn get(w: &impl ReadWorld, entity: Uuid, p: u32) -> Result<Value> {
     if let Some(r) = super::object_state_props::get(w, entity.to_u128(), p) {
         return r.map_err(err);
     }
+    if let Some(r) = super::mob_more_props::get(w, entity.to_u128(), p) {
+        return r.map_err(err);
+    }
     let v = match player_prop(p) {
         Some(v1) => player_props::player_get(w, entity.to_u128(), v1),
         None => entity_props::entity_get(w, entity.to_u128(), p),
@@ -609,6 +612,9 @@ impl EntitiesWrite for PluginWorld<'_> {
         if let Some(r) = super::mob_state_props::set(self, entity.to_u128(), p, value) {
             return r.map_err(err);
         }
+        if let Some(r) = super::mob_more_props::set(self, entity.to_u128(), p, value) {
+            return r.map_err(err);
+        }
         if let Some(r) = super::object_state_props::set(self, entity.to_u128(), p, value) {
             return r.map_err(err);
         }
@@ -669,7 +675,13 @@ impl EntitiesWrite for PluginWorld<'_> {
         if let Some(r) = super::mob_state_props::act(self, entity.to_u128(), spec) {
             return r.map_err(err);
         }
+        if let Some(r) = super::mob_more_props::act(self, entity.to_u128(), spec) {
+            return r.map_err(err);
+        }
         if let Some(r) = super::entity_gap_acts::act(self, entity.to_u128(), spec) {
+            return r.map_err(err);
+        }
+        if let Some(r) = super::projectile_acts::act(self, entity.to_u128(), spec) {
             return r.map_err(err);
         }
         if spec.action == soulshale_abi::v2::entities::entity_action::COLLIDABLE_EXEMPT {
@@ -685,6 +697,9 @@ impl EntitiesWrite for PluginWorld<'_> {
     fn act_text(&mut self, entity: Uuid, spec: &ActionSpec) -> Result<String> {
         if (spec.size as usize) < std::mem::offset_of!(ActionSpec, data) {
             return Err(Error::invalid("the action spec is too small"));
+        }
+        if let Some(r) = super::mob_more_props::act_text(self, entity.to_u128(), spec) {
+            return r.map_err(err);
         }
         super::combat_props::act_text(self, entity.to_u128(), spec)
             .unwrap_or(Err(soulshale_abi::status::INVALID_ARGUMENT))

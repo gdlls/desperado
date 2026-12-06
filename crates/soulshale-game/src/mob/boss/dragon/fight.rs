@@ -476,7 +476,7 @@ impl DragonFight {
             f64::from(self.origin.z),
         );
         let mut wanted = Vec::new();
-        for (id, p) in level.entities.players.iter() {
+        for (id, p) in level.entities.all_players() {
             let Some(e) = level.entities.store.get(id) else {
                 continue;
             };
@@ -528,8 +528,7 @@ impl DragonFight {
     fn dragons(level: &Level) -> Vec<EntityId> {
         level
             .entities
-            .mobs
-            .iter()
+            .all_mobs()
             .filter(|(_, m)| m.kind == Kind::EnderDragon && m.is_alive())
             .map(|(id, _)| id)
             .collect()
@@ -652,8 +651,7 @@ impl DragonFight {
                     let dragon = self.dragon_uuid.and_then(|u| {
                         level
                             .entities
-                            .mobs
-                            .iter()
+                            .all_mobs()
                             .find(|(id, m)| {
                                 m.kind == Kind::EnderDragon
                                     && level.entities.store.get(*id).is_some_and(|e| e.uuid() == u)
@@ -739,8 +737,7 @@ impl DragonFight {
     fn resolve_respawn_crystals(&self, level: &Level) -> Vec<EntityId> {
         level
             .entities
-            .specials
-            .iter()
+            .all_specials()
             .filter(|(_, d)| matches!(d, SpecialData::EndCrystal(c) if !c.removed))
             .filter(|(id, _)| {
                 level
@@ -905,6 +902,11 @@ impl DragonFight {
                                 5.0,
                                 decay,
                             );
+                            // `explode` ends with its block phase before the pillar comes back:
+                            // a crystal still standing on the old pillar queues its explosion
+                            // damage, which must not hold back the blocks until the new pillar
+                            // stands (the rays went through the cleared air and would blow it up).
+                            level.finish_explosion();
                             live::place_spike(level, env, spike);
                         }
                     } else if start {

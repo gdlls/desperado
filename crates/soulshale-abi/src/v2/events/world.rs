@@ -20,6 +20,21 @@ decl! {
             /// A plugin.
             CUSTOM = 5,
         }
+        /// Since 2.17. Why the weather changes ([`WeatherChangeEvent::cause`]).
+        pub mod weather_cause: u32 {
+            /// The weather cycle.
+            NATURAL = 0,
+            /// A command (`weather`).
+            COMMAND = 1,
+        }
+        /// Since 2.17. Bits of [`WeatherChangeEvent::thunder`]: the thunder flag, also while it
+        /// does not rain.
+        pub mod weather_thunder: u32 {
+            /// It thundered before.
+            BEFORE = 1,
+            /// It thunders now.
+            NOW = 2,
+        }
         /// Why a raid stopped ([`RaidEvent::reason`] of `RAID_STOP`).
         pub mod raid_stop_reason: u32 {
             /// The difficulty became peaceful.
@@ -85,6 +100,10 @@ decl! {
             pub to: u32,
             /// The old weather.
             pub from: u32,
+            /// Since 2.17. Why, one of [`weather_cause`].
+            pub cause: u32,
+            /// Since 2.17. The thunder flag before and now ([`weather_thunder`]).
+            pub thunder: u32,
         }
         /// `TIME_SKIP`.
         pub struct TimeSkipEvent {
@@ -157,6 +176,11 @@ decl! {
             pub difficulty: u32,
             /// The old difficulty.
             pub previous: u32,
+            /// Since 2.17. Whether a command (`difficulty`) changed it.
+            pub by_command: Bool,
+            /// Since 2.17. The player who ran the command ([`Uuid::NIL`] for the console and
+            /// others).
+            pub player: Uuid,
         }
         /// `GAME_RULE_CHANGE`.
         pub struct GameRuleEvent {

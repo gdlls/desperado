@@ -86,6 +86,8 @@ pub(crate) struct Shared {
     pub pending: Arc<std::sync::atomic::AtomicU32>,
     /// Recent logins per player: start of the window and logins in it.
     pub joins: Mutex<FxHashMap<u128, (Instant, u8)>>,
+    /// A restart keeps the players ([`crate::Frontend::hand_over`]).
+    pub restarting: std::sync::atomic::AtomicBool,
 }
 
 /// Messages to a session from other tasks.
@@ -430,6 +432,8 @@ pub(crate) struct Session {
     warnings_logged: u8,
     /// `GameVersion` of the client's login data.
     game_version: String,
+    /// `ServerAddress` of the client's login data: where a restart sends it back to.
+    server_address: Option<(String, u16)>,
     /// Packets translated before `start_game`, sent right after it (the client must get
     /// `start_game` first, as from Vanilla and Geyser; #280).
     held: Vec<(u32, Vec<u8>)>,
@@ -537,6 +541,7 @@ impl Session {
             received_ids: Recent::default(),
             warnings_logged: 0,
             game_version: String::new(),
+            server_address: None,
             held: Vec::new(),
             dump,
         }
@@ -630,6 +635,24 @@ impl Session {
         }
         self.java_tx = None;
         self.closing = Some(Instant::now());
+    }
+
+    /// A restart that keeps the players: sends the client back to the address it joined
+    /// (`transfer`), where the next server process takes its new connection; `false` if it
+    /// is not playing or that address is unknown.
+    pub(crate) fn transfer_back(&mut self) -> bool {
+        let Some((host, port)) = self.server_address.clone() else {
+            return false;
+        };
+        if self.closing.is_some() || self.phase != Phase::Playing {
+            return false;
+        }
+        log::info!("Bedrock player {} reconnects for the restart", self.name);
+        self.send(id::TRANSFER, &bp::transfer(&host, port));
+        self.flush_batch();
+        self.java_tx = None;
+        self.closing = Some(Instant::now());
+        true
     }
 
     /// Closes without telling the client (it left, timed out or broke the protocol).

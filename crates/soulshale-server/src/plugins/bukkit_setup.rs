@@ -14,6 +14,7 @@ use std::path::{Path, PathBuf};
 use sha2::{Digest as _, Sha256};
 use soulshale_config::BukkitRules;
 use soulshale_plugin_host::loader;
+use soulshale_protocol::text::style;
 
 /// The pinned layer release (see the file).
 const PINS: &str = include_str!("../../bukkit-layer.txt");
@@ -310,7 +311,10 @@ fn update(plugins: &Path, rules: &BukkitRules, old: &str, archive: &Archive) {
         archive.version
     );
     match install_layer(plugins, archive) {
-        Ok(()) => log::info!("Bukkit layer updated from {old} to {}.", archive.version),
+        Ok(()) => {
+            let line = format!("Bukkit layer updated from {old} to {}.", archive.version);
+            log::info!("{}", style::console(style::SUCCESS, line));
+        }
         Err(e) => log::error!(
             "Cannot update the Bukkit layer to {}: {e}. It stays on {old}. Download {} (SHA-256 \
              {}) into {}; the next start updates it.",

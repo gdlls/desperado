@@ -199,7 +199,7 @@ fn can_sniff(t: &Tick<'_, '_>) -> bool {
         && !t.mob_ref().fluids.in_water()
         && t.mob_ref().in_love <= 0
         && t.on_ground()
-        && t.ents.riding.vehicle_of(t.id).is_none()
+        && t.ents.vehicle_of(t.id).is_none()
         && crate::mob::tame::leash_holder(t.ents, t.id).is_none()
 }
 
@@ -244,7 +244,7 @@ fn can_dig(t: &mut Tick<'_, '_>) -> bool {
         || t.mob_ref().baby
         || t.mob_ref().fluids.in_water()
         || !t.on_ground()
-        || t.ents.riding.vehicle_of(t.id).is_some()
+        || t.ents.vehicle_of(t.id).is_some()
     {
         return false;
     }
@@ -274,15 +274,57 @@ fn on_digging_complete(t: &mut Tick<'_, '_>, success: bool) {
     }
     let p = t.pos();
     let on = BlockPos::containing(p.x, p.y - 0.2, p.z);
+    store_explored(t, on);
+}
+
+/// `storeExploredPosition`: the position of the sniffer's world first, then up to 20 of the
+/// earlier ones.
+fn store_explored(t: &mut Tick<'_, '_>, pos: BlockPos) {
     let mut list: Vec<GlobalPos> = explored(t).into_iter().take(20).collect();
     list.insert(
         0,
         GlobalPos {
             dimension: t.env.dimension.into(),
-            pos: on,
+            pos,
         },
     );
     brain::brain(t).set(M::SnifferExploredPositions, MemValue::GlobalPositions(list));
+}
+
+/// The positions a sniffer has explored (`SNIFFER_EXPLORED_POSITIONS`), newest first.
+pub fn explored_positions(t: &Tick<'_, '_>) -> Vec<GlobalPos> {
+    explored(t)
+}
+
+/// Adds `pos` of the sniffer's world to its explored positions (`add`,
+/// `storeExploredPosition`) or removes it; whether that changed them.
+pub fn explore(t: &mut Tick<'_, '_>, pos: BlockPos, add: bool) -> bool {
+    let before = explored(t);
+    if add {
+        store_explored(t, pos);
+        return explored(t) != before;
+    }
+    let dim = t.env.dimension;
+    let list: Vec<GlobalPos> = before
+        .iter()
+        .filter(|g| !(*g.dimension == *dim && g.pos == pos))
+        .cloned()
+        .collect();
+    if list.len() == before.len() {
+        return false;
+    }
+    brain::brain(t).set(M::SnifferExploredPositions, MemValue::GlobalPositions(list));
+    true
+}
+
+/// `canDig()`: whether the sniffer can dig where its head is.
+pub fn can_dig_here(t: &mut Tick<'_, '_>) -> bool {
+    can_dig(t)
+}
+
+/// `calculateDigPosition`: where the sniffer could dig, when anywhere.
+pub fn calculate_dig_position(t: &mut Tick<'_, '_>) -> Option<BlockPos> {
+    dig_position(t)
 }
 
 /// `tick`: digging posts `ENTITY_ACTION` at the head every 10 ticks

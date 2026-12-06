@@ -336,7 +336,9 @@ pub fn tick(level: &mut Level, id: EntityId, hits: &mut Vec<EntityId>) {
     if bolt.life < 0 {
         if bolt.flashes == 0 {
             strike_triggers(&mut level.entities, id, pos);
-            level.entities.despawn(id);
+            level
+                .entities
+                .despawn_for(id, crate::gameplay_actions::remove_cause::DESPAWN);
             return;
         }
         if bolt.life < -bolt.random.next_int_bounded(10) {
@@ -393,8 +395,7 @@ fn strike_triggers(ents: &mut Entities, id: EntityId, pos: Vec3) {
     use crate::advancements::view;
     let kind = TriggerKind::LIGHTNING_STRIKE;
     let players: Vec<EntityId> = ents
-        .players
-        .iter()
+        .all_players()
         .map(|(p, _)| p)
         .filter(|&p| {
             view::listens(ents, p, kind)
@@ -543,12 +544,8 @@ pub fn thunder_hit(
 ) {
     if ents.player(target).is_some() {
         let bolt = ents.store.get(bolt).map_or(0, |e| e.uuid());
-        let Entities { store, players, .. } = ents;
-        if let Some(mut entity) = store.get_mut(target) {
-            let row = entity.as_ref().kind_row();
-            if let Some(data) = players.get_mut(row) {
-                player::thunder_hit(&mut entity, data, env, bolt);
-            }
+        if let Some((mut entity, data)) = ents.player_entity_mut(target) {
+            player::thunder_hit(&mut entity, data, env, bolt);
         }
         return;
     }
@@ -567,7 +564,20 @@ pub fn thunder_hit(
         {
             return;
         }
-        d.health -= 5;
+        // Bukkit's `EntityDamageByEntityEvent` with the bolt as the damager (as Paper fires it).
+        let by_bolt = DamageSource {
+            direct: Some(bolt),
+            ..source
+        };
+        let Some(amount) =
+            crate::mob::combat::plugin_damage(Some(level), ents, env, target, &by_bolt, 5.0)
+        else {
+            return;
+        };
+        let Some(d) = ents.item_mut(target) else {
+            return;
+        };
+        d.health = item_health_after(d.health, amount);
         let destroyed = d.health <= 0;
         let contents = if destroyed {
             crate::item_entity::take_destroyed_contents(&mut d.stack)
@@ -592,6 +602,9 @@ pub fn thunder_hit(
                     stack,
                 });
             }
+            // `discard` of a destroyed item: Paper reports its death.
+            cx.discard_causes
+                .insert(target, crate::gameplay_actions::remove_cause::DEATH);
             cx.discarded.push(target);
         }
         return;
@@ -741,4 +754,13 @@ fn pig_struck(
         },
     );
     new.is_some()
+}
+
+/// `ItemEntity.hurtServer`: `health = (int) (health - amount)`.
+#[allow(
+    clippy::cast_possible_truncation,
+    reason = "Vanilla's (int) cast; `as` saturates"
+)]
+fn item_health_after(health: i16, amount: f32) -> i16 {
+    (f32::from(health) - amount) as i16
 }

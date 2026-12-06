@@ -74,7 +74,7 @@ fn store(kind: EntityTypeId) -> &'static str {
 /// Every entity has a row of its own in its store and saves as its own kind.
 fn check_rows(world: &mut GameWorld) -> usize {
     let level = world.level();
-    let ids: Vec<_> = level.entities.store.columns().id.to_vec();
+    let ids: Vec<_> = level.entities.store.ids().collect();
     let mut rows = BTreeSet::new();
     for &id in &ids {
         let e = level.entities.store.get(id).unwrap();

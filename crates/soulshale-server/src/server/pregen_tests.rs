@@ -1,6 +1,8 @@
 //! `/soulshale pregen` (#671): pregenerated chunks are the chunks normal generation makes, and a
 //! pregeneration stopped by a shutdown goes on after the restart where it stopped.
 
+use std::path::Path;
+
 use soulshale_base::ChunkPos;
 use soulshale_world::chunks::FULL_LEVEL;
 

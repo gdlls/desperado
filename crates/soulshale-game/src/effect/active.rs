@@ -77,6 +77,11 @@ pub trait EffectHost {
     fn wants_effect_changes(&self) -> bool {
         false
     }
+    /// Paper's `EntityEffectTickEvent` before `effect` with `amplifier` applies its tick:
+    /// whether it applies.
+    fn effect_tick(&mut self, _effect: MobEffect, _amplifier: i32) -> bool {
+        true
+    }
     /// Bukkit's `EntityPotionEffectEvent` before a change, with the entity that applies it.
     fn effect_change(
         &mut self,
@@ -555,8 +560,9 @@ pub fn tick(host: &mut dyn EffectHost) {
         };
         let fx = host.effects();
         let (mods, deferred) = (fx.mods.0, fx.deferred.len());
-        let keep =
-            !effect.should_apply_tick(tick_count, amplifier) || apply_tick(effect, host, amplifier);
+        let keep = !effect.should_apply_tick(tick_count, amplifier)
+            || !host.effect_tick(effect, amplifier)
+            || apply_tick(effect, host, amplifier);
         // A new key or a removal from inside the tick (Bad Omen adding Raid Omen, a totem
         // clearing the effects) makes the iterator throw at its next step: the current effect
         // is not removed and the remaining effects skip this tick.

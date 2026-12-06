@@ -293,30 +293,38 @@ pub fn spawn(
     let mut new = NewEntity::new(data.kind.type_id(), network_ids.next(), uuid, pos);
     new.rot = rot;
     let network_id = new.network_id.0;
-    let minecarts = &mut ents.minecarts;
-    let id = ents.store.spawn(new, |id| minecarts.push(id, data));
+    let id = ents.spawn_with(new, |part, id| part.minecarts.push(id, data));
     ents.by_network_id.insert(network_id, id);
     id
 }
 
 impl Entities {
     /// The minecart data of an entity.
+    #[inline]
     pub fn minecart(&self, id: EntityId) -> Option<&MinecartData> {
-        let e = self.store.get(id)?;
-        MinecartKind::of(e.kind())?;
-        self.minecarts.get(e.kind_row())
+        let loc = self.store.loc(id)?;
+        MinecartKind::of(loc.kind)?;
+        self.parts
+            .get(loc.part as usize)?
+            .minecarts
+            .get(loc.kind_row)
     }
 
     /// The minecart data of an entity, mutably.
+    #[inline]
     pub fn minecart_mut(&mut self, id: EntityId) -> Option<&mut MinecartData> {
-        let e = self.store.get(id)?;
-        MinecartKind::of(e.kind())?;
-        let row = e.kind_row();
-        self.minecarts.get_mut(row)
+        let loc = self.store.loc(id)?;
+        MinecartKind::of(loc.kind)?;
+        let row = loc.kind_row;
+        self.parts
+            .get_mut(loc.part as usize)?
+            .minecarts
+            .get_mut(row)
     }
 
     /// The slots of a container entity (`ContainerEntity`: chest and hopper minecarts, chest
     /// boats and rafts).
+    #[inline]
     pub fn container_items(&self, id: EntityId) -> Option<&[ItemStack]> {
         if let Some(m) = self.minecart(id) {
             return (m.kind.container_size() > 0).then_some(m.items.as_slice());
@@ -327,6 +335,7 @@ impl Entities {
     }
 
     /// `LootTable` and `LootTableSeed` of a container entity that still has its loot to roll.
+    #[inline]
     pub fn container_loot_mut(&mut self, id: EntityId) -> Option<&mut Option<(String, i64)>> {
         if self.minecart(id).is_some() {
             return self.minecart_mut(id).map(|m| &mut m.loot_table);
@@ -335,6 +344,7 @@ impl Entities {
     }
 
     /// The slots of a container entity, mutably.
+    #[inline]
     pub fn container_items_mut(&mut self, id: EntityId) -> Option<&mut [ItemStack]> {
         if self.minecart(id).is_some() {
             return self
@@ -520,6 +530,14 @@ fn discard(cx: &mut MobContext, id: EntityId) {
     }
 }
 
+/// [`discard`] of a minecart a hit destroyed (`kill`, or a creative player's hit): plugins see
+/// it die, as Paper reports it.
+fn discard_killed(cx: &mut MobContext, id: EntityId) {
+    cx.discard_causes
+        .insert(id, crate::gameplay_actions::remove_cause::DEATH);
+    discard(cx, id);
+}
+
 fn horizontal_sqr(v: Vec3) -> f64 {
     v.x * v.x + v.z * v.z
 }
@@ -543,6 +561,25 @@ pub fn explode_tnt_now(
         .get(id)
         .map_or(0.0, |e| horizontal_sqr(e.velocity()));
     explode(ents, env, cx, id, speed);
+    true
+}
+
+/// `MinecartTNT.explode(power)` of a plugin: the TNT minecart `id` explodes at once with
+/// `speed_sqr` as its squared speed; false for another entity.
+pub fn explode_tnt_with(
+    ents: &mut Entities,
+    env: &mut Env<'_>,
+    cx: &mut MobContext,
+    id: EntityId,
+    speed_sqr: f64,
+) -> bool {
+    if ents
+        .minecart(id)
+        .is_none_or(|m| m.kind != MinecartKind::Tnt)
+    {
+        return false;
+    }
+    explode(ents, env, cx, id, speed_sqr);
     true
 }
 
@@ -653,7 +690,7 @@ pub(crate) fn activate(
                 m.hurt_time = 10;
                 m.damage = 50.0;
             }
-            if !ents.riding.passengers_of(id).is_empty() {
+            if !ents.passengers_of(id).is_empty() {
                 crate::riding::eject_passengers(ents, env, id);
             }
             if hurt_now && let Some(mut e) = ents.store.get_mut(id) {
@@ -763,7 +800,7 @@ pub fn hurt(
             .minecart_mut(id)
             .map(|m| (std::mem::take(&mut m.items), m.loot_table.take()));
         crate::riding::eject_passengers_of_removed(ents, env, id);
-        discard(cx, id);
+        discard_killed(cx, id);
         if let (Some(pos), Some((items, loot))) = (pos, taken)
             && !items.is_empty()
         {
@@ -845,7 +882,7 @@ fn destroy_minecart(
     let drop = m.kind.drop_item();
     let name = m.custom_name.clone();
     crate::riding::eject_passengers_of_removed(ents, env, id);
-    discard(cx, id);
+    discard_killed(cx, id);
     let mut stack = ItemStack::new(drop.0, 1);
     if let Some(n) = name {
         stack.set_component(soulshale_protocol::components::ids::CUSTOM_NAME, n);
@@ -1029,7 +1066,7 @@ pub fn interact(
     match kind {
         MinecartKind::Plain => {
             // `Minecart.interact`: get in unless sneaking or taken.
-            if sneaking || !ents.riding.passengers_of(target).is_empty() {
+            if sneaking || !ents.passengers_of(target).is_empty() {
                 return Interaction::Pass;
             }
             if crate::riding::start_riding(ents, env, player, target, false) {

@@ -35,6 +35,57 @@ decl! {
             /// Whether a chest cannot be opened (`ChestBlock.isChestBlockedAt`: a block that
             /// conducts redstone or a sitting cat above it), read only.
             CHEST_BLOCKED = 4,
+            /// Since 2.7. How fast a furnace, smoker or blast furnace cooks against Vanilla
+            /// (Paper's `cookSpeedMultiplier`, 0 to 200, 1 by default), a
+            /// [`value_tag::FLOAT`]. Saved as `Paper.CookSpeedMultiplier`.
+            FURNACE_COOK_SPEED = 5,
+            /// Since 2.7. The slots of a campfire that do not cook (Paper's `stopCooking`), a
+            /// bit mask of slots 0 to 3. Saved as `Paper.StopCooking`.
+            CAMPFIRE_STOPPED = 6,
+            /// Since 2.7. The ticks a brewing stand's brewing takes (Paper's
+            /// `recipeBrewTime`, 400 by default, at least 1). Saved as `Paper.RecipeBrewTime`.
+            BREWING_RECIPE_TIME = 7,
+            /// Since 2.7. The range a sculk sensor or calibrated sculk sensor hears vibrations
+            /// in (Paper's listener range, 8 by default, at least 1). Saved as
+            /// `Paper.ListenerRange`.
+            SCULK_LISTENER_RANGE = 8,
+            /// Since 2.7. The creaking a creaking heart protects (`creakingInfo`), a
+            /// [`value_tag::UUID`], nil for none. Set a creaking of the world to bind it to the
+            /// heart (`setCreakingInfo`, the creaking's home becomes the heart), nil to unbind
+            /// the old one (`clearCreakingInfo`).
+            CREAKING_HEART_CREAKING = 9,
+            /// Since 2.7. Whether an ender chest cannot be opened (`EnderChestBlock`: a block
+            /// that conducts redstone above it), read only.
+            ENDER_CHEST_BLOCKED = 10,
+        }
+        /// Since 2.7. Actions of [`Blocks::act`] on the block at a position. Each says what it
+        /// takes from [`BlockActionSpec`] and what it writes; [`status::INVALID_ARGUMENT`] for
+        /// a block of another kind.
+        pub mod block_action: u32 {
+            /// A jukebox with a disc starts its song from the beginning
+            /// (`JukeboxSongPlayer.play`). Writes whether it started (false without a disc or
+            /// while it plays).
+            JUKEBOX_START = 1,
+            /// A jukebox drops its disc as `popOutTheItem` and stops. Writes whether it had
+            /// one.
+            JUKEBOX_EJECT = 2,
+            /// A decorated pot wobbles (`wobble`: the block event, no sound): `arg` 0
+            /// positive (a hit it took), 1 negative (it is full). Writes true.
+            POT_WOBBLE = 3,
+            /// A sculk catalyst blooms as after a death near it: `charges` at `at` go to its
+            /// sculk spreader (`SculkSpreader.addCursors`) and it sends the bloom block event.
+            /// Writes true.
+            CATALYST_BLOOM = 4,
+            /// A sculk shrieker tries to shriek as on a vibration of the player `target` (nil:
+            /// none; `tryShriek`, the warning level included). Writes true.
+            SHRIEKER_SHRIEK = 5,
+            /// A creaking heart spawns its creaking as at night (`spawnProtector`). Writes the
+            /// creaking's UUID, none when none could spawn.
+            CREAKING_HEART_SPAWN = 6,
+            /// A creaking heart spreads resin once (`spreadResin`, the block events included).
+            /// Writes where the resin went as a [`value_tag::VEC3`] block position, none when
+            /// nowhere.
+            CREAKING_HEART_SPREAD = 7,
         }
         /// What `destroy` does besides removing the block. Since 2.1.
         pub mod destroy_flag: u32 {
@@ -86,6 +137,21 @@ decl! {
             /// Block light, 0 to 15.
             pub block: u32,
         }
+        /// Since 2.7. An action of [`Blocks::act`].
+        pub struct BlockActionSpec {
+            /// Size of this record in bytes.
+            pub size: u32,
+            /// One of [`block_action`].
+            pub action: u32,
+            /// The number the action takes, 0 otherwise.
+            pub arg: i64,
+            /// The entity the action is aimed at, [`Uuid::NIL`] otherwise.
+            pub target: Uuid,
+            /// A second position the action takes.
+            pub at: BlockPos,
+            /// Text the action takes, empty otherwise.
+            pub data: Str,
+        }
         /// Since 2.3. A bell's state (`BellBlockEntity`).
         pub struct BellState {
             /// 1 while it swings (`shaking`).
@@ -107,7 +173,7 @@ interface! {
     /// Blocks on their owner. States are numeric ([`BlockState`]); `parse_state` and
     /// `state_text` convert them from and to text. Block arrays over a [`BlockBox`] are indexed
     /// `((y - min.y) * size_z + (z - min.z)) * size_x + (x - min.x)`.
-    pub interface Blocks = "soulshale.blocks" (2, 6), export soulshale_blocks {
+    pub interface Blocks = "soulshale.blocks" (2, 7), export soulshale_blocks {
         /// The state of a text (`minecraft:stone`, `minecraft:oak_log[axis=x]`).
         fn parse_state(plugin: PluginId, text: Str) -> BlockState [global];
         /// The text of a state, e.g. `minecraft:oak_log[axis=y]`.
@@ -203,6 +269,9 @@ interface! {
         fn prop(ctx: Ctx, world: WorldHandle, pos: BlockPos, prop: u32) -> Value [read(world, pos)];
         /// Since 2.6. Sets a property of the block position ([`block_prop`]).
         fn set_prop(ctx: Ctx, world: WorldHandle, pos: BlockPos, prop: u32, value: In<Value>) [write(world, pos)];
+        /// Since 2.7. Runs an action of the block at `pos` ([`block_action`]); the
+        /// [`Value`] it wrote. [`status::NOT_LOADED`] outside loaded chunks.
+        fn act(ctx: Ctx, world: WorldHandle, pos: BlockPos, spec: In<BlockActionSpec>) -> Value [write(world, pos)];
     }
 }
 

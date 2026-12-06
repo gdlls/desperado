@@ -393,6 +393,9 @@ fn game_data_of<'scope, 'env>(
         entity_tag_bits,
         place_tags,
         environment: std::sync::Arc::new(environment),
+        sulfur_archetypes: std::sync::Arc::new(soulshale_game::mob::SulfurArchetypes::load(
+            &json_entries("minecraft:sulfur_cube_archetype"),
+        )),
     }
 }
 
@@ -567,9 +570,8 @@ impl PlayLevel for WorldLevel<'_> {
         on: BlockPos,
         placing: &soulshale_game::gameplay_actions::Placing<'_>,
     ) -> bool {
-        let seed = self.level.random().next_long();
-        let uuid =
-            soulshale_game::mob::random_uuid(&mut soulshale_base::random::LegacyRandom::new(seed));
+        // `new EndCrystal(...)`: the UUID comes from the new entity's own random, not the level's.
+        let uuid = soulshale_game::mob::new_entity_uuid();
         soulshale_game::mob::boss::dragon::fight::use_end_crystal(self.level, uuid, on, placing)
     }
 
@@ -781,7 +783,10 @@ pub fn tick_item(
     scratch.gone.clear();
     item_entity::solid_boxes(entities, id, &mut scratch.solid);
     let friction = entities.friction(id);
-    let Entities { store, items, .. } = entities;
+    let Some((store, part)) = entities.split_at(id) else {
+        return burn;
+    };
+    let items = &mut part.items;
     let Some(entity) = store.get(id) else {
         return burn;
     };
@@ -868,7 +873,7 @@ pub fn tick_item(
         );
     }
     for &gone in &scratch.gone {
-        entities.despawn(gone);
+        entities.despawn_for(gone, soulshale_game::gameplay_actions::remove_cause::MERGE);
     }
     // `age++` after the merge, then the lifetime.
     if !scratch.gone.contains(&id)
@@ -884,7 +889,7 @@ pub fn tick_item(
 /// An item reached its lifetime: Bukkit's `ItemDespawnEvent`, cancelled its age starts again.
 fn despawn_item(entities: &mut Entities, id: EntityId) {
     if soulshale_game::gameplay_events::item_despawn(entities, id) {
-        entities.despawn(id);
+        entities.despawn_for(id, soulshale_game::gameplay_actions::remove_cause::DESPAWN);
     } else if let Some(d) = entities.item_mut(id) {
         d.age = 0;
     }
@@ -924,7 +929,7 @@ pub(crate) fn merge_after_teleport(entities: &mut Entities, id: EntityId, settin
         &mut gone,
     );
     for g in gone {
-        entities.despawn(g);
+        entities.despawn_for(g, soulshale_game::gameplay_actions::remove_cause::MERGE);
     }
 }
 

@@ -433,12 +433,19 @@ pub(crate) fn open_allowed(
     front: bool,
     placed: bool,
 ) -> bool {
-    crate::gameplay_actions::allowed(
-        &level.entities,
-        crate::gameplay_actions::action::OPEN_SIGN,
-        player,
-        |a| a.pos(pos).value(i64::from(front)).cause(u32::from(placed)),
-    )
+    use crate::gameplay_actions::{Action, action, kind_of};
+    // The handlers read the sign: they see the whole level.
+    let Some(hooks) = level.entities.hooks_for(kind_of(action::OPEN_SIGN)) else {
+        return true;
+    };
+    let Some(a) = Action::of(&level.entities, action::OPEN_SIGN, player) else {
+        return true;
+    };
+    !a.pos(pos)
+        .value(i64::from(front))
+        .cause(u32::from(placed))
+        .fire(&*hooks, crate::hooks::HookWorld::of(level))
+        .cancelled
 }
 
 /// The dye colour of a stack's `dye` component (patched or the item's default).
@@ -662,7 +669,7 @@ pub fn tick(level: &mut Level, pos: BlockPos, _state: BlockState) {
     // `playerIsTooFarAwayToEdit`: `isWithinBlockInteractionRange(pos, 4)`, the eyes to the
     // block's box within the player's reach plus 4.
     let (x, y, z) = (f64::from(pos.x), f64::from(pos.y), f64::from(pos.z));
-    let near = level.entities.players.iter().any(|(id, player)| {
+    let near = level.entities.all_players().any(|(id, player)| {
         level.entities.store.get(id).is_some_and(|e| {
             if e.uuid() != editor {
                 return false;

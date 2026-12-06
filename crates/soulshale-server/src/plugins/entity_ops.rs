@@ -125,7 +125,7 @@ pub(super) fn remove_entity(w: &mut PluginWorld<'_>, entity: u128) -> Result<()>
     if entities.player(id).is_some() {
         return Err(status::INVALID_ARGUMENT);
     }
-    entities.despawn(id);
+    entities.despawn_for(id, soulshale_game::gameplay_actions::remove_cause::PLUGIN);
     Ok(())
 }
 
@@ -215,7 +215,28 @@ pub(super) fn entities_near(
 
 pub(super) fn entity_nbt(w: &impl ReadWorld, entity: u128) -> Result<Compound> {
     let entities = w.entities()?;
-    crate::commands::entity_nbt(entities, any_entity(entities, entity)?).ok_or(status::NOT_FOUND)
+    let id = any_entity(entities, entity)?;
+    let mut nbt = crate::commands::entity_nbt(entities, id).ok_or(status::NOT_FOUND)?;
+    if let Some(global) = w.global() {
+        crate::command_state::WaypointIcon::save_into(global, entity, &mut nbt);
+        // Paper's player data (`ServerPlayer.saveWithoutId`): the dimension and data version.
+        if entities.player(id).is_some()
+            && let Ok(world) = u16::try_from(w.world_id())
+        {
+            let dimension = global
+                .dimensions
+                .name_or_overworld(crate::world::WorldId(world));
+            nbt.insert(
+                "Dimension",
+                soulshale_nbt::Tag::String(dimension.to_owned()),
+            );
+            nbt.insert(
+                "DataVersion",
+                soulshale_nbt::Tag::Int(soulshale_data::version::DATA_VERSION),
+            );
+        }
+    }
+    Ok(nbt)
 }
 
 /// `/data merge entity`; players refuse it as in Vanilla.
@@ -227,7 +248,7 @@ pub(super) fn merge_entity_nbt(
     let entities = w.0.entities_mut();
     let id = any_entity(entities, entity)?;
     if entities.player(id).is_some() {
-        return merge_player_tags(entities, id, nbt);
+        return merge_player_data(entities, id, nbt);
     }
     let old = crate::commands::entity_nbt(entities, id).ok_or(status::NOT_FOUND)?;
     let mut merged = old.clone();
@@ -238,16 +259,64 @@ pub(super) fn merge_entity_nbt(
     crate::commands::apply_entity_nbt(entities, id, &merged).map_err(|_| status::INVALID_ARGUMENT)
 }
 
-/// A player's data is not merged (as `/data` refuses players), but its `Tags` are set as `/tag`
-/// changes them (a plugin's `addScoreboardTag`); any other key is `INVALID_ARGUMENT`.
-fn merge_player_tags(
+/// A player's data is not merged (as `/data` refuses players), but plugins set the fields Paper
+/// sets on players: its `Tags` as `/tag` changes them (a plugin's `addScoreboardTag`),
+/// `HasVisualFire` and its `respawn` point (an empty compound clears it); any other key is
+/// `INVALID_ARGUMENT`.
+fn merge_player_data(
     entities: &mut soulshale_game::entities::Entities,
     id: soulshale_world::entity::EntityId,
     nbt: &Compound,
 ) -> Result<()> {
-    let (Some(soulshale_nbt::Tag::List(list)), 1) = (nbt.get("Tags"), nbt.len()) else {
-        return Err(status::INVALID_ARGUMENT);
+    use soulshale_nbt::Tag;
+    let fire = match nbt.get("HasVisualFire") {
+        Some(t) => Some(t.as_i64().ok_or(status::INVALID_ARGUMENT)? != 0),
+        None => None,
     };
+    let tags = match nbt.get("Tags") {
+        Some(Tag::List(list)) => Some(list),
+        Some(_) => return Err(status::INVALID_ARGUMENT),
+        None => None,
+    };
+    let respawn = match nbt.get("respawn") {
+        Some(Tag::Compound(c)) if c.is_empty() => Some(None),
+        Some(Tag::Compound(c)) => Some(Some(
+            soulshale_game::survival::player::RespawnConfig::load(c)
+                .ok_or(status::INVALID_ARGUMENT)?,
+        )),
+        Some(_) => return Err(status::INVALID_ARGUMENT),
+        None => None,
+    };
+    let known = [fire.is_some(), tags.is_some(), respawn.is_some()];
+    if nbt.len() != known.iter().filter(|k| **k).count() {
+        return Err(status::INVALID_ARGUMENT);
+    }
+    if let Some(on) = fire {
+        let mut e = entities.store.get_mut(id).ok_or(status::NOT_FOUND)?;
+        if e.as_ref().flags().contains(EntityFlags::VISUAL_FIRE) != on {
+            e.set_flags(EntityFlags::VISUAL_FIRE, on);
+            e.mark_data_dirty();
+        }
+    }
+    if let Some(respawn) = respawn {
+        entities
+            .player_mut(id)
+            .ok_or(status::NOT_FOUND)?
+            .survival
+            .respawn = respawn;
+    }
+    if let Some(list) = tags {
+        set_player_tags(entities, id, list)?;
+    }
+    Ok(())
+}
+
+/// A player's tags as `/tag` changes them: the stale ones go, the wanted ones come.
+fn set_player_tags(
+    entities: &mut soulshale_game::entities::Entities,
+    id: soulshale_world::entity::EntityId,
+    list: &soulshale_nbt::List,
+) -> Result<()> {
     let wanted = list
         .0
         .iter()
@@ -316,7 +385,7 @@ pub(super) fn add_effect(
         flags & effect_flag::HIDE_PARTICLES == 0,
         flags & effect_flag::HIDE_ICON == 0,
     );
-    soulshale_game::effect::living::add_queued(entities, id, instance);
+    soulshale_game::effect::living::add_queued_by_plugin(entities, id, instance);
     Ok(())
 }
 

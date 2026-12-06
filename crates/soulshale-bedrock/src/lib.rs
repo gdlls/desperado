@@ -230,6 +230,10 @@ pub struct Frontend {
     runtime: tokio::runtime::Runtime,
     local_addr: SocketAddr,
     forms: Forms,
+    shared: Arc<session::Shared>,
+    socket: Arc<UdpSocket>,
+    /// The `NetherNet` signaling listener's accept loop and a second descriptor of it.
+    signaling: Option<(tokio::task::AbortHandle, Option<std::net::TcpListener>)>,
 }
 
 impl std::fmt::Debug for Frontend {
@@ -248,6 +252,22 @@ impl Frontend {
         status: Arc<Status>,
         threads: usize,
     ) -> std::io::Result<Self> {
+        Self::start_inherited(config, connector, status, threads, None, None)
+    }
+
+    /// [`Frontend::start`] on the sockets a previous server process handed over
+    /// ([`Frontend::hand_over`]) when they are bound to the configured address. With `java`,
+    /// Bedrock shares the port with the Java listener, which owns TCP: the `NetherNet`
+    /// signaling comes from it ([`soulshale_net::NetConfig::http`]) instead of a listener of
+    /// its own.
+    pub fn start_inherited(
+        config: BedrockConfig,
+        connector: Connector,
+        status: Arc<Status>,
+        threads: usize,
+        inherited: Option<soulshale_net::handover::BedrockSockets>,
+        java: Option<soulshale_net::HttpReceiver>,
+    ) -> std::io::Result<Self> {
         login::check_name_prefix(&config.name_prefix)
             .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidInput, e))?;
         let runtime = tokio::runtime::Builder::new_multi_thread()
@@ -256,17 +276,37 @@ impl Frontend {
             .enable_io()
             .enable_time()
             .build()?;
-        let socket = runtime.block_on(UdpSocket::bind(config.bind))?;
-        let local_addr = socket.local_addr()?;
-        // NetherNet signaling on the same port over TCP (clients since 1.26.60 need it).
-        let signaling = match runtime.block_on(TcpListener::bind(local_addr)) {
-            Ok(l) => Some(l),
-            Err(e) => {
-                log::warn!(
-                    "Bedrock NetherNet signaling cannot listen on TCP {local_addr}: {e}; Bedrock 1.26.60 and newer cannot join"
-                );
-                None
+        let inherited = inherited.filter(|s| s.udp.local_addr().ok() == Some(config.bind));
+        let (socket, inherited_signaling) = match inherited {
+            Some(s) => {
+                s.udp.set_nonblocking(true)?;
+                let _guard = runtime.enter();
+                (UdpSocket::from_std(s.udp)?, s.signaling)
             }
+            None => (runtime.block_on(UdpSocket::bind(config.bind))?, None),
+        };
+        let local_addr = socket.local_addr()?;
+        let inherited_signaling = inherited_signaling
+            .filter(|l| l.local_addr().ok() == Some(local_addr))
+            .and_then(|l| {
+                l.set_nonblocking(true).ok()?;
+                let _guard = runtime.enter();
+                TcpListener::from_std(l).ok()
+            });
+        // NetherNet signaling on the same port over TCP (clients since 1.26.60 need it).
+        let signaling = match java {
+            Some(java) => Some(nethernet::Incoming::Java(java)),
+            None => match inherited_signaling
+                .map_or_else(|| runtime.block_on(TcpListener::bind(local_addr)), Ok)
+            {
+                Ok(l) => Some(nethernet::Incoming::Listener(l)),
+                Err(e) => {
+                    log::warn!(
+                        "Bedrock NetherNet signaling cannot listen on TCP {local_addr}: {e}; Bedrock 1.26.60 and newer cannot join"
+                    );
+                    None
+                }
+            },
         };
         // A RakNet session's address, or `None` when a NetherNet session ended.
         let (closed_tx, closed_rx) = mpsc::unbounded_channel::<Option<SocketAddr>>();
@@ -287,10 +327,10 @@ impl Frontend {
             .collect();
         log::info!(
             "Bedrock listening on UDP {local_addr}{} for {}",
-            if signaling.is_some() {
-                " and TCP (NetherNet)"
-            } else {
-                ""
+            match &signaling {
+                Some(nethernet::Incoming::Listener(_)) => " and TCP (NetherNet)",
+                Some(nethernet::Incoming::Java(_)) => " and TCP (NetherNet, shared with Java)",
+                None => "",
             },
             accepted.join(", ")
         );
@@ -314,19 +354,34 @@ impl Frontend {
             names: names::Names::default(),
             pending: Arc::new(AtomicU32::new(0)),
             joins: Mutex::default(),
+            restarting: std::sync::atomic::AtomicBool::new(false),
         });
         let socket = Arc::new(socket);
-        if let Some(l) = signaling {
-            runtime.spawn(nethernet::serve(
-                l,
+        let signaling = signaling.map(|incoming| {
+            let copy = match &incoming {
+                nethernet::Incoming::Listener(l) => second_descriptor(l),
+                nethernet::Incoming::Java(_) => None,
+            };
+            let task = runtime.spawn(nethernet::serve(
+                incoming,
                 Arc::clone(&shared),
                 Arc::clone(&hub),
                 Arc::clone(&socket),
             ));
-        }
-        runtime.spawn(listen(socket, shared, hub, closed_tx, closed_rx));
+            (task.abort_handle(), copy)
+        });
+        runtime.spawn(listen(
+            Arc::clone(&socket),
+            Arc::clone(&shared),
+            hub,
+            closed_tx,
+            closed_rx,
+        ));
         Ok(Self {
             runtime,
+            shared,
+            socket,
+            signaling,
             local_addr,
             forms: Forms(forms),
         })
@@ -342,10 +397,57 @@ impl Frontend {
         self.local_addr
     }
 
+    /// A restart that keeps the players (`restart.keep-players`): from now on the players are
+    /// sent back to the address they joined (`transfer`) instead of being disconnected, no new
+    /// connection is accepted, and the sockets are returned for the new server process, where
+    /// the players' connection attempts wait meanwhile.
+    pub fn hand_over(&self) -> Option<soulshale_net::handover::BedrockSockets> {
+        self.shared.restarting.store(true, Ordering::Release);
+        let signaling = self.signaling.as_ref().and_then(|(task, copy)| {
+            task.abort();
+            copy.as_ref().and_then(|l| l.try_clone().ok())
+        });
+        Some(soulshale_net::handover::BedrockSockets {
+            udp: udp_copy(&self.socket)?,
+            signaling,
+        })
+    }
+
     /// Stops the frontend and drops all Bedrock connections.
     pub fn shutdown(self) {
         self.runtime.shutdown_timeout(Duration::from_secs(1));
     }
+}
+
+/// A second descriptor of a listening socket, kept for [`Frontend::hand_over`].
+#[cfg(unix)]
+fn second_descriptor(listener: &TcpListener) -> Option<std::net::TcpListener> {
+    use std::os::fd::AsFd;
+    listener
+        .as_fd()
+        .try_clone_to_owned()
+        .ok()
+        .map(std::net::TcpListener::from)
+}
+
+#[cfg(not(unix))]
+fn second_descriptor(_listener: &TcpListener) -> Option<std::net::TcpListener> {
+    None
+}
+
+#[cfg(unix)]
+fn udp_copy(socket: &UdpSocket) -> Option<std::net::UdpSocket> {
+    use std::os::fd::AsFd;
+    socket
+        .as_fd()
+        .try_clone_to_owned()
+        .ok()
+        .map(std::net::UdpSocket::from)
+}
+
+#[cfg(not(unix))]
+fn udp_copy(_socket: &UdpSocket) -> Option<std::net::UdpSocket> {
+    None
 }
 
 /// Entity identifiers the client knows (from the `available_actor_identifiers` data).
@@ -496,6 +598,10 @@ async fn listen(
             }
             _ => {}
         }
+        // Restarting: new connections wait for the next server process; pings are answered.
+        if shared.restarting.load(Ordering::Acquire) && !peers.contains_key(&from) && !ping(kind) {
+            continue;
+        }
         // The first STUN request of a NetherNet client names its session; it never takes over
         // the address of another peer.
         if !peers.contains_key(&from)
@@ -580,6 +686,14 @@ async fn listen(
             _ => {}
         }
     }
+}
+
+/// An unconnected ping (the server list).
+fn ping(kind: u8) -> bool {
+    matches!(
+        kind,
+        raknet::id::UNCONNECTED_PING | raknet::id::UNCONNECTED_PING_OPEN
+    )
 }
 
 /// Admits a new `RakNet` peer: its slot among the logins, or why it is refused.

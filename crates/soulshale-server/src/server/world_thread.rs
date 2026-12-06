@@ -43,6 +43,7 @@ pub(super) fn spawn_world_thread(
     let global = Arc::clone(global);
     let budget = Arc::clone(budget);
     let body = move || {
+        soulshale_game::player::play::set_thread_game_data(Arc::clone(global.game_cell()));
         let result = panic::catch_unwind(AssertUnwindSafe(|| {
             world_loop(
                 &mut world,

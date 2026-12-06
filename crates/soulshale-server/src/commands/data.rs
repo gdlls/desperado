@@ -129,9 +129,13 @@ pub(crate) fn read(target: &DataTarget, env: &Env<'_>) -> Result<Compound, Comma
             .get(id)
             .cloned()
             .unwrap_or_default()),
-        DataTarget::Entity { id, world, .. } => env
+        DataTarget::Entity { uuid, id, world } => env
             .level_ref(*world)
             .and_then(|l| entity_nbt(&l.entities, *id))
+            .map(|mut c| {
+                crate::command_state::WaypointIcon::save_into(env.global, *uuid, &mut c);
+                c
+            })
             .ok_or_else(|| CommandError::new("argument.entity.notfound.entity", vec![])),
         DataTarget::Block(pos) => env
             .level
@@ -325,6 +329,7 @@ pub(crate) fn apply_entity_nbt(
         }
         e.mark_data_dirty();
     }
+    let mut renamed = false;
     if e_kind_is_item(entities, id)
         && let Some(item) = entities.item_mut(id)
     {
@@ -340,6 +345,14 @@ pub(crate) fn apply_entity_nbt(
         if let Some(Tag::Compound(c)) = data.get("Item") {
             item.stack = soulshale_game::inventory::stack_from_nbt(c);
         }
+        let name = data
+            .get("CustomName")
+            .and_then(soulshale_game::mob::nbt::tag_component);
+        renamed = item.custom_name != name;
+        item.custom_name = name;
+    }
+    if renamed && let Some(mut e) = entities.store.get_mut(id) {
+        e.mark_data_dirty();
     }
     Ok(())
 }

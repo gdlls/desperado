@@ -183,13 +183,35 @@ pub(crate) fn load_world_packs(
     Ok(Some(packs))
 }
 
+/// The selected packs loaded, with the plugins' changes of registry entries once the packs are
+/// merged (`modify_registry`).
+fn load_packs(
+    opened: &[soulshale_datapack::OpenedPack],
+    plugins: &soulshale_plugin_host::PluginHost,
+) -> Result<LoadedPacks, StartError> {
+    let changes = crate::plugins::registry_changes(plugins);
+    let modifier = changes
+        .as_ref()
+        .map(|c| c as &dyn soulshale_datapack::RegistryModifier);
+    let packs = soulshale_datapack::load_opened_with(opened, modifier)
+        .map_err(|e| StartError::Io(format!("data packs: {e}")))?;
+    for warning in &packs.warnings {
+        log::warn!("{warning}");
+    }
+    Ok(packs)
+}
+
 /// Selects and loads the data packs and prepares each world's players' side.
 pub(crate) fn prepare(
     config: &Config,
     dir: &Path,
     cache: &Path,
     level_dir: &Path,
-    (pack, vanilla): (&VanillaPack, VanillaRoot),
+    (pack, vanilla, plugins): (
+        &VanillaPack,
+        VanillaRoot,
+        &soulshale_plugin_host::PluginHost,
+    ),
     player_store: &PlayerDataStore,
     phases: &mut crate::startup::StartupPhases,
 ) -> Result<Prepared, StartError> {
@@ -213,12 +235,7 @@ pub(crate) fn prepare(
     );
     phases.lap("select packs");
     let packs = if loads_registries {
-        let packs = soulshale_datapack::load_opened(&selected.opened)
-            .map_err(|e| StartError::Io(format!("data packs: {e}")))?;
-        for warning in &packs.warnings {
-            log::warn!("{warning}");
-        }
-        Some(packs)
+        Some(load_packs(&selected.opened, plugins)?)
     } else {
         None
     };
@@ -370,6 +387,9 @@ fn load_language(root: &Path, pack: &VanillaPack) -> soulshale_protocol::text::L
 
 /// The running network.
 pub(crate) struct NetState {
+    /// The players of a restart with `restart.keep-players` while the server starts; declared
+    /// before `network` so it is dropped first (a failed start tells them why).
+    adoption: Option<soulshale_net::Adoption>,
     pub(crate) network: Network,
     arrivals: soulshale_net::Arrivals,
     status: StatusInfo,
@@ -382,6 +402,9 @@ pub(crate) struct NetState {
     pub(crate) bedrock: Option<(soulshale_bedrock::Frontend, Arc<soulshale_bedrock::Status>)>,
     /// The tunnel to the relay (`tunnel.enabled`, #673).
     pub(crate) tunnel: Option<soulshale_net::tunnel::Tunnel>,
+    /// The check for new releases (`updates`); only the server binary turns it on
+    /// ([`crate::Server::check_updates`]).
+    pub(crate) updates: Option<crate::updates::Updates>,
 }
 
 impl NetState {
@@ -420,7 +443,17 @@ impl NetState {
             AutoOr::Auto => (NetConfig::default().compression_level, io_threads > 1),
             AutoOr::Value(level) => (i32::from(level), false),
         };
+        // Bedrock on the Java port: TCP belongs to the Java listener, which hands the Bedrock
+        // clients' NetherNet signaling (HTTP) over to the Bedrock frontend.
+        let b = &config.server.bedrock;
+        let (http, signaling) = if b.enabled && listen && b.port == p.server_port {
+            let (tx, rx) = tokio::sync::mpsc::channel(256);
+            (Some(tx), Some(rx))
+        } else {
+            (None, None)
+        };
         let net = NetConfig {
+            http,
             bind,
             io_threads,
             compression_level,
@@ -512,15 +545,18 @@ impl NetState {
             Network::start_inherited(net, status.clone(), configuration, None, inherited).map_err(
                 |e| StartError::Io(format!("cannot listen on {ip}:{}: {e}", p.server_port)),
             )?;
-        if let Some(handed) = handed {
-            network.adopt(handed);
-        }
+        let bedrock_sockets = handed
+            .as_mut()
+            .and_then(soulshale_net::handover::Package::take_bedrock);
+        let adoption = handed.map(|handed| network.adopt(handed));
         let bedrock = if config.server.bedrock.enabled {
-            Some(start_bedrock(config, &network, ip, listen, language)?)
+            let start = (ip, listen, bedrock_sockets, signaling);
+            Some(start_bedrock(config, &network, start, language)?)
         } else {
             None
         };
         let mut state = NetState {
+            adoption,
             network,
             arrivals,
             status,
@@ -529,13 +565,24 @@ impl NetState {
             random: u64::from_le_bytes(soulshale_net::rand_bytes()) | 1,
             bedrock,
             tunnel: None,
+            updates: None,
         };
         crate::tunnel::apply(&mut state, config, dir);
         Ok(state)
     }
 
+    /// Starts or stops the check for new releases (`updates`).
+    pub(crate) fn apply_updates(&mut self, config: &Config) {
+        if let Some(updates) = &mut self.updates {
+            updates.apply(&config.server.updates);
+        }
+    }
+
     /// Stops the Bedrock frontend and the network.
     pub(crate) fn shutdown(self) {
+        if let Some(adoption) = self.adoption {
+            adoption.finish();
+        }
         drop(self.tunnel);
         if let Some((frontend, _)) = self.bedrock {
             frontend.shutdown();
@@ -611,8 +658,12 @@ impl NetState {
 fn start_bedrock(
     config: &Config,
     network: &Network,
-    ip: std::net::IpAddr,
-    listen: bool,
+    (ip, listen, inherited, java): (
+        std::net::IpAddr,
+        bool,
+        Option<soulshale_net::handover::BedrockSockets>,
+        Option<soulshale_net::HttpReceiver>,
+    ),
     language: Arc<soulshale_protocol::text::Language>,
 ) -> Result<(soulshale_bedrock::Frontend, Arc<soulshale_bedrock::Status>), StartError> {
     let b = &config.server.bedrock;
@@ -645,11 +696,13 @@ fn start_bedrock(
         log_ips: p.log_ips,
         ..soulshale_bedrock::BedrockConfig::default()
     };
-    let frontend = soulshale_bedrock::Frontend::start(
+    let frontend = soulshale_bedrock::Frontend::start_inherited(
         bedrock,
         connector,
         Arc::clone(&status),
         usize::from(b.threads),
+        inherited,
+        java,
     )
     .map_err(|e| StartError::Io(format!("cannot listen on UDP {bind} for Bedrock: {e}")))?;
     Ok((frontend, status))

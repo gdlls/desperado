@@ -103,7 +103,7 @@ impl Elsewhere {
 
 /// Publishes where every player of world `world` is at the end of server tick `tick`.
 pub fn publish(entities: &crate::entities::Entities, world: u16, tick: u64) {
-    for (id, p) in entities.players.iter() {
+    for (id, p) in entities.all_players() {
         let Some(e) = entities.store.get(id) else {
             continue;
         };

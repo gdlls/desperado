@@ -58,7 +58,7 @@ fn events(level: &mut Level) -> Vec<i32> {
 }
 
 fn items_on_ground(level: &Level) -> usize {
-    level.entities.items.iter().count()
+    level.entities.all_items().count()
 }
 
 #[test]
@@ -139,7 +139,7 @@ fn tnt_is_primed_in_front() {
     let mut level = level_with(&[stack(items::TNT, 1)]);
     fire(&mut level);
     assert!(contents(&level).is_empty());
-    assert_eq!(level.entities.primed_tnts.iter().count(), 1);
+    assert_eq!(level.entities.all_tnts().count(), 1);
 
     let mut level = level_with(&[stack(items::TNT, 1)]);
     level.settings.tnt_explodes = false;

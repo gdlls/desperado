@@ -177,6 +177,7 @@ pub fn drop_from_player(
         p.stats
             .award(Stat::of(StatType::Dropped, stack.item), stack.count);
         p.stats.award(crate::stats::custom::DROP, 1);
+        crate::gameplay_events::fire_player_stats(ents, player);
     }
     let (uuid, y_rot, _, item_random) = crate::mob::new_item_entity();
     env.out.push(Effect::DropItem {

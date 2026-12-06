@@ -188,8 +188,10 @@ pub fn load_base(ents: &mut Entities, id: EntityId, tag: &Compound, complete: bo
     if complete || cooldown.is_some() {
         let cooldown = cooldown.unwrap_or(0);
         if cooldown > 0 {
-            ents.portals.entry(id).or_default().cooldown = cooldown;
-        } else if let Some(p) = ents.portals.get_mut(&id) {
+            if let Some(part) = ents.part_of_mut(id) {
+                part.portals.entry(id).or_default().cooldown = cooldown;
+            }
+        } else if let Some(p) = ents.part_of_mut(id).and_then(|p| p.portals.get_mut(&id)) {
             p.cooldown = 0;
         }
     }
@@ -241,7 +243,10 @@ pub fn save_base(ents: &Entities, id: EntityId, out: &mut Compound) {
             }
         }
     }
-    let cooldown = ents.portals.get(&id).map_or(0, |p| p.cooldown);
+    let cooldown = ents
+        .part_of(id)
+        .and_then(|p| p.portals.get(&id))
+        .map_or(0, |p| p.cooldown);
     out.insert("PortalCooldown", cooldown);
     let extra = ents.extra(id);
     match extra.and_then(|x| x.data.clone()) {
@@ -528,26 +533,20 @@ fn vec3_list(v: Vec3) -> Tag {
 pub fn save_full(entities: &Entities, id: EntityId) -> Option<Compound> {
     let mut nbt = save_own(entities, id)?;
     // `Leashable.writeLeashData`: the holder, a knot by its block.
-    if let Some(holder) = entities
-        .leashes
-        .get(&id)
-        .and_then(|&h| entities.store.get(h))
+    if let Some(h) = entities.leash_holder(id)
+        && let Some(holder) = entities.store.get(h)
     {
-        let leash = match entities.knots.get(holder.kind_row()) {
-            Some(k) if holder.kind() == ids::LEASH_KNOT => {
-                Tag::IntArray(vec![k.pos.x, k.pos.y, k.pos.z])
-            }
-            _ => {
-                let mut c = Compound::new();
-                c.insert("UUID", super::nbt::uuid_tag(holder.uuid()));
-                Tag::Compound(c)
-            }
+        let leash = if let Some(k) = entities.knot(h) {
+            Tag::IntArray(vec![k.pos.x, k.pos.y, k.pos.z])
+        } else {
+            let mut c = Compound::new();
+            c.insert("UUID", super::nbt::uuid_tag(holder.uuid()));
+            Tag::Compound(c)
         };
         nbt.insert("leash", leash);
     }
     // `saveWithoutId`: the passengers as `saveAsPassenger` writes them (players are left out).
     let passengers: Vec<Tag> = entities
-        .riding
         .passengers_of(id)
         .iter()
         .filter(|&&p| entities.player(p).is_none())
@@ -565,6 +564,34 @@ pub fn save_full(entities: &Entities, id: EntityId) -> Option<Compound> {
         nbt.insert("Passengers", Tag::List(List(passengers)));
     }
     Some(nbt)
+}
+
+/// The attribute instances every joined player has in `AttributeMap.pack` (looked up from its
+/// first tick and packets on: speed, reach, waypoint range), added with their base values when
+/// the player's own list lacks them.
+fn add_player_attributes(out: &mut Compound, kind: EntityTypeId) {
+    const CREATED: [&str; 4] = [
+        "minecraft:entity_interaction_range",
+        "minecraft:movement_speed",
+        "minecraft:waypoint_transmit_range",
+        "minecraft:block_interaction_range",
+    ];
+    let mut list = match out.remove("attributes") {
+        Some(Tag::List(List(l))) => l,
+        _ => Vec::new(),
+    };
+    for name in CREATED {
+        let has = list.iter().any(
+            |t| matches!(t, Tag::Compound(c) if c.get("id").and_then(Tag::as_str) == Some(name)),
+        );
+        if let (false, Some(a)) = (has, Attribute::by_name(name)) {
+            let mut c = Compound::new();
+            c.insert("id", name);
+            c.insert("base", a.base_of(kind));
+            list.push(Tag::Compound(c));
+        }
+    }
+    out.insert("attributes", List(list));
 }
 
 /// [`save_full`] without the passengers.
@@ -607,7 +634,7 @@ fn save_own(entities: &Entities, id: EntityId) -> Option<Compound> {
         Tag::List(List(vec![Tag::Float(rot.y_rot), Tag::Float(rot.x_rot)])),
     );
     out.insert("fall_distance", Tag::Double(0.0));
-    out.insert("Fire", Tag::Short(-1));
+    out.insert("Fire", Tag::Short(0));
     out.insert("Air", Tag::Short(300));
     out.insert(
         "OnGround",
@@ -628,6 +655,7 @@ fn save_own(entities: &Entities, id: EntityId) -> Option<Compound> {
         && let Some(p) = entities.player(id)
     {
         p.survival.save(&mut out);
+        add_player_attributes(&mut out, e.kind());
         p.inventory.save(&mut out);
         out.insert("playerGameType", Tag::Int(game_type(p.game_mode)));
         if let Some(prev) = p.previous_game_mode {
@@ -647,6 +675,21 @@ fn save_own(entities: &Entities, id: EntityId) -> Option<Compound> {
             )),
         );
         out.insert("recipeBook", p.recipe_book.save());
+        // `LivingEntity.addAdditionalSaveData`: an empty brain and the impulse grace time.
+        let mut brain = Compound::new();
+        brain.insert("memories", Compound::new());
+        out.insert("Brain", brain);
+        out.insert("current_impulse_context_reset_grace_time", Tag::Int(0));
+        // `LivingEntity.addAdditionalSaveData`: the mob that hurt the player last.
+        if let Some((attacker, tick)) = p.survival.last_hurt_by_mob
+            && let Some(attacker) = entities.store.get(attacker)
+        {
+            out.insert("last_hurt_by_mob", uuid_tag(attacker.uuid()));
+            out.insert(
+                "ticks_since_last_hurt_by_mob",
+                Tag::Int(p.survival.tick_count.wrapping_sub(tick)),
+            );
+        }
         out.insert(
             "post_effects",
             Tag::List(List(
@@ -671,8 +714,20 @@ fn save_own(entities: &Entities, id: EntityId) -> Option<Compound> {
             "Item",
             Tag::Compound(crate::inventory::stack_to_nbt(&item.stack)),
         );
+        out.insert("Health", Tag::Short(item.health));
+        out.insert(
+            "Fire",
+            Tag::Short(item.fire_ticks.clamp(0, i32::from(i16::MAX)) as i16),
+        );
         out.insert("Age", Tag::Short(item.age));
         out.insert("PickupDelay", Tag::Short(item.pickup_delay));
+        if let Some(name) = item
+            .custom_name
+            .as_deref()
+            .and_then(super::nbt::component_tag)
+        {
+            out.insert("CustomName", name);
+        }
         if let Some(owner) = item.target {
             out.insert("Owner", uuid_tag(owner));
         }

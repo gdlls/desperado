@@ -76,6 +76,14 @@ impl<'a> EntityDamageEvent<'a> {
     pub fn direct(&self) -> abi::Uuid {
         self.raw.direct
     }
+
+    ///  Since 2.21. The damage protection of the entity's enchanted equipment against
+    ///  this damage (`EnchantmentHelper.getDamageProtection`, before the cap of 20); 0
+    ///  for none or damage that bypasses enchantments. Chance conditions of an
+    ///  enchantment's effect count as met.
+    pub fn protection(&self) -> f32 {
+        self.raw.protection
+    }
 }
 
 ///  `ENTITY_DEATH`.
@@ -922,6 +930,11 @@ impl<'a> RegainHealthEvent<'a> {
     ///  One of `regain_reason`.
     pub fn reason(&self) -> u32 {
         self.raw.reason
+    }
+
+    ///  Since 2.18. `SATIATED`: the fast regeneration of a full food bar with saturation.
+    pub fn fast(&self) -> bool {
+        self.raw.fast != 0
     }
 }
 

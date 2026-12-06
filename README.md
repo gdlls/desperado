@@ -32,7 +32,7 @@
   <a href="https://docs.soulshale.org">Upstream documentation</a>
 </p>
 
-> **Beta.** Desperado `0.1.0-beta.14` (Soulshale `0.1.0-beta.14`) is a beta. Back up your worlds
+> **Beta.** Desperado `0.1.0-beta.15` (Soulshale `0.1.0-beta.15`) is a beta. Back up your worlds
 > and report problems in the [issues](https://github.com/gdlls/desperado/issues).
 
 ## Try it

@@ -51,6 +51,7 @@ pub mod mob;
 pub mod npc;
 pub mod paper_entity;
 pub mod paper_extra;
+pub mod paper_more;
 pub mod player;
 pub mod poi;
 pub mod portal;

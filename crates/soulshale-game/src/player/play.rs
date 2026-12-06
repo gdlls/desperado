@@ -34,9 +34,11 @@ use wear::hurt_and_break;
 
 mod breaking;
 mod drops;
+mod game_data;
 mod placing;
 mod use_on;
 pub use drops::*;
+pub use game_data::*;
 
 /// Static gameplay data the handlers read: tool rules, loot tables and enchantment ids.
 #[derive(Clone, Debug, Default)]
@@ -88,6 +90,8 @@ pub struct GameData {
     pub place_tags: crate::block::place::tags::PlaceTags,
     /// The float environment attributes of the dimension types, biomes and timelines.
     pub environment: std::sync::Arc<crate::environment::EnvironmentAttributes>,
+    /// The `minecraft:sulfur_cube_archetype` registry.
+    pub sulfur_archetypes: std::sync::Arc<crate::mob::SulfurArchetypes>,
 }
 
 impl crate::predicate::EntityTags for GameData {
@@ -96,53 +100,6 @@ impl crate::predicate::EntityTags for GameData {
             .get(tag)
             .is_some_and(|v| v.contains(&kind.0))
     }
-}
-
-static GAME_DATA: std::sync::RwLock<Option<std::sync::Arc<GameData>>> =
-    std::sync::RwLock::new(None);
-
-/// Installs the gameplay data for code that has no player context (block drops of the level
-/// simulation); `/reload` installs the reloaded data the same way.
-pub fn install_game_data(data: std::sync::Arc<GameData>) {
-    *GAME_DATA
-        .write()
-        .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(data);
-    GAME_DATA_GENERATION.fetch_add(1, std::sync::atomic::Ordering::Release);
-}
-
-/// Bumped by every [`install_game_data`]: threads refresh their cached data when it moved.
-static GAME_DATA_GENERATION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-
-thread_local! {
-    /// This thread's copy of the installed data with the generation it was taken at.
-    static GAME_DATA_CACHE: std::cell::RefCell<(u64, Option<std::sync::Arc<GameData>>)> =
-        const { std::cell::RefCell::new((u64::MAX, None)) };
-}
-
-/// Runs `f` with the installed gameplay data without a lock or a reference count change: each
-/// thread keeps the data until [`install_game_data`] installs new data. For lookups on hot
-/// paths (tag tests); a nested call during a reload may still see the previous data.
-#[inline]
-pub fn with_game_data<R>(f: impl FnOnce(Option<&GameData>) -> R) -> R {
-    let generation = GAME_DATA_GENERATION.load(std::sync::atomic::Ordering::Acquire);
-    GAME_DATA_CACHE.with(|cache| {
-        if let Ok(mut c) = cache.try_borrow_mut()
-            && c.0 != generation
-        {
-            *c = (generation, game_data());
-        }
-        let c = cache.borrow();
-        f(c.1.as_deref())
-    })
-}
-
-/// The installed gameplay data, if any. Callers keep the returned data for one operation, so
-/// a reload never changes the data in the middle of it.
-pub fn game_data() -> Option<std::sync::Arc<GameData>> {
-    GAME_DATA
-        .read()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .clone()
 }
 
 impl GameData {
@@ -422,9 +379,42 @@ impl PlayContext<'_> {
     }
 
     /// `ServerPlayer.awardStat`.
+    /// Bukkit's `PlayerStatisticIncrementEvent` fires at once, as Paper fires it.
     pub fn award_stat(&mut self, stat: Stat, count: i32) {
         if let Some(stats) = self.stats.as_deref_mut() {
             stats.award(stat, count);
+            if self.hooks.wants(soulshale_abi::event::PLAYER_STATISTIC) {
+                stats.fire_new(self.hooks, self.actor.uuid);
+            }
+        }
+    }
+
+    /// Paper's `PlayerInventorySlotChangeEvent` of the inventory's changes at once (the
+    /// container listener of a menu closed by the client).
+    pub fn slot_changes(&mut self) {
+        let kind = soulshale_abi::v2::events::event::INVENTORY_SLOT_CHANGE;
+        if let Some(advancements) = self.advancements.as_deref_mut()
+            && self.hooks.wants(kind)
+        {
+            advancements.check_inventory(self.inventory, Some((self.hooks, self.actor.uuid)));
+        }
+    }
+
+    /// `causeFoodExhaustion` with Bukkit's reason (`exhaustion_reason`): `EntityExhaustionEvent`
+    /// fires at once, as Paper fires it.
+    pub fn exhaust(&mut self, reason: u32, amount: f32) {
+        if self.actor.creative() || self.food.is_none() {
+            return;
+        }
+        let amount = crate::gameplay_events::exhaustion(
+            self.hooks,
+            self.hook_world(),
+            self.actor.uuid,
+            reason,
+            amount,
+        );
+        if let (Some(amount), Some(food)) = (amount, self.food.as_deref_mut()) {
+            food.add_exhaustion(amount);
         }
     }
 
@@ -863,7 +853,8 @@ fn open_menu(
     // Spectators open menus without using the block, so without its statistic.
     let stat = open_stat(request.block).filter(|_| !who.spectator);
     crate::menu::container::open(ctx.inventory, level, request, who, ctx.drops, sink);
-    if let Some(stat) = stat {
+    // As Paper: a menu a plugin kept shut awards nothing.
+    if let Some(stat) = stat.filter(|_| ctx.inventory.container.is_some()) {
         ctx.award_stat(stat, 1);
     }
 }

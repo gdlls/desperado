@@ -72,6 +72,8 @@ pub struct SourceNames {
     /// Network ids of the causing and the direct entity (`ClientboundDamageEventPacket`).
     pub cause_id: Option<i32>,
     pub direct_id: Option<i32>,
+    /// The causing entity's UUID (for the plugins' knockback event).
+    pub cause_uuid: Option<u128>,
 }
 
 /// `CombatEntry`.

@@ -132,6 +132,9 @@ decl! {
             pub message: Str,
             /// Replaces the refusal message.
             pub message_out: *const TextOut,
+            /// Since 2.18. The address and port the client connected to, from its handshake
+            /// (e.g. `mc.example.org:25565`); empty when unknown.
+            pub hostname: Str,
         }
         /// `PLAYER_CHAT` and `PLAYER_COMMAND`.
         pub struct PlayerTextEvent {
@@ -423,6 +426,12 @@ decl! {
             pub player: Uuid,
             /// The advancement, e.g. `minecraft:story/mine_stone`.
             pub advancement: Str,
+            /// Since 2.18. `PLAYER_ADVANCEMENT_DONE`: the chat announcement as a JSON text
+            /// component; empty when none is shown.
+            pub message: Str,
+            /// Since 2.18. `PLAYER_ADVANCEMENT_DONE`: replaces the announcement; an empty text
+            /// shows none (null for the other kinds).
+            pub message_out: *const TextOut,
         }
         /// `PLAYER_PLUGIN_MESSAGE`.
         pub struct PluginMessageEvent {

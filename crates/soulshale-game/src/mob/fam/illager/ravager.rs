@@ -172,7 +172,7 @@ pub fn blocked_by_item(t: &mut Tick<'_, '_>, defender: EntityId) {
                 e.set_velocity(Vec3::new(v.x - xa, v.y, v.z - za));
                 e.set_flags(EntityFlags::HAS_IMPULSE, true);
             }
-            if t.ents.riding.passengers_of(id).is_empty() {
+            if t.ents.passengers_of(id).is_empty() {
                 let v = t.velocity();
                 t.set_velocity(Vec3::new(v.x + xa, v.y, v.z + za));
                 t.core_mut().set_flags(EntityFlags::HAS_IMPULSE, true);

@@ -5,7 +5,7 @@ use std::collections::VecDeque;
 use std::fs::{self, File};
 use std::io::Write as _;
 use std::panic::{self, AssertUnwindSafe};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, TryRecvError};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -25,8 +25,6 @@ use soulshale_world::chunks::SaveSettings;
 use soulshale_world::entity::NetworkIds;
 use soulshale_world::tracking::{ChunkTrackerProvider, EntityTrackerProvider};
 
-use crate::budget::Budget;
-use crate::clock::Clock;
 use crate::compute::{Compute, ComputePool, Scheduler};
 use crate::global::Global;
 use crate::net::{NetState, VanillaPack};
@@ -35,6 +33,7 @@ use crate::slot::{Origin, Slot, SlotError};
 use crate::tick_rate::{NANOS_PER_SECOND, TickRateManager};
 use crate::watchdog::{Heartbeat, WatchState, Watchdog};
 use crate::world::{ServerWorld, TickContext, WorldId, WorldTask};
+use crate::{budget::Budget, clock::Clock, commands::RconReply};
 use soulshale_net::VirtualOpener;
 
 /// Vanilla's built-in dimensions, in tick order; every server has them, data packs add more
@@ -370,7 +369,7 @@ impl ServerBuilder {
         crash::install_hook();
         let started = Instant::now();
         let mut phases = crate::startup::StartupPhases::new();
-        log::info!("Starting {}", self.version);
+        crate::startup::log_starting(&self.version);
         let dir = self.dir;
         fs::create_dir_all(&dir).map_err(|e| StartError::io(&dir, e))?;
         let cache = self.cache.unwrap_or_else(|| dir.join("cache"));
@@ -471,7 +470,7 @@ impl ServerBuilder {
             &dir,
             &cache,
             &level_dir,
-            (&self.vanilla_pack, vanilla),
+            (&self.vanilla_pack, vanilla, &plugins),
             &player_store,
             &mut phases,
         )?;
@@ -678,7 +677,7 @@ impl ServerBuilder {
         plugins.register_commands(&mut commands, soulshale_game::commands::CommandId::Plugin);
         phases.lap("commands");
         let game = Arc::new(crate::blocks::game_data(packs.as_deref()));
-        soulshale_game::player::play::install_game_data(Arc::clone(&game));
+        let game_slot = crate::global::GameSlot::new(Arc::clone(&game), self.harness);
         phases.lap("game data");
         let recipes_packet = soulshale_protocol::SharedPacket::of(&game.recipes.update_packet());
         phases.lap("recipe packet");
@@ -724,7 +723,7 @@ impl ServerBuilder {
             level,
             seed,
             registries: prepared.registries.clone(),
-            game_data: std::sync::RwLock::new(game),
+            game_data: game_slot,
             recipes_packet: std::sync::RwLock::new(recipes_packet),
             spawn_protection: config.properties.spawn_protection.into(),
             allow_flight: config.properties.allow_flight,
@@ -830,7 +829,7 @@ impl ServerBuilder {
         }));
         phases.lap("network");
 
-        log::info!("Preparing level \"{level_name}\"");
+        crate::startup::log_preparing(&level_name);
         let factory = crate::worlds::WorldFactory {
             trees: {
                 let trees = crate::world_setup::tree_features(packs.as_deref(), seed);
@@ -888,6 +887,7 @@ impl ServerBuilder {
                 world_gen: &world_gen,
                 name: &level_name,
                 generator,
+                keep_without_generator: spawn_known && !dimension.starts_with("minecraft:"),
             };
             worlds.push(factory.build(&global, &config, id, (dimension, kind), &place, players)?);
             phases.lap("build world");
@@ -999,35 +999,11 @@ impl ServerBuilder {
         }
         phases.lap("finish");
         phases.log();
-        log::info!(
-            "Done ({:.3}s)! For help, type \"help\"",
-            started.elapsed().as_secs_f64()
-        );
+        crate::startup::log_done(started);
         // Loading the data packs and worlds peaks well above what stays.
         server.release_memory_soon();
         Ok(server)
     }
-}
-
-pub(crate) fn lock_world(level_dir: &Path) -> Result<File, StartError> {
-    fs::create_dir_all(level_dir).map_err(|e| StartError::io(level_dir, e))?;
-    let path = level_dir.join("session.lock");
-    let mut file = File::options()
-        .create(true)
-        .truncate(false)
-        .write(true)
-        .open(&path)
-        .map_err(|e| StartError::io(&path, e))?;
-    match file.try_lock() {
-        Ok(()) => {}
-        Err(fs::TryLockError::WouldBlock) => return Err(StartError::WorldInUse(path)),
-        Err(fs::TryLockError::Error(e)) => return Err(StartError::io(&path, e)),
-    }
-    // Vanilla writes a snowman into the lock file.
-    file.set_len(0)
-        .and_then(|()| file.write_all("\u{2603}".as_bytes()))
-        .map_err(|e| StartError::io(&path, e))?;
-    Ok(file)
 }
 
 /// A handle to a running server, usable from any thread (console, network, signals).
@@ -1964,10 +1940,10 @@ impl Server {
 
     /// An RCON command (`DedicatedServer.runCommand`): run like a console command, its
     /// feedback (also of what runs in other worlds) goes to `reply`.
-    pub(crate) fn run_rcon_command(&mut self, line: String, reply: Box<dyn FnOnce(String) + Send>) {
+    pub(crate) fn run_rcon_command(&mut self, line: String, address: String, reply: RconReply) {
         let global = Arc::clone(&self.global);
         self.run_on_overworld(move |w, others| {
-            crate::commands::run_rcon_command(w, others, &global, &line, reply);
+            crate::commands::run_rcon_command(w, others, &global, &line, address, reply);
         });
     }
 
@@ -2409,7 +2385,7 @@ impl Server {
         self.global.dimensions.set_loaded(id, true);
         self.extra_locks.insert(id, lock);
         let name = self.global.dimensions.folder(id).unwrap_or(key).to_owned();
-        log::info!("Loaded world {name} ({key})");
+        crate::startup::log_loaded_world(&name, key);
         Ok(id)
     }
 
@@ -2546,6 +2522,7 @@ impl Server {
             world_gen,
             name: &name,
             generator,
+            keep_without_generator: false,
         };
         let world =
             self.factory
@@ -2890,6 +2867,7 @@ use settings::{changed_rules, chat_settings, command_limits};
 
 #[path = "server/startup.rs"]
 mod startup;
+pub(crate) use startup::lock_world;
 use startup::{open_tick_log, prepare_levels};
 
 #[path = "server/plugin_reload.rs"]

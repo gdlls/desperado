@@ -102,6 +102,7 @@ pub(crate) fn connection_close(global: &Global, entry: &PlayerEntry) {
 pub(crate) fn server_command<'a>(
     global: &Global,
     sender: u32,
+    address: &str,
     command: &'a str,
 ) -> Option<Cow<'a, str>> {
     let host = &global.plugins;
@@ -111,6 +112,7 @@ pub(crate) fn server_command<'a>(
     let mut ev = GameEvent {
         kind: v2::SERVER_COMMAND,
         cause: sender,
+        key: address,
         text: command,
         ..GameEvent::default()
     };

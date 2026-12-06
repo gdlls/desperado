@@ -65,6 +65,13 @@ impl Attribute {
             .map_or(0.0, |a| a.default)
     }
 
+    /// `Attribute.Sentiment` in lower case: `positive`, `neutral` or `negative`.
+    pub fn sentiment(self) -> &'static str {
+        ATTRIBUTES
+            .get(usize::from(self.0))
+            .map_or("positive", |a| a.sentiment)
+    }
+
     /// The base value an entity type starts with (`DefaultAttributes.getSupplier(type)`).
     pub fn base_of(self, kind: EntityTypeId) -> f64 {
         kind.info()

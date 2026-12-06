@@ -8,6 +8,7 @@ use soulshale_abi::v2::data::{
 use soulshale_abi::v2::{BlockState, Key, Str, status};
 use soulshale_data::block::{BlockId, BlockKind, PushReaction, flags, ids};
 use soulshale_data::item::{ItemId, Rarity};
+use soulshale_plugin_host::PluginHost;
 use soulshale_plugin_host::v2::{Caller, DataGlobal, Error, Result, keys};
 
 use super::Services;
@@ -319,5 +320,24 @@ impl DataGlobal for Services {
             min,
             max,
         })
+    }
+}
+
+/// The plugins' changes of registry entries (`modify_registry`) for the data pack loader;
+/// `None` when no plugin changes any (the loader then does nothing extra).
+pub(crate) fn registry_changes(host: &PluginHost) -> Option<RegistryChanges<'_>> {
+    host.modifies_registries().then_some(RegistryChanges(host))
+}
+
+/// [`soulshale_datapack::RegistryModifier`] over the plugin host.
+pub(crate) struct RegistryChanges<'a>(&'a PluginHost);
+
+impl soulshale_datapack::RegistryModifier for RegistryChanges<'_> {
+    fn wants(&self, registry: &str) -> bool {
+        self.0.modifies_registry(registry)
+    }
+
+    fn modify(&self, registry: &str, id: &str, json: &str) -> Option<String> {
+        self.0.modify_registry_entry(registry, id, json)
     }
 }

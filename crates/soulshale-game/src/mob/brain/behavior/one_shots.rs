@@ -130,7 +130,7 @@ pub(super) fn one_shot(t: &mut Tick<'_, '_>, b: &mut Behavior, now: i64) -> bool
             let target = sensing::visible_find_closest(t, |t, id| {
                 filter.is_none_or(|f| f(t, id))
                     && dist_sqr(t, id) <= max_sqr
-                    && !t.ents.riding.passengers_of(me).contains(&id)
+                    && !t.ents.passengers_of(me).contains(&id)
             });
             match target {
                 Some(id) => {
@@ -605,7 +605,7 @@ pub(super) fn one_shot(t: &mut Tick<'_, '_>, b: &mut Behavior, now: i64) -> bool
             true
         }
         Behavior::Mount { speed } => {
-            if t.ents.riding.vehicle_of(t.id).is_some() {
+            if t.ents.vehicle_of(t.id).is_some() {
                 return false;
             }
             let Some(vehicle) = brain_ref(t).entity(M::RideTarget) else {
@@ -632,7 +632,7 @@ pub(super) fn one_shot(t: &mut Tick<'_, '_>, b: &mut Behavior, now: i64) -> bool
             max_dist,
             dont_ride_if,
         } => {
-            let current = t.ents.riding.vehicle_of(t.id);
+            let current = t.ents.vehicle_of(t.id);
             let target = brain_ref(t).entity(M::RideTarget);
             let Some(vehicle) = current.or(target) else {
                 return false;

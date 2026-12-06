@@ -3,6 +3,67 @@
 The changes of each Soulshale release for players and server owners; the GitHub release of a
 version shows its section.
 
+## 0.1.0-beta.15
+
+### New
+
+- Update without a kick: `/soul restart update [<seconds> [<reason>]]` switches to a new program
+  file placed next to the current one as `<program>.new`; players stay connected and only see a
+  short pause (Linux).
+- Update notice: the console says when a newer Soulshale version is out (`[updates] check`, on by
+  default; only the public release list is read). Optional automatic download
+  (`[updates] auto-update`, off by default): the new version is verified against its checksum,
+  placed as `<program>.new` and used on the next start or with `/soul restart update`. The
+  program keeps its file name, the previous one stays as `<program>.old`, and a new version that
+  does not start falls back to the old one.
+- Clearer console: start, plugins, logins, saving and the stop are marked in colour, also in
+  Pterodactyl's console. `logs/latest.log` stays plain text.
+
+### Server and plugins
+
+- Paper and Spigot plugins: the Bukkit layer 0.1.24. Many more events and values match Paper
+  (damage with armour and enchantment protection, knockback, deaths and drops, teleports,
+  inventories, weather, recipes, player data and more).
+- Plugins are faster: calls between the server and the plugin layer are much cheaper (with
+  twelve common plugins and 40 players about 20 % less CPU).
+- Plugins can add their own entries to every registry and change existing ones.
+- Network plugins work as on Paper: ViaVersion, ViaBackwards, ViaRewind, PacketEvents, GrimAC,
+  LibsDisguises, TAB, Geyser with Floodgate, ProtocolLib for 26.3 and the plugins built on it,
+  Orebfuscator, InteractiveChat, AuthMe and more.
+- TAB no longer disconnects players who join while the server is busy.
+- Iris: existing Iris worlds open again, no more errors when chunks load, structures such as
+  desert pyramids and ocean monuments are placed correctly, and the Vector API is turned on by
+  itself when Iris is installed and the CPU supports it well (`[jvm] vector-api`). JVM options in
+  `options` may now be written as on a java command line.
+- Warnings about plugin tasks that stop the worlds name the plugin and the task and are summed
+  up every 30 seconds instead of repeated.
+
+### Pterodactyl
+
+- Re-import the egg. Settings in the panel are now empty by default, so `server.properties` and
+  `soulshale.toml` decide; a value set in the panel still wins. At start, the console names every
+  panel value that replaces a different value from the files. On existing servers, clear the
+  panel variables you want the files to decide.
+- Bedrock 1.26.60 and newer can join on the same port number as Java; the Bedrock port can also
+  be set on its own. Bedrock and voice chat on the game port are reported if they collide.
+
+### Performance
+
+- Many players spread out: players who log in far apart no longer wait for their chunks behind
+  other work, and background work makes room for the game tick at once (500 spread players:
+  about 79 to 58 ms per tick on 4 cores).
+
+### Fixes
+
+- Shulkers no longer despawn when players are far away; the witch and cat of swamp huts and the
+  drowned of ocean ruins stay.
+- Respawning the Ender Dragon no longer blows up the pillars, end crystals placed by players
+  keep their identity, and fire from end crystals faces the right way.
+- Dismounting horses picks the same side as Vanilla, and players can no longer move into a boat
+  from above.
+- Sculk sensors, shriekers and the warden behave as in Vanilla in Ancient Cities; thrown
+  projectiles trigger sensors in the same tick as in Vanilla.
+
 ## 0.1.0-beta.14
 
 ### New

@@ -194,7 +194,7 @@ pub fn try_get_player(level: &Level, entity: Option<EntityId>) -> Option<EntityI
         return Some(entity);
     }
     // `getControllingPassenger() instanceof ServerPlayer`.
-    if let Some(&rider) = level.entities.riding.passengers_of(entity).first()
+    if let Some(&rider) = level.entities.passengers_of(entity).first()
         && level.entities.player(rider).is_some()
         && crate::riding::controls(&level.entities, rider, entity)
     {
@@ -204,7 +204,7 @@ pub fn try_get_player(level: &Level, entity: Option<EntityId>) -> Option<EntityI
         return level.entities.player(owner).is_some().then_some(owner);
     }
     let thrower = level.entities.item(entity)?.thrower?;
-    level.entities.players.iter().map(|(id, _)| id).find(|&id| {
+    level.entities.all_players().map(|(id, _)| id).find(|&id| {
         level
             .entities
             .store
@@ -266,8 +266,7 @@ pub fn try_warn(level: &mut Level, pos: BlockPos, trigger: EntityId) -> Option<i
     }
     let mut players: Vec<EntityId> = level
         .entities
-        .players
-        .iter()
+        .all_players()
         .filter(|(_, p)| !p.unseen() && !p.survival.is_dead_or_dying())
         .filter_map(|(id, _)| {
             let e = level.entities.store.get(id)?;
@@ -488,6 +487,15 @@ pub fn tick_block_entity(level: &mut Level, pos: BlockPos, _: BlockState) {
     try_shriek(level, pos, player);
     if let Some(BlockEntity::SculkShrieker(s)) = level.block_entity_mut(pos) {
         s.vibration.current = None;
+    }
+}
+
+/// `ServerPlayer.tick`: `wardenSpawnTracker.tick()`, in the entity tick before the block
+/// entities (whose shriekers warn). Players removed from the world while the credits roll are
+/// not ticked.
+pub fn tick_player_tracker(player: &mut crate::player::PlayerData) {
+    if !player.survival.portal.won_game {
+        player.survival.warden_spawn_tracker.tick();
     }
 }
 

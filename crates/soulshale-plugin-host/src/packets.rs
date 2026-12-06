@@ -589,17 +589,34 @@ thread_local! {
 /// The longest address text: an IPv6 address with a scope id and a port.
 const ADDRESS_MAX: usize = 64;
 
+thread_local! {
+    /// The last address [`address_text`] wrote on this thread, with its text: a network thread
+    /// passes a connection's packets one after another, so most packets reuse it.
+    static LAST_ADDRESS: Cell<Option<(std::net::SocketAddr, [u8; ADDRESS_MAX], usize)>> =
+        const { Cell::new(None) };
+}
+
 /// `address` as `ip:port` in `buf`, without allocating; empty without one.
 fn address_text(address: Option<std::net::SocketAddr>, buf: &mut [u8; ADDRESS_MAX]) -> &str {
     use std::io::Write;
     let Some(address) = address else {
         return "";
     };
-    let mut cursor = std::io::Cursor::new(&mut buf[..]);
-    if write!(cursor, "{address}").is_err() {
-        return "";
-    }
-    let len = usize::try_from(cursor.position()).unwrap_or(0);
+    let len = match LAST_ADDRESS.get() {
+        Some((last, text, len)) if last == address => {
+            *buf = text;
+            len
+        }
+        _ => {
+            let mut cursor = std::io::Cursor::new(&mut buf[..]);
+            if write!(cursor, "{address}").is_err() {
+                return "";
+            }
+            let len = usize::try_from(cursor.position()).unwrap_or(0);
+            LAST_ADDRESS.set(Some((address, *buf, len)));
+            len
+        }
+    };
     let buf: &[u8] = buf;
     buf.get(..len)
         .and_then(|b| std::str::from_utf8(b).ok())

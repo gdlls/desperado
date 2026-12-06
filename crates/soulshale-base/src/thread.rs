@@ -23,6 +23,26 @@ pub fn set_nice(nice: i32) -> std::io::Result<()> {
     Ok(())
 }
 
+/// Moves the calling thread to the idle scheduling class (Linux `SCHED_IDLE`; elsewhere
+/// nothing happens): it runs only when no thread of a normal class wants the core, and a
+/// waking normal thread takes the core from it at once. Needs no rights.
+///
+/// # Errors
+/// When the system does not allow it (a sandbox or seccomp filter).
+pub fn set_idle_class() -> std::io::Result<()> {
+    #[cfg(target_os = "linux")]
+    {
+        // Zeroed instead of a struct literal: musl's `sched_param` has more fields than glibc's.
+        // SAFETY: `sched_param` is plain integers; all zeroes is a valid value (priority 0).
+        let param: libc::sched_param = unsafe { std::mem::zeroed() };
+        // SAFETY: a plain syscall on the calling thread (pid 0) with a valid parameter.
+        if unsafe { libc::sched_setscheduler(0, libc::SCHED_IDLE, &raw const param) } != 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+    }
+    Ok(())
+}
+
 /// The calling thread's nice value (0 where it cannot be read).
 pub fn nice() -> i32 {
     #[cfg(target_os = "linux")]

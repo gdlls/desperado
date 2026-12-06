@@ -1,4 +1,4 @@
-abi 2.1
+abi 2.3
 type PacketFn = unsafeextern"C"fn(user:*mutc_void,ctx:Ctx,event:*mutPacketEvent)->Status
 type PacketSetFn = unsafeextern"C"fn(state:*mutc_void,body:Bytes)->Status
 type PacketInsertFn = unsafeextern"C"fn(state:*mutc_void,place:u32,body:Bytes)->Status
@@ -65,7 +65,7 @@ struct TransactionEvent size=40 align=8
   connection: u64 @8
   player: Uuid @16
   round_trip: u64 @32
-struct Network size=136 align=8
+struct Network size=152 align=8
   subscribe(plugin:PluginId,spec:In<PacketSpec>)->u64 [host] @8
   unsubscribe(plugin:PluginId,listener:u64) [host] @16
   packet_id(plugin:PluginId,state:u32,direction:u32,name:Str)->i32 [host] @24
@@ -82,3 +82,5 @@ struct Network size=136 align=8
   receive_connection(plugin:PluginId,connection:u64,body:Bytes,flags:u32) [global] @112
   hold_configuration(plugin:PluginId,connection:u64) [global] @120
   release_configuration(plugin:PluginId,connection:u64) [global] @128
+  reconfigure(plugin:PluginId,player:Uuid) [global] @136
+  set_login_profile(plugin:PluginId,connection:u64,uuid:Uuid,name:Str,properties:Str) [global] @144

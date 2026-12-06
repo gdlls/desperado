@@ -8,6 +8,14 @@ use std::sync::Arc;
 
 use soulshale_chunk::slots::{ChunkGenerator, ChunkStatus, Neighbours, ProtoChunk};
 
+impl super::Chunks {
+    /// Whether the world's generator failed for good ([`ChunkGenerator::failed`]): chunks that
+    /// need generating wait.
+    pub fn generator_failed(&self) -> bool {
+        self.slots.generator.failed()
+    }
+}
+
 /// Runs a step of chunk `pos` towards `status`. If it panics, the error is logged with the
 /// chunk and the job goes on as if the step had changed nothing: the chunks a step works on
 /// change only when it ends (the generator puts its results back last), so the chunk keeps

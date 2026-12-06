@@ -125,22 +125,17 @@ pub fn handle(
     id: soulshale_world::entity::EntityId,
     ids: &mut Vec<soulshale_world::entity::EntityId>,
 ) {
-    let Some((row, pos, aabb)) = ents
-        .store
-        .get(id)
-        .map(|e| (e.kind_row(), e.pos(), e.aabb()))
-    else {
+    let Some((pos, aabb)) = ents.store.get(id).map(|e| (e.pos(), e.aabb())) else {
         return;
     };
     if ents
-        .players
-        .get(row)
+        .player(id)
         .is_none_or(|p| p.survival.shoulders.is_empty())
     {
         return;
     }
     for left in [true, false] {
-        let Some(player) = ents.players.get_mut(row) else {
+        let Some(player) = ents.player_mut(id) else {
             return;
         };
         let s = &player.survival.shoulders;
@@ -173,7 +168,7 @@ pub fn handle(
                 continue;
             }
         }
-        let Some(player) = ents.players.get_mut(row) else {
+        let Some(player) = ents.player_mut(id) else {
             return;
         };
         // `Parrot.getAmbient(level, random)` and `getPitch(random)` with the player's random.
@@ -192,8 +187,7 @@ pub fn handle(
             seed,
         );
     }
-    let crate::entities::Entities { store, players, .. } = ents;
-    let (Some(mut entity), Some(player)) = (store.get_mut(id), players.get_mut(row)) else {
+    let Some((mut entity, player)) = ents.player_entity_mut(id) else {
         return;
     };
     let entity = &mut entity;

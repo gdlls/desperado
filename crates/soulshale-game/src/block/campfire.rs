@@ -27,7 +27,12 @@ pub struct Campfire {
     pub progress: [i32; 4],
     /// `cookingTime`.
     pub time: [i32; 4],
+    /// Paper's `stopCooking`: slots that do not cook (a plugin's, saved as [`STOPPED_KEY`]).
+    pub stopped: [bool; 4],
 }
+
+/// Paper's saved key of [`Campfire::stopped`] (a byte per slot).
+pub const STOPPED_KEY: &str = "Paper.StopCooking";
 
 impl Campfire {
     /// `loadAdditional`.
@@ -36,6 +41,31 @@ impl Campfire {
         super::container::load_items(nbt, &mut self.items);
         read_ints(nbt, "CookingTimes", &mut self.progress);
         read_ints(nbt, "CookingTotalTimes", &mut self.time);
+        // Paper's key, kept and saved with the other foreign keys of the block entity.
+        self.stopped = [false; 4];
+        if let Some(Tag::ByteArray(flags)) = nbt.get(STOPPED_KEY) {
+            for (s, f) in self.stopped.iter_mut().zip(flags) {
+                *s = *f != 0;
+            }
+        }
+    }
+
+    /// The slots that do not cook as a bit mask (bit `i`: slot `i`).
+    pub fn stopped_mask(&self) -> u8 {
+        self.stopped
+            .iter()
+            .enumerate()
+            .fold(0, |m, (i, &s)| if s { m | (1 << i) } else { m })
+    }
+
+    /// Sets the slots that do not cook from a bit mask; the tag to save under [`STOPPED_KEY`]
+    /// (`None` when every slot cooks).
+    pub fn set_stopped_mask(&mut self, mask: u8) -> Option<Tag> {
+        for (i, s) in self.stopped.iter_mut().enumerate() {
+            *s = mask & (1 << i) != 0;
+        }
+        (mask & 0xF != 0)
+            .then(|| Tag::ByteArray(self.stopped.iter().map(|&s| i8::from(s)).collect()))
     }
 
     /// `saveAdditional`.
@@ -96,6 +126,7 @@ fn cook_tick(level: &mut Level, pos: BlockPos, state: BlockState) {
         let Some(BlockEntity::Campfire(c)) = level.block_entity_mut(pos) else {
             return;
         };
+        let stopped = c.stopped.get(slot).copied().unwrap_or(false);
         let (Some(stack), Some(progress), Some(time)) = (
             c.items.get(slot),
             c.progress.get_mut(slot),
@@ -103,7 +134,8 @@ fn cook_tick(level: &mut Level, pos: BlockPos, state: BlockState) {
         ) else {
             continue;
         };
-        if stack.is_empty() {
+        // Paper's `stopCooking`: the slot keeps its progress.
+        if stack.is_empty() || stopped {
             continue;
         }
         changed = true;

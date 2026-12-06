@@ -1,4 +1,4 @@
-//! A player's armour durability, exhaustion events and swimming.
+//! A player's armour durability, exhaustion events, swimming and body rotation.
 
 #[allow(clippy::wildcard_imports, reason = "moved out of the parent module")]
 use super::*;
@@ -107,4 +107,52 @@ pub(super) fn update_swimming(entity: &mut EntityMut<'_>, player: &PlayerData, e
     {
         entity.set_flags(EntityFlags::SWIMMING, swimming);
     }
+}
+
+/// `LivingEntity.tick` after `aiStep`: the body turns towards the walk direction
+/// (`tickHeadTurn`).
+pub(super) fn tick_head_turn(entity: &EntityMut<'_>, s: &mut Survival) {
+    let e = entity.as_ref();
+    let d = e.pos() - e.old_pos();
+    let yaw = e.rot().y_rot;
+    let side = (d.x * d.x + d.z * d.z) as f32;
+    let mut target = s.y_body_rot;
+    if side > 0.002_500_000_2 {
+        let walk =
+            soulshale_base::math::atan2(d.z, d.x) as f32 * (180.0 / std::f32::consts::PI) - 90.0;
+        let diff = (soulshale_base::math::wrap_degrees_f(yaw) - walk).abs();
+        target = if 95.0 < diff && diff < 265.0 {
+            walk - 180.0
+        } else {
+            walk
+        };
+    }
+    s.y_body_rot += soulshale_base::math::wrap_degrees_f(target - s.y_body_rot) * 0.3;
+    let head = soulshale_base::math::wrap_degrees_f(yaw - s.y_body_rot);
+    if head.abs() > 50.0 {
+        s.y_body_rot += head - head.signum() * 50.0;
+    }
+}
+
+/// `ServerPlayer.indicateDamage`: the camera tilts away from the source (`hurtDir`, also what
+/// plugins read) and the client is told.
+pub(super) fn indicate_damage(
+    entity: &EntityMut<'_>,
+    s: &mut Survival,
+    env: &mut Env<'_>,
+    id: EntityId,
+    (xd, zd): (f64, f64),
+) {
+    let yaw = (soulshale_base::math::atan2(zd, xd) * 57.295_776_367_187_5
+        - f64::from(entity.as_ref().rot().y_rot)) as f32;
+    s.hurt_dir = yaw;
+    env.out.push(Effect::To {
+        player: id,
+        packet: SharedPacket::of(
+            &soulshale_protocol::packets::play::clientbound::HurtAnimation {
+                entity_id: entity.as_ref().network_id().0,
+                yaw,
+            },
+        ),
+    });
 }

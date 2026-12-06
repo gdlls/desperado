@@ -100,6 +100,11 @@ impl PluginGoals {
         self.mobs.is_empty()
     }
 
+    /// The mobs with plugin goals.
+    pub fn mobs(&self) -> impl Iterator<Item = EntityId> + '_ {
+        self.mobs.keys().copied()
+    }
+
     /// Drops the plugin goals of a removed mob.
     pub fn remove_mob(&mut self, id: EntityId) {
         self.mobs.remove(&id);

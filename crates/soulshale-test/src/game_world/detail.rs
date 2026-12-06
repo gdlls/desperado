@@ -107,18 +107,17 @@ pub(crate) fn spawn_mob(
     Ok(id)
 }
 
-/// The trace detail of the entity in row `row` (see [`crate::trace`]); `name_of` gives the
+/// The trace detail of the entity `id` (see [`crate::trace`]); `name_of` gives the
 /// scenario names, `is_client` tells the packet-level players.
 pub(crate) fn entity_detail(
     ents: &Entities,
-    row: usize,
+    id: EntityId,
     name_of: &dyn Fn(EntityId) -> Option<String>,
     is_client: &dyn Fn(EntityId) -> bool,
     player_state: bool,
     sleep_state: bool,
 ) -> Option<Map<String, Value>> {
-    let core = ents.store.columns();
-    let id = core.id[row];
+    let entity = ents.store.get(id)?;
     let mut d = Map::new();
     if let Some(name) = name_of(id) {
         d.insert("name".into(), json!(name));
@@ -131,7 +130,7 @@ pub(crate) fn entity_detail(
         d.insert("count".into(), json!(item.stack.count));
     }
     let bits = |f: f32| json!(f.to_bits() as i32);
-    let rot = core.rot[row];
+    let rot = entity.rot();
     let client = is_client(id);
     let living = |d: &mut Map<String, Value>, body: f32, hp: f32, death: i32| {
         // The body rotation of a client's player is the client's own look.
@@ -195,7 +194,7 @@ pub(crate) fn entity_detail(
                 json!({
                     "pos": s.sleeping_pos.map(|b| json!([b.x, b.y, b.z])),
                     "timer": s.sleep_timer,
-                    "pose": soulshale_game::player::encode::pose_id(core.pose[row]),
+                    "pose": soulshale_game::player::encode::pose_id(entity.pose()),
                     "spawn": s.respawn.as_ref().map(|r| json!([r.pos.x, r.pos.y, r.pos.z, r.forced])),
                 }),
             );

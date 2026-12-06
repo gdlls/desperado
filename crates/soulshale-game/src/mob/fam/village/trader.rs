@@ -431,10 +431,20 @@ impl FamilyHooks for Hooks {
     fn goal_can_use(t: &mut Tick<'_, '_>, g: &mut Goal) -> bool {
         match g {
             Goal::UseItem(drink) => {
+                // Paper's `canDrinkPotion` and `canDrinkMilk`.
+                let more = t.ents.paper(t.id).map(|p| &p.more);
                 let m = t.mob_ref();
                 match drink {
-                    Drink::Invisibility => t.cx.env.is_dark_outside() && !invisible(m),
-                    Drink::Milk => t.cx.env.is_bright_outside() && invisible(m),
+                    Drink::Invisibility => {
+                        more.is_none_or(|p| p.trader_potion)
+                            && t.cx.env.is_dark_outside()
+                            && !invisible(m)
+                    }
+                    Drink::Milk => {
+                        more.is_none_or(|p| p.trader_milk)
+                            && t.cx.env.is_bright_outside()
+                            && invisible(m)
+                    }
                 }
             }
             Goal::TradeWithPlayer => {

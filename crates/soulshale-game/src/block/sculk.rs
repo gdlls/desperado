@@ -44,7 +44,13 @@ pub struct SculkSensor {
     pub vibration: VibrationData,
     /// The entity UUIDs its `listener` data was loaded with.
     pub loaded: Option<Box<super::sculk_vibration::LoadedUuids>>,
+    /// Paper's listener range (a plugin's, saved as [`LISTENER_RANGE_KEY`]), `None`:
+    /// Vanilla's.
+    pub listener_range: Option<i32>,
 }
+
+/// Paper's saved key of [`SculkSensor::listener_range`].
+pub const LISTENER_RANGE_KEY: &str = "Paper.ListenerRange";
 
 impl SculkSensor {
     /// A fresh block entity.
@@ -54,12 +60,23 @@ impl SculkSensor {
             last_vibration_frequency: 0,
             vibration: VibrationData::default(),
             loaded: None,
+            listener_range: None,
         }
     }
 
-    /// `VibrationUser.getListenerRadius()`.
+    /// `VibrationUser.getListenerRadius()`: a plugin's range, else 16 for a calibrated sensor
+    /// and 8 for the others.
     pub fn listener_radius(&self) -> i32 {
-        if self.calibrated { 16 } else { 8 }
+        self.listener_range
+            .unwrap_or(if self.calibrated { 16 } else { 8 })
+    }
+
+    /// Reads Paper's listener range from saved data (kept with the foreign keys).
+    pub fn load_listener_range(&mut self, nbt: &soulshale_nbt::Compound) {
+        self.listener_range = match nbt.get(LISTENER_RANGE_KEY) {
+            Some(soulshale_nbt::Tag::Int(r)) if *r > 0 => Some(*r),
+            _ => None,
+        };
     }
 }
 
@@ -482,5 +499,27 @@ mod tests {
                 assert_eq!(vibration.source, Some(id));
             }
         }
+    }
+
+    /// Paper's `SculkSensor.setListenerRange`: the sensor listens that far and saves the
+    /// range under `Paper.ListenerRange`; cleared, it listens 8 blocks again.
+    #[test]
+    fn plugin_listener_range() {
+        let mut level = flat_level();
+        let pos = BlockPos::new(0, -60, 0);
+        assert!(level.set_block(pos, ids::SCULK_SENSOR.default_state(), update::ALL));
+        let radius = |level: &Level| match level.block_entity(pos) {
+            Some(BlockEntity::SculkSensor(s)) => s.listener_radius(),
+            _ => -1,
+        };
+        assert_eq!(radius(&level), 8);
+        assert!(level.block_entities.set_listener_range(pos, Some(20)));
+        assert_eq!(radius(&level), 20);
+        let saved = level
+            .block_entity_nbt(pos)
+            .and_then(|n| n.get(LISTENER_RANGE_KEY).cloned());
+        assert_eq!(saved, Some(soulshale_nbt::Tag::Int(20)));
+        assert!(level.block_entities.set_listener_range(pos, None));
+        assert_eq!(radius(&level), 8);
     }
 }

@@ -9,15 +9,13 @@ use crate::mob::brain::tests::with_tick;
 use crate::mob::{Kind, MobData};
 
 fn load(level: &mut Level, snbt: &str) -> EntityId {
-    let before: Vec<EntityId> = level.entities.store.columns().id.clone();
+    let before: Vec<EntityId> = level.entities.store.ids().collect();
     let nbt = soulshale_nbt::snbt::parse_compound(snbt).expect("snbt");
     assert!(level.load_entity(nbt));
-    *level
+    level
         .entities
         .store
-        .columns()
-        .id
-        .iter()
+        .ids()
         .find(|id| !before.contains(id))
         .expect("loaded")
 }
@@ -320,4 +318,53 @@ fn unsaved_entity_is_not_written() {
         .chunks
         .stored_entities(soulshale_base::ChunkPos::new(0, 0));
     assert_eq!(stored.len(), 1);
+}
+
+/// Paper's trader drinks and Bukkit's piglin item lists come in with an entity, change its
+/// state and are saved again; back at the default the key is gone.
+#[test]
+fn trader_drinks_and_piglin_items_round_trip() {
+    use crate::paper_more::{DRINK_MILK_KEY, INTEREST_KEY, PiglinItems};
+    let mut level = flat_level();
+    let trader = load(
+        &mut level,
+        "{id:\"minecraft:wandering_trader\",Pos:[4.5d,-60.0d,4.5d],UUID:[I;16,1,1,1],\
+         \"Paper.CanDrinkMilk\":0b}",
+    );
+    let more = level.entities.paper(trader).expect("state").more.clone();
+    assert!(!more.trader_milk);
+    assert!(more.trader_potion);
+    let saved = level.save_entity(trader).expect("saved");
+    assert!(matches!(
+        saved.get(DRINK_MILK_KEY),
+        Some(soulshale_nbt::Tag::Byte(0))
+    ));
+    assert!(level.entities.set_trader_drinks(trader, true, true));
+    assert!(level.entities.paper(trader).is_none());
+    let saved = level.save_entity(trader).expect("saved");
+    assert!(saved.get(DRINK_MILK_KEY).is_none());
+
+    let piglin = load(
+        &mut level,
+        "{id:\"minecraft:piglin\",Pos:[8.5d,-60.0d,4.5d],UUID:[I;17,1,1,1],\
+         \"Bukkit.BarterList\":[\"minecraft:diamond\",\"minecraft:no_such_item\"]}",
+    );
+    let diamond = soulshale_data::item::ItemId::by_name("minecraft:diamond")
+        .expect("diamond")
+        .0;
+    let items = |level: &Level, list| level.entities.piglin_items(piglin, list);
+    assert_eq!(items(&level, PiglinItems::Barter), vec![diamond]);
+    assert_eq!(items(&level, PiglinItems::Interest), Vec::<u16>::new());
+    assert!(
+        level
+            .entities
+            .set_piglin_items(piglin, PiglinItems::Interest, vec![diamond])
+    );
+    let saved = level.save_entity(piglin).expect("saved");
+    assert!(saved.get(INTEREST_KEY).is_some());
+    assert!(
+        !level
+            .entities
+            .set_piglin_items(trader, PiglinItems::Barter, vec![diamond])
+    );
 }

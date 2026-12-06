@@ -85,7 +85,8 @@ pub fn drop_resources_by(
             .and_then(|b| level.entities.store.get(b).map(|e| e.uuid()))
             .unwrap_or(0);
         let xp = super::break_hooks::break_experience(level, state, &tool);
-        let Some(xp) = block_drop_event(&*hooks, player, pos, state, &mut stacks, xp) else {
+        let world = crate::hooks::HookWorld::of(level);
+        let Some(xp) = block_drop_event(&*hooks, world, player, pos, state, &mut stacks, xp) else {
             return;
         };
         for stack in stacks {
@@ -224,6 +225,7 @@ const MAX_PLUGIN_EXPERIENCE: i64 = 100_000;
 /// drops).
 pub fn block_drop_event(
     hooks: &dyn crate::hooks::GameHooks,
+    world: crate::hooks::HookWorld<'_>,
     player: u128,
     pos: BlockPos,
     state: BlockState,
@@ -238,7 +240,7 @@ pub fn block_drop_event(
         value: i64::from(experience),
         ..crate::hooks::Event::new(soulshale_abi::event::BLOCK_DROP)
     };
-    hooks.event(crate::hooks::HookWorld::NONE, &mut ev);
+    hooks.event(world, &mut ev);
     if ev.cancelled {
         return None;
     }

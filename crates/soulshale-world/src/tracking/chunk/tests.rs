@@ -46,7 +46,7 @@ fn parallel_checks_match_serial_order() {
     for round in 0..12 {
         for &id in &ids {
             if next(&mut seed) < 0.5 {
-                let pos = store.columns().pos[store.row(id).unwrap_or(0)];
+                let pos = store.get(id).map_or(Vec3::ZERO, |e| e.pos());
                 let step = Vec3::new(
                     next(&mut seed) * 40.0 - 20.0,
                     0.0,
@@ -62,7 +62,7 @@ fn parallel_checks_match_serial_order() {
             .enumerate()
             .filter(|(n, _)| (n + round) % 5 != 0)
             .map(|(_, &entity)| {
-                let pos = store.columns().pos[store.row(entity).unwrap_or(0)];
+                let pos = store.get(entity).map_or(Vec3::ZERO, |e| e.pos());
                 let view_center =
                     ChunkPos::new((pos.x.floor() as i32) >> 4, (pos.z.floor() as i32) >> 4);
                 Viewer {
@@ -87,8 +87,9 @@ fn parallel_checks_match_serial_order() {
             } else {
                 &reverse_fork
             };
+            let mut scratch = crate::entity::FlatScratch::default();
             let input = TrackerInput {
-                entities: &store,
+                entities: store.flat_rows(&mut scratch),
                 viewers: &viewers,
                 chunk_pending: &pending,
                 moved_viewers: &moved,
@@ -126,8 +127,9 @@ fn position_sync_flag_sends_absolute_position() {
     let pending = |_: EntityId, _: ChunkPos| false;
     let mut run = |store: &EntityStore| {
         let mut out = TrackerOutput::default();
+        let mut scratch = crate::entity::FlatScratch::default();
         let input = TrackerInput {
-            entities: store,
+            entities: store.flat_rows(&mut scratch),
             viewers: &viewers,
             chunk_pending: &pending,
             moved_viewers: &[],

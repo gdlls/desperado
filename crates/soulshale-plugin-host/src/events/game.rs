@@ -103,6 +103,10 @@ struct Fired<'e, 'a> {
 impl Fire for Fired<'_, '_> {
     fn v1(&mut self, cancelled: &mut bool, handlers: bus::Handlers<'_>) {
         let event = &mut *self.event;
+        if event.kind == abi::event::ENTITY_RESURRECT && *cancelled {
+            // ABI 1 plugins hear only of deaths a totem prevents, as before 2.x fired the others
+            return;
+        }
         let mut record = abi::GameEvent {
             header: abi::EventHeader {
                 size: abi::size_of::<abi::GameEvent>(),

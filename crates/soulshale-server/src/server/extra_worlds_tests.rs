@@ -445,6 +445,7 @@ fn rcon_sees_commands_in_other_dimensions() {
             let sink = Arc::clone(&out);
             server.run_rcon_command(
                 line.to_owned(),
+                "127.0.0.1:25575".to_owned(),
                 Box::new(move |text| *sink.lock().unwrap() = Some(text)),
             );
             let text = out.lock().unwrap().take();

@@ -342,6 +342,31 @@ pub fn stop_playing(level: &mut Level, pos: BlockPos) -> bool {
     true
 }
 
+/// Starts the song of the disc in the jukebox at `pos` from the beginning (Bukkit's
+/// `Jukebox.startPlaying`). `None` for a block that is no jukebox; `Some(false)` without a
+/// playable disc or while a song plays.
+pub fn start_playing(level: &mut Level, pos: BlockPos) -> Option<bool> {
+    let j = jukebox(level, pos)?;
+    if j.song.is_some() {
+        return Some(false);
+    }
+    let Some(s) = song_from_stack(&j.item) else {
+        return Some(false);
+    };
+    play(level, pos, s);
+    Some(true)
+}
+
+/// Drops the disc of the jukebox at `pos` (Bukkit's `Jukebox.eject`: `popOutTheItem`). `None`
+/// for a block that is no jukebox; `Some(false)` without a disc.
+pub fn eject(level: &mut Level, pos: BlockPos) -> Option<bool> {
+    if jukebox(level, pos)?.item.is_empty() {
+        return Some(false);
+    }
+    pop_out_the_item(level, pos);
+    Some(true)
+}
+
 /// `JukeboxSongPlayer.stop`.
 fn stop(level: &mut Level, pos: BlockPos) {
     let Some(j) = jukebox_mut(level, pos) else {
@@ -476,5 +501,36 @@ mod tests {
             ..Jukebox::default()
         };
         assert_eq!(j.comparator_output(), 7);
+    }
+
+    /// Bukkit's `Jukebox.startPlaying` and `eject`: a jukebox with a disc starts once, ejects
+    /// its disc once; other blocks are no jukebox.
+    #[test]
+    fn plugins_start_and_eject() {
+        use soulshale_protocol::components::ids::JUKEBOX_PLAYABLE;
+        let mut level = crate::level::tests::flat_level();
+        let pos = BlockPos::new(0, -60, 0);
+        assert_eq!(start_playing(&mut level, pos), None);
+        assert!(level.set_block(pos, ids::JUKEBOX.default_state(), update::ALL));
+        assert_eq!(start_playing(&mut level, pos), Some(false));
+        assert_eq!(eject(&mut level, pos), Some(false));
+        let mut v = vec![0, 1, 8, 0, 1, b'x'];
+        v.extend_from_slice(&10.0f32.to_be_bytes());
+        v.push(7);
+        let mut disc = ItemStack::new(
+            soulshale_data::registry::ITEM
+                .id("minecraft:stick")
+                .unwrap_or(1),
+            1,
+        );
+        disc.set_component(JUKEBOX_PLAYABLE, v.into());
+        if let Some(j) = jukebox_mut(&mut level, pos) {
+            j.item = disc;
+        }
+        assert_eq!(start_playing(&mut level, pos), Some(true));
+        assert_eq!(start_playing(&mut level, pos), Some(false));
+        assert_eq!(eject(&mut level, pos), Some(true));
+        assert!(jukebox(&level, pos).is_some_and(|j| j.item.is_empty()));
+        assert_eq!(eject(&mut level, pos), Some(false));
     }
 }

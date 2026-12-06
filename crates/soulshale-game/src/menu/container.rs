@@ -7,6 +7,7 @@
 //! click code ([`super::click`]) its slots: the container's first, then the main inventory
 //! (27) and the hotbar (9), like `addStandardInventorySlots`.
 
+use soulshale_abi::v2::entities::xp_orb_reason;
 use soulshale_base::{BlockPos, Vec3};
 use soulshale_data::block::BlockId;
 
@@ -38,8 +39,8 @@ pub use data::{
 };
 pub use kind::MenuKind;
 pub use plugin::{
-    SharedContainer, SharedItems, click, close_for, cursor, open_menu_item, open_plugin,
-    open_shared, plugin_kind, set_cursor, set_title, with_open_menu,
+    SharedContainer, SharedItems, click, close_any_for, close_for, cursor, open_menu_item,
+    open_plugin, open_shared, plugin_kind, set_cursor, set_title, with_open_menu,
 };
 
 /// Where a menu's container slots live.
@@ -497,11 +498,16 @@ impl ContainerView<'_> {
             hooks.event(crate::hooks::HookWorld::of(self.level), &mut ev);
             rewards = vec![i32::try_from(ev.value.clamp(0, MAX_XP)).unwrap_or(0)];
             let at = self.player_pos;
+            let cause = crate::paper_more::orb_cause(xp_orb_reason::FURNACE, 0, self.menu.player);
             for xp in rewards {
-                self.level.award_experience(at, xp);
+                self.level.award_experience_by(at, xp, cause);
             }
         } else {
-            crate::block::furnace::award_experience(self.level, pos, self.player_pos);
+            let cause = crate::paper_more::orb_cause(xp_orb_reason::FURNACE, 0, self.menu.player);
+            let player_pos = self.player_pos;
+            self.level.with_orb_cause(cause, |level| {
+                crate::block::furnace::award_experience(level, pos, player_pos);
+            });
         }
         if !known.is_empty() {
             self.inv.awards.push(Award::Recipes(known.clone()));
@@ -808,13 +814,13 @@ pub fn open_requests(level: &mut Level, requests: Vec<MenuRequest>) {
     if requests.is_empty() {
         return;
     }
-    let mut players = std::mem::take(&mut level.entities.players);
+    let mut players = level.entities.lend_players();
     let mut drops: Vec<(Vec3, Drop)> = Vec::new();
     for request in requests {
         let Some(player) = request.player else {
             continue;
         };
-        let Some(row) = level.entities.store.get(player).map(|e| e.kind_row()) else {
+        let Some(row) = level.entities.player_slot(player) else {
             continue;
         };
         let pos = level
@@ -843,7 +849,7 @@ pub fn open_requests(level: &mut Level, requests: Vec<MenuRequest>) {
         );
         drops.extend(out.into_iter().map(|d| (pos, d)));
     }
-    level.entities.players = players;
+    level.entities.restore_players(players);
     for (pos, drop) in drops {
         crate::block::drops::spawn_item(level, pos, drop.stack, Vec3::default(), 40, None);
     }
@@ -857,12 +863,9 @@ fn with_player<R>(
     player: EntityId,
     f: impl FnOnce(&mut PlayerInventory, &mut Level, Opener, Vec3, &mut Vec<Drop>, &dyn PacketSink) -> R,
 ) -> Option<R> {
-    let (row, pos) = level
-        .entities
-        .store
-        .get(player)
-        .map(|e| (e.kind_row(), e.pos()))?;
-    let mut players = std::mem::take(&mut level.entities.players);
+    let row = level.entities.player_slot(player)?;
+    let pos = level.entities.store.get(player).map(|e| e.pos())?;
+    let mut players = level.entities.lend_players();
     let mut drops = Vec::new();
     let result = players.get_mut(row).map(|p| {
         let who = Opener {
@@ -874,7 +877,7 @@ fn with_player<R>(
         let sink = std::sync::Arc::clone(&p.connection.sink);
         f(&mut p.inventory, level, who, pos, &mut drops, sink.as_ref())
     });
-    level.entities.players = players;
+    level.entities.restore_players(players);
     for drop in drops {
         crate::block::drops::spawn_item(level, pos, drop.stack, Vec3::default(), 40, None);
     }

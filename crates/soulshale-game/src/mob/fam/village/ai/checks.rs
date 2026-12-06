@@ -186,7 +186,7 @@ pub(super) fn on_or_over_bed(t: &Tick<'_, '_>) -> bool {
 }
 
 fn sleep_ok(t: &Tick<'_, '_>) -> bool {
-    if t.ents.riding.vehicle_of(t.id).is_some() {
+    if t.ents.vehicle_of(t.id).is_some() {
         return false;
     }
     let Some(home) = global_pos(t, M::Home) else {

@@ -29,6 +29,7 @@ mod goals;
 pub mod loader;
 mod packets;
 mod permissions;
+mod registry;
 mod restart;
 mod scheduler;
 mod serial_lock;
@@ -45,6 +46,7 @@ use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError, RwLock, Weak};
 
 use soulshale_abi::{self as abi, Status, status};
+use soulshale_protocol::text::style;
 
 pub use commands::{Arg, ArgValue, SUGGEST_PREFIX, Sender};
 pub use events::{
@@ -457,6 +459,9 @@ pub(crate) struct Inner {
     pub(crate) index: u16,
     pub(crate) dir: PathBuf,
     pub(crate) settings: Settings,
+    /// Changes of registry entries (`modify_registry`); before `plugins`, so they are freed
+    /// while their plugins are still there.
+    pub(crate) registry_modifiers: registry::Modifiers,
     pub(crate) plugins: RwLock<Vec<Arc<Plugin>>>,
     phase: AtomicU8,
     /// Local index + 1 of the plugin being reloaded (its registrations replace the old ones).
@@ -585,6 +590,7 @@ impl PluginHost {
             index: u16::try_from(index).unwrap_or(u16::MAX),
             dir,
             settings,
+            registry_modifiers: registry::Modifiers::default(),
             plugins: RwLock::new(Vec::new()),
             phase: AtomicU8::new(LOADING),
             reloading: AtomicU32::new(0),
@@ -751,7 +757,7 @@ impl PluginHost {
         }
         log::info!(
             "Loading plugin {} {} (SHA-256 {})",
-            manifest.id,
+            style::console(style::NAME, &manifest.id),
             manifest.version,
             package.sha256
         );
@@ -911,7 +917,12 @@ impl PluginHost {
                 unsafe { (plugin.info.enable)(ctx.as_raw()) }
             });
             if result == status::OK {
-                log::info!("Enabled plugin {} {}", plugin.id(), plugin.manifest.version);
+                log::info!(
+                    "{} plugin {} {}",
+                    style::console(style::SUCCESS, "Enabled"),
+                    style::console(style::NAME, plugin.id()),
+                    plugin.manifest.version
+                );
             } else if result != status::DISABLED {
                 log::error!(
                     "Enabling plugin {} failed (status {result}); it is disabled",
@@ -943,6 +954,7 @@ impl PluginHost {
             });
             plugin.enabled.store(false, Ordering::Release);
         }
+        self.inner.tasks.report_slow(true);
         self.inner.tasks.clear(&self.inner);
     }
 
@@ -1038,6 +1050,7 @@ impl PluginHost {
             *slot = Arc::clone(&new);
         }
         self.inner.events.remove_plugin(&self.inner, old.local);
+        self.inner.registry_modifiers.remove_plugin(old.local);
         self.inner.packets.remove(old.local, None);
         self.inner.packets.remove_transactions(old.local, None);
         self.inner
@@ -1084,6 +1097,22 @@ impl PluginHost {
             new.sha256
         );
         Ok(())
+    }
+
+    /// Whether a world's entity phase may run tiled (`performance.region-threading.entities`):
+    /// every plugin with an event handler is region-safe
+    /// ([`abi::v2::plugin_flag::REGION_SAFE`]); otherwise it runs serially. Read once per tick.
+    pub fn region_safe(&self) -> bool {
+        let plugins = self
+            .inner
+            .plugins
+            .read()
+            .unwrap_or_else(PoisonError::into_inner);
+        self.inner.events.all_subscribers(|plugin| {
+            plugins
+                .iter()
+                .any(|p| p.local == plugin && p.info.region_safe())
+        })
     }
 
     /// Whether any plugin listens to an event kind ([`abi::event`], or the ABI 2 kind of an
@@ -1152,6 +1181,7 @@ impl Inner {
             .unwrap_or_else(PoisonError::into_inner)
             .retain(|(p, _)| *p != local);
         self.events.remove_plugin(self, local);
+        self.registry_modifiers.remove_plugin(local);
         self.packets.remove(local, None);
         self.packets.remove_transactions(local, None);
         self.tasks.drop_plugin(self, local);

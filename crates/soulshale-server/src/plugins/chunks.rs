@@ -219,7 +219,7 @@ impl ChunksWrite for PluginWorld<'_> {
         if chunk_state::chunk_state(self, x, z)? == soulshale_abi::chunk_state::UNLOADED {
             return Ok(false);
         }
-        for (_, player) in self.0.level_mut().entities.players.iter_mut() {
+        for (_, player) in self.0.level_mut().entities.all_players_mut() {
             player.connection.chunks.resend(pos);
         }
         Ok(true)

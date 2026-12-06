@@ -2,6 +2,10 @@
 # each took more than 5 s (serial plus parallel run, all scenarios on 12 cores). The full fast
 # tier (tests/parity.rs fast_scenarios) still runs them on every land. Keep the quick tier at
 # about a minute: add a new fast scenario here when it takes more than 5 s.
+ancient_city_sculk_vibrations
+ancient_city_warden_dig
+ancient_city_warden_fight
+ancient_city_warden_summon
 block_anvil_enchant_player_random
 block_break_events_view
 block_break_xp

@@ -225,12 +225,36 @@ fn player_view<'a>(
             visible: e.visible,
         })
         .collect();
-    if let Some(vehicle) = level.entities.riding.vehicle_of(id)
+    if let Some(vehicle) = level.entities.vehicle_of(id)
         && let Some(view) = soulshale_game::advancements::view::snapshot(&level.entities, vehicle)
     {
         v.vehicle = Some(view);
     }
     v
+}
+
+/// The structure lookups' caches of the parallel advancement checks, kept from tick to tick
+/// (each part of a tick takes one): the location triggers do not parse the structure data of
+/// the same chunks again every time. A cached chunk is checked against the chunk's current
+/// data on every lookup.
+#[derive(Default)]
+pub(crate) struct StructureCaches(std::sync::Mutex<Vec<StructureIndex>>);
+
+impl StructureCaches {
+    fn take(&self) -> StructureIndex {
+        self.0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .pop()
+            .unwrap_or_default()
+    }
+
+    fn put(&self, index: StructureIndex) {
+        self.0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .push(index);
+    }
 }
 
 /// The per-tick work of the players' statistics and advancements.
@@ -240,6 +264,7 @@ pub(crate) fn tick(
     world: WorldId,
     dimension: &str,
     compute: &crate::compute::Compute,
+    caches: &StructureCaches,
 ) {
     let tags = global.systems.tags();
     let no_biomes = Vec::new();
@@ -260,7 +285,7 @@ pub(crate) fn tick(
     }
     // `ServerPlayer.tick`'s distance triggers, and the damage and deaths of the tick whose
     // triggers need the entities.
-    let ids: Vec<EntityId> = level.entities.players.iter().map(|(id, _)| id).collect();
+    let ids: Vec<EntityId> = level.entities.all_players().map(|(id, _)| id).collect();
     for id in ids {
         soulshale_game::advancements::tracking::tick(&mut level.entities, id);
         soulshale_game::advancements::view::resolve_combat(
@@ -271,8 +296,7 @@ pub(crate) fn tick(
     }
     let spectators: Vec<EntityId> = level
         .entities
-        .players
-        .iter()
+        .all_players()
         .filter(|(_, p)| p.game_mode == GameMode::Spectator)
         .map(|(id, _)| id)
         .collect();
@@ -280,14 +304,14 @@ pub(crate) fn tick(
     // the other; the parallel checks find nothing left to do of them.
     let kinds = [v2::INVENTORY_SLOT_CHANGE, v2::RECIPE_DISCOVER];
     if kinds.iter().any(|&k| level.hooks_for(k).is_some()) {
-        let ids: Vec<EntityId> = level.entities.players.iter().map(|(id, _)| id).collect();
+        let ids: Vec<EntityId> = level.entities.all_players().map(|(id, _)| id).collect();
         for id in ids {
             if level.entities.store.get(id).is_some() {
                 with_player_hooks(&mut level.entities, id, &kinds, inventory_checks);
             }
         }
     }
-    let mut players = std::mem::take(&mut level.entities.players);
+    let mut players = level.entities.lend_players();
     {
         // Each player's checks read the level and change only that player, in parallel parts
         // (their reads keep `unknown` chunk tickets from any thread, #427).
@@ -303,10 +327,11 @@ pub(crate) fn tick(
         let mut rows: Vec<(EntityId, &mut PlayerData)> = players.iter_mut().collect();
         let check = |_: usize, part: &mut [(EntityId, &mut PlayerData)]| {
             // The structure lookups' cache, one per part.
-            let structures = RefCell::new(StructureIndex::default());
+            let structures = RefCell::new(caches.take());
             for (id, player) in part.iter_mut() {
                 check_player(&ctx, &structures, *id, player);
             }
+            caches.put(structures.into_inner());
         };
         compute.parts(&mut rows, PLAYERS_PER_PART, check);
     }
@@ -328,7 +353,7 @@ pub(crate) fn tick(
             scores.push((player.profile.name.clone(), entity.uuid(), changes));
         }
     }
-    level.entities.players = players;
+    level.entities.restore_players(players);
     apply_scores(global, scores);
     let mut env = Env {
         level,
@@ -369,8 +394,7 @@ pub(crate) fn settle(env: &mut Env<'_>, dimension: &str) {
         let pending: Vec<EntityId> = env
             .level
             .entities
-            .players
-            .iter()
+            .all_players()
             .filter(|(_, p)| p.advancements.has_events())
             .map(|(id, _)| id)
             .collect();
@@ -387,12 +411,11 @@ pub(crate) fn settle(env: &mut Env<'_>, dimension: &str) {
         let spectators: Vec<EntityId> = env
             .level
             .entities
-            .players
-            .iter()
+            .all_players()
             .filter(|(_, p)| p.game_mode == GameMode::Spectator)
             .map(|(id, _)| id)
             .collect();
-        let mut players = std::mem::take(&mut env.level.entities.players);
+        let mut players = env.level.entities.lend_players();
         {
             let ctx = Checks {
                 level: &*env.level,
@@ -409,7 +432,7 @@ pub(crate) fn settle(env: &mut Env<'_>, dimension: &str) {
                 }
             }
         }
-        env.level.entities.players = players;
+        env.level.entities.restore_players(players);
         drop(tags);
         for id in pending {
             let completed = env
@@ -665,6 +688,25 @@ fn award_recipes(level: &mut Level, id: EntityId, recipes: &[String]) {
 
 /// `AdvancementRewards.grant` and the chat announcement of the advancements a player of this
 /// world completed.
+/// The chat announcement of a completed advancement (`announce_to_chat` and the game rule),
+/// `None` when it shows none.
+fn announcement(
+    global: &Global,
+    a: &soulshale_game::advancements::Advancement,
+    name: &str,
+    uuid: u128,
+) -> Option<Component> {
+    let display = a.display.as_ref()?;
+    (display.announce_to_chat && global.level.rules().bool(Rule::SHOW_ADVANCEMENT_MESSAGES)).then(
+        || {
+            Component::translatable(
+                format!("chat.type.advancement.{}", display.frame.name()),
+                vec![display_name(name, uuid), a.name.clone()],
+            )
+        },
+    )
+}
+
 pub(crate) fn grant_rewards(env: &mut Env<'_>, id: EntityId) {
     let global = env.global;
     let Some(uuid) = env.level.entities.store.get(id).map(|e| e.uuid()) else {
@@ -680,9 +722,20 @@ pub(crate) fn grant_rewards(env: &mut Env<'_>, id: EntityId) {
         let Some(a) = set.get(index) else {
             continue;
         };
-        global
-            .plugins
-            .advancement_done(u32::from(env.world.0), uuid, &a.id);
+        // `PlayerAdvancements.award`: the announcement, which Paper's
+        // `PlayerAdvancementDoneEvent` may change or drop.
+        let message = announcement(global, a, &name, uuid);
+        let json = message.as_ref().map(Component::to_json_string);
+        let message = match global.plugins.advancement_done(
+            u32::from(env.world.0),
+            uuid,
+            &a.id,
+            json.as_deref().unwrap_or(""),
+        ) {
+            None => message,
+            Some(text) if crate::plugins::text_is_empty(&text) => None,
+            Some(text) => Some(crate::plugins::new_component(&text)),
+        };
         let rewards = &a.rewards;
         crate::commands::add_experience(env.level, id, rewards.experience, false);
         give_loot(env, id, &rewards.loot);
@@ -699,14 +752,7 @@ pub(crate) fn grant_rewards(env: &mut Env<'_>, id: EntityId) {
                 crate::commands::functions::run_function(f, &source, env);
             }
         }
-        if let Some(display) = &a.display
-            && display.announce_to_chat
-            && global.level.rules().bool(Rule::SHOW_ADVANCEMENT_MESSAGES)
-        {
-            let message = Component::translatable(
-                format!("chat.type.advancement.{}", display.frame.name()),
-                vec![display_name(&name, uuid), a.name.clone()],
-            );
+        if let Some(message) = message {
             // A vanished player's advancement reaches only who sees vanished players.
             global
                 .players
@@ -725,7 +771,7 @@ pub(crate) fn reload_advancements(global: &Global) {
         global.run_in_world(WorldId(index), move |w| {
             let set = arc.systems.advancements();
             let entities = w.entities_mut();
-            let ids: Vec<EntityId> = entities.players.iter().map(|(id, _)| id).collect();
+            let ids: Vec<EntityId> = entities.all_players().map(|(id, _)| id).collect();
             for id in ids {
                 if let Some(p) = entities.player_mut(id) {
                     let saved = p.advancements.to_json();
@@ -786,7 +832,7 @@ impl LootLevel<'_> {
                 v.nbt = soulshale_game::mob::entity_nbt::save_full(self.entities, id).map(Box::new);
             }
             if v.vehicle.is_none()
-                && let Some(vehicle) = self.entities.riding.vehicle_of(id)
+                && let Some(vehicle) = self.entities.vehicle_of(id)
             {
                 v.vehicle = view::snapshot(self.entities, vehicle);
             }

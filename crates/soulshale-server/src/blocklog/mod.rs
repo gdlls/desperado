@@ -355,8 +355,7 @@ fn record(world: &mut ServerWorld, log: &BlockLog) {
             let name = world
                 .level()
                 .entities
-                .players
-                .iter()
+                .all_players()
                 .find(|(id, _)| {
                     world
                         .level()

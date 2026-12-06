@@ -392,8 +392,8 @@ pub fn player_attack(
     attacker: EntityId,
     target: EntityId,
 ) {
-    // `cannotAttack`.
-    if attacker == target || !is_attackable(ents, target) {
+    // `cannotAttack` (a player may hit itself through the API; the packet handler refuses it).
+    if !is_attackable(ents, target) {
         return;
     }
     // `ArmorStand.skipAttackInteraction`: no hit where the player may not interact (spawn
@@ -778,9 +778,12 @@ fn attack_hit(
         }
     }
     damage_stats_and_hearts(ents, cx, attacker, target, old_health);
-    if let Some(p) = ents.player_mut(attacker) {
-        player::cause_food_exhaustion(p, 0.1, crate::gameplay_events::exhaustion_reason::ATTACK);
-    }
+    crate::gameplay_events::exhaust_player(
+        ents,
+        attacker,
+        0.1,
+        crate::gameplay_events::exhaustion_reason::ATTACK,
+    );
 }
 
 /// `Player.damageStatsAndHearts`: `DAMAGE_DEALT` of the health the living target lost, then
@@ -800,6 +803,7 @@ pub(crate) fn damage_stats_and_hearts(
         if let Some(p) = ents.player_mut(attacker) {
             let v = (damage * 10.0).round() as i32;
             p.stats.award(crate::stats::custom::DAMAGE_DEALT, v);
+            crate::gameplay_events::fire_player_stats(ents, attacker);
         }
         if damage > 2.0
             && let Some(e) = ents.store.get(target)
@@ -1291,6 +1295,8 @@ pub fn weapon_used_stat(
             crate::stats::Stat::of(crate::stats::StatType::Used, weapon.item),
             1,
         );
+        // As Paper: the statistic's event at once, before the weapon's durability event.
+        crate::gameplay_events::fire_player_stats(ents, attacker);
     }
 }
 

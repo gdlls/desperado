@@ -241,17 +241,38 @@ fn stun_integrity_ok(d: &[u8], at: usize, key: &[u8]) -> bool {
 
 // ---- Signaling ----------------------------------------------------------------------------
 
+/// Where signaling connections come from.
+pub(crate) enum Incoming {
+    /// The frontend's own TCP listener on its port.
+    Listener(TcpListener),
+    /// The Java listener of the same port, which hands over the HTTP connections.
+    Java(soulshale_net::HttpReceiver),
+}
+
+impl Incoming {
+    /// The next connection; `None` once the Java listener is gone.
+    async fn next(&mut self) -> Option<std::io::Result<(TcpStream, SocketAddr)>> {
+        match self {
+            Incoming::Listener(listener) => Some(listener.accept().await),
+            Incoming::Java(handed) => {
+                let (stream, from) = handed.recv().await?;
+                Some(TcpStream::from_std(stream).map(|s| (s, from)))
+            }
+        }
+    }
+}
+
 /// Serves `/v1/join` on the game port.
 pub(crate) async fn serve(
-    listener: TcpListener,
+    mut incoming: Incoming,
     shared: Arc<Shared>,
     hub: Arc<Hub>,
     socket: Arc<UdpSocket>,
 ) {
     let limiter = soulshale_net::ConnectionLimiter::new(MAX_HTTP, MAX_HTTP_PER_IP);
     let mut rate = raknet::PerNetwork::new(HTTP_WINDOW, HTTP_PER_NETWORK, Instant::now());
-    loop {
-        let (stream, from) = match listener.accept().await {
+    while let Some(next) = incoming.next().await {
+        let (stream, from) = match next {
             Ok(v) => v,
             Err(e) => {
                 log::debug!("Bedrock signaling accept failed: {e}");

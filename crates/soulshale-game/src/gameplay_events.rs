@@ -364,3 +364,46 @@ pub fn pre_spawn_in(
         spawner,
     )
 }
+
+/// `causeFoodExhaustion` of the player `id` of `ents` outside its tick, with
+/// `EntityExhaustionEvent` at once (as Paper fires it).
+pub fn exhaust_player(
+    ents: &mut crate::entities::Entities,
+    id: soulshale_world::entity::EntityId,
+    amount: f32,
+    reason: u32,
+) {
+    if ents
+        .player(id)
+        .is_none_or(|p| p.survival.abilities.invulnerable)
+    {
+        return;
+    }
+    let amount = match (ents.hooks_for(v2::ENTITY_EXHAUSTION), ents.store.get(id)) {
+        (Some(hooks), Some(e)) => {
+            let uuid = e.uuid();
+            exhaustion(&*hooks, HookWorld::entities(ents), uuid, reason, amount)
+        }
+        _ => Some(amount),
+    };
+    if let (Some(amount), Some(p)) = (amount, ents.player_mut(id)) {
+        p.survival.food.add_exhaustion(amount);
+    }
+}
+
+/// `PlayerStatisticIncrementEvent` of the increases of the player `id` of `ents` so far, at
+/// once (as Paper fires it inside `awardStat`).
+pub fn fire_player_stats(
+    ents: &mut crate::entities::Entities,
+    id: soulshale_world::entity::EntityId,
+) {
+    let (Some(hooks), Some(uuid)) = (
+        ents.hooks_for(soulshale_abi::event::PLAYER_STATISTIC),
+        ents.store.get(id).map(|e| e.uuid()),
+    ) else {
+        return;
+    };
+    if let Some(p) = ents.player_mut(id) {
+        p.stats.fire_new(&*hooks, uuid);
+    }
+}

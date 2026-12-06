@@ -53,13 +53,14 @@ impl PluginHost {
         &self,
         player: u128,
         name: &str,
-        address: &str,
+        (address, hostname): (&str, &str),
     ) -> Option<LoginOutcome> {
         let mut event = crate::GameEvent {
             kind: abi::host_slot::PLAYER_PRE_LOGIN,
             player,
             key: name,
             text: address,
+            state: hostname,
             ..crate::GameEvent::default()
         };
         if !self.game_event(None, &mut event) {
@@ -78,7 +79,7 @@ impl PluginHost {
         &self,
         player: u128,
         name: &str,
-        address: &str,
+        (address, hostname): (&str, &str),
         reason: u32,
         message: &str,
     ) -> Option<LoginOutcome> {
@@ -124,6 +125,7 @@ impl PluginHost {
                             reason,
                             message,
                             message_out: slot.v2(),
+                            hostname: abi::Str::new(hostname),
                         }
                     );
                 },

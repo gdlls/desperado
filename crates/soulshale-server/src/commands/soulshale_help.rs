@@ -132,7 +132,11 @@ const SUBS: [Sub; 35] = [
     sub(
         "restart",
         "[<seconds>]",
-        &["[<seconds> [<reason>]]", "cancel"],
+        &[
+            "[<seconds> [<reason>]]",
+            "update [<seconds> [<reason>]]",
+            "cancel",
+        ],
         "Restart the server",
     ),
     sub(

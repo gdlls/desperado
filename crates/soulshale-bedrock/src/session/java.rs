@@ -109,7 +109,13 @@ impl Session {
             }
             ClientboundPlay::PlayerLookAt(l) => self.java_look_at(&l),
             ClientboundPlay::Disconnect(d) => {
-                self.kick(&reason_text(&d.reason, &self.shared.config.language))
+                let restarting = self
+                    .shared
+                    .restarting
+                    .load(std::sync::atomic::Ordering::Acquire);
+                if !(restarting && self.transfer_back()) {
+                    self.kick(&reason_text(&d.reason, &self.shared.config.language));
+                }
             }
             ClientboundPlay::SystemChat(c) => {
                 let text = self.text(&c.content);

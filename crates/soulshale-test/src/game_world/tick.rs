@@ -5,7 +5,7 @@ use super::{COMMAND_SERVER, ChunkBlocks, GameWorld, ITEM_LIFETIME, MIN_Y, PACK};
 use soulshale_base::BlockPos;
 use soulshale_data::entity::ids;
 use soulshale_game::block::falling;
-use soulshale_game::entities::{Entities, is_mob_kind};
+use soulshale_game::entities::is_mob_kind;
 use soulshale_game::item_entity::ItemData;
 use soulshale_game::level::explosion::BlockInteraction;
 use soulshale_game::lightning;
@@ -21,7 +21,7 @@ impl GameWorld {
     /// `entityTickList.forEach(tickNonPassenger)`: falling blocks, TNT, players
     /// (`ServerPlayer.tick`), mobs, arrows and orbs.
     pub(super) fn tick_entities(&mut self) {
-        let has_players = !self.level.entities.players.is_empty();
+        let has_players = !self.level.entities.no_players();
         self.mobs
             .begin_tick(self.env, MobSettings::default(), has_players);
         self.mobs.team_push = if self.board_lent {
@@ -50,7 +50,7 @@ impl GameWorld {
         // What block entities (beehives) read of the world after the entities.
         self.level.spawner_env.env = self.env;
         self.level.entities.day_time = self.env.day_time;
-        let mut cursor = self.level.entities.store.tick_cursor();
+        let mut cursor = self.level.entities.tick_cursor();
         // Passengers tick right after their vehicle ([`soulshale_game::riding::TickWalk`]).
         let mut walk = std::mem::take(&mut self.ride_walk);
         while let Some(step) = walk.next(&mut self.level.entities, &mut cursor) {
@@ -114,6 +114,7 @@ impl GameWorld {
             if kind == ids::PLAYER {
                 if let Some(p) = self.level.entities.player_mut(id) {
                     p.connection.movement.tick_client_load_timeout();
+                    soulshale_game::block::sculk_shrieker::tick_player_tracker(p);
                     survival_player::tick_entity(p);
                 }
                 continue;
@@ -292,7 +293,6 @@ impl GameWorld {
     fn leave_through_portal(&mut self, entity: EntityId) {
         let ents = &mut self.level.entities;
         let passengers: Vec<EntityId> = ents
-            .riding
             .passengers_of(entity)
             .iter()
             .copied()
@@ -443,9 +443,9 @@ impl GameWorld {
                     victim,
                 );
             }
-            if let Effect::Experience { pos, amount } = effect {
+            if let Effect::Experience { pos, amount, cause } = effect {
                 // The merge group comes from the level random (`tryMergeToExisting`).
-                soulshale_game::experience_orb::award(&mut self.level, pos, amount);
+                self.level.award_experience_by(pos, amount, cause);
             }
             if let Effect::DropItem {
                 uuid,
@@ -477,8 +477,7 @@ impl GameWorld {
         let players: Vec<EntityId> = self
             .level
             .entities
-            .players
-            .iter()
+            .all_players()
             .map(|(id, _)| id)
             .collect();
         if players.is_empty() {
@@ -494,11 +493,7 @@ impl GameWorld {
             let mut solids = Vec::new();
             for &id in &players {
                 let result = {
-                    let Entities { store, players, .. } = &mut *ents;
-                    let Some(mut entity) = store.get_mut(id) else {
-                        continue;
-                    };
-                    let Some(data) = players.get_mut(entity.as_ref().kind_row()) else {
+                    let Some((mut entity, data)) = ents.player_entity_mut(id) else {
                         continue;
                     };
                     let std::ops::ControlFlow::Continue(result) =
@@ -513,11 +508,7 @@ impl GameWorld {
                 soulshale_game::player::using::tick(ents, env, id);
                 survival_player::client_travel::server_step_solids(ents, id, &mut solids);
                 let result = {
-                    let Entities { store, players, .. } = &mut *ents;
-                    let Some(mut entity) = store.get_mut(id) else {
-                        continue;
-                    };
-                    let Some(data) = players.get_mut(entity.as_ref().kind_row()) else {
+                    let Some((mut entity, data)) = ents.player_entity_mut(id) else {
                         continue;
                     };
                     survival_player::do_tick_ai(&mut entity, data, env, result, &solids)
@@ -534,8 +525,8 @@ impl GameWorld {
                         // up.
                         let mut near = Vec::new();
                         ents.store.for_each_non_player_in(reach, |e| near.push(e));
-                        let mut players = std::mem::take(&mut ents.players);
-                        let row = ents.store.get(id).map(|e| e.kind_row());
+                        let mut players = ents.lend_players();
+                        let row = ents.player_slot(id);
                         for p in near {
                             if let Some(data) = row.and_then(|r| players.get_mut(r))
                                 && soulshale_game::mob::projectile::try_pickup(ents, p, data, id)
@@ -548,14 +539,10 @@ impl GameWorld {
                         if let Some(data) = row.and_then(|r| players.get_mut(r)) {
                             touch_orb(ents, data, reach);
                         }
-                        ents.players = players;
+                        ents.restore_players(players);
                     },
                 );
-                let Entities { store, players, .. } = &mut *ents;
-                let Some(mut entity) = store.get_mut(id) else {
-                    continue;
-                };
-                let Some(data) = players.get_mut(entity.as_ref().kind_row()) else {
+                let Some((mut entity, data)) = ents.player_entity_mut(id) else {
                     continue;
                 };
                 survival_player::do_tick_end(&mut entity, data, env, result);
@@ -566,7 +553,7 @@ impl GameWorld {
         });
         // The players' contact with blocks (`post_player_game_events` of the server).
         let mut actions = Vec::new();
-        for (_, p) in self.level.entities.players.iter_mut() {
+        for (_, p) in self.level.entities.all_players_mut() {
             actions.append(&mut p.survival.world_actions);
         }
         for action in actions {

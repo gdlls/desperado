@@ -771,7 +771,7 @@ fn can_be_collided_with(
                 crate::mob::Kind::Shulker => true,
                 crate::mob::Kind::HappyGhast if !m.baby => {
                     crate::mob::fam::mount::ghast::on_still_timeout(m)
-                        || !ents.riding.passengers_of(other).is_empty()
+                        || !ents.passengers_of(other).is_empty()
                             && ents
                                 .mob(entity)
                                 .is_some_and(|e| e.kind == crate::mob::Kind::HappyGhast)

@@ -13,10 +13,10 @@ impl ServerWorld {
     pub(super) fn collect_viewers(&mut self) {
         self.viewers.clear();
         self.moved_viewers.clear();
-        let ents = &mut self.level.entities;
-        for (entity, player) in ents.players.iter_mut() {
+        let (store, parts) = self.level.entities.split_parts();
+        for (entity, player) in parts.iter_mut().flat_map(|p| p.players.iter_mut()) {
             // What `ServerPlayer.broadcastToPlayer` reads of the player.
-            if let Some(mut e) = ents.store.get_mut(entity) {
+            if let Some(mut e) = store.get_mut(entity) {
                 let spectator = player.game_mode == GameMode::Spectator;
                 e.set_flags(EntityFlags::SPECTATOR, spectator);
                 e.set_flags(
@@ -91,8 +91,7 @@ impl ServerWorld {
         #[allow(clippy::cast_possible_truncation, reason = "block coordinates")]
         let chunk =
             soulshale_base::ChunkPos::new((pos.x.floor() as i32) >> 4, (pos.z.floor() as i32) >> 4);
-        ents.players
-            .iter()
+        ents.all_players()
             .filter(|&(id, player)| {
                 let view = Viewer {
                     entity: id,

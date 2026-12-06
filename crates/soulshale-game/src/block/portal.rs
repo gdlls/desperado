@@ -115,7 +115,9 @@ fn nether_portal_random_tick(level: &mut Level, _state: BlockState, pos: BlockPo
     // `setPortalCooldown` of the piglin and its vehicle.
     let vehicle = level.entities.vehicle_of(id);
     for e in std::iter::once(id).chain(vehicle) {
-        level.entities.portals.entry(e).or_default().cooldown = 300;
+        if let Some(part) = level.entities.part_of_mut(e) {
+            part.portals.entry(e).or_default().cooldown = 300;
+        }
     }
 }
 
@@ -127,7 +129,7 @@ fn any_player_close_enough_for_spawning(level: &mut Level, chunk: ChunkPos) -> b
     if let Some(near) = level.chunks.has_players_nearby(chunk) {
         return near;
     }
-    level.entities.players.iter().any(|(id, p)| {
+    level.entities.all_players().any(|(id, p)| {
         p.game_mode != soulshale_config::GameMode::Spectator
             && level.entities.store.get(id).is_some_and(|e| {
                 crate::mob::nearby::chunk_center_distance_sqr(chunk, e.pos())

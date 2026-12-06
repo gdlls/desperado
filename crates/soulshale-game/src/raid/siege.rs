@@ -80,8 +80,7 @@ pub fn tick(level: &mut Level, siege: &mut VillageSiege, input: &SiegeInput<'_>)
 fn try_to_setup(level: &mut Level, siege: &mut VillageSiege, input: &SiegeInput<'_>) -> bool {
     let players: Vec<Vec3> = level
         .entities
-        .players
-        .iter()
+        .all_players()
         .filter(|(_, p)| p.game_mode != soulshale_config::GameMode::Spectator)
         .filter_map(|(id, _)| level.entities.store.get(id).map(|e| e.pos()))
         .collect();

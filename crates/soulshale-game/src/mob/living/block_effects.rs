@@ -47,7 +47,7 @@ pub(super) fn apply_effects_from_blocks(t: &mut Tick<'_, '_>) {
     // started (`applyEffectsFromBlocks`; a teleport starts anew, `snapTo`).
     let mut path = std::mem::take(&mut t.cx.movements);
     let pos = t.pos();
-    let old_pos = if t.ents.riding.vehicle_of(t.id).is_some() {
+    let old_pos = if t.ents.vehicle_of(t.id).is_some() {
         t.core().old_pos()
     } else {
         pos

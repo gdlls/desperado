@@ -88,7 +88,7 @@ pub mod worlds;
 /// Major version of ABI 2 (the root table and the info record).
 pub const ABI_MAJOR: u16 = 2;
 /// Minor version of the root table and the info record.
-pub const ABI_MINOR: u16 = 0;
+pub const ABI_MINOR: u16 = 1;
 
 /// The context a callback receives; valid only during the callback.
 pub type Ctx = *mut Context;
@@ -281,6 +281,12 @@ decl! {
             /// `enable` and `disable` run on the [`owner::EXCLUSIVE`] owner, with every world
             /// (plugin hosts whose plugins expect a main thread). Logged and measured.
             EXCLUSIVE_LIFECYCLE = 1,
+            /// Every handler of the plugin may run on several threads at once, each for one
+            /// zone of a world's tiled entity phase (`performance.region-threading.entities`):
+            /// it reads and changes only what its event names, and changes anything else
+            /// through tasks. The entity phase runs tiled only while every plugin with an
+            /// event handler has this flag; hosts that predate it ignore it.
+            REGION_SAFE = 2,
         }
         /// Log levels.
         pub mod log_level: u32 {

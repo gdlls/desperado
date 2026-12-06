@@ -636,6 +636,12 @@ mod v2_fakes {
         FakeServer
     );
     impl v2::ServerGlobal for FakeServer {
+        fn next_entity_id(&self, _: &v2::Caller<'_>) -> v2::Result<i32> {
+            Err(v2::Error::unsupported())
+        }
+        fn frozen_ticks_to_run(&self, _: &v2::Caller<'_>) -> v2::Result<i32> {
+            Err(v2::Error::unsupported())
+        }
         fn set_max_players(&self, _: &v2::Caller<'_>, _: i32) -> v2::Result<()> {
             Err(v2::Error::unsupported())
         }
@@ -1112,6 +1118,23 @@ mod v2_world_fakes {
     use super::FakeWorld;
 
     impl v2::WorldsRead for FakeWorld {
+        fn poi(
+            &self,
+            _: soulshale_abi::v2::WorldHandle,
+            _: soulshale_abi::BlockPos,
+            _: i32,
+            _: u32,
+            _: &mut dyn FnMut(&soulshale_abi::v2::worlds::PoiHit),
+        ) -> soulshale_plugin_host::v2::Result<()> {
+            Err(soulshale_plugin_host::v2::Error::unsupported())
+        }
+        fn clock(
+            &self,
+            _: soulshale_abi::v2::WorldHandle,
+            _: u32,
+        ) -> soulshale_plugin_host::v2::Result<soulshale_abi::v2::worlds::ClockInfo> {
+            Err(soulshale_plugin_host::v2::Error::unsupported())
+        }
         fn prop(
             &self,
             _: soulshale_abi::v2::WorldHandle,

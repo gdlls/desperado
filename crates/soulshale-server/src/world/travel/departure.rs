@@ -232,13 +232,17 @@ impl ServerWorld {
             return false;
         };
         nbt.remove("Passengers");
-        let portals = &self.level.entities.portals;
-        let cooldown = portals.get(&id).map_or(0, |p| p.cooldown);
+        let cooldown = self
+            .level
+            .entities
+            .part_of(id)
+            .and_then(|p| p.portals.get(&id))
+            .map_or(0, |p| p.cooldown);
         // `teleportCrossDimension`: the passengers get off and come along (players by their
         // own teleport), then ride the new entity again.
         let mut passengers = Vec::new();
         let mut riders = Vec::new();
-        for p in self.level.entities.riding.passengers_of(id).to_vec() {
+        for p in self.level.entities.passengers_of(id).to_vec() {
             if self.level.entities.player(p).is_some() {
                 if let Some(mut rider) = self.take_player(p, Route::Back) {
                     rider.mount = soulshale_game::mob::nbt::uuid_of(&nbt);
@@ -492,8 +496,10 @@ impl ServerWorld {
         ender_pearl::arrived(&mut self.level.entities, id, |uuid| {
             global.players.contains(Uuid(uuid))
         });
-        if cooldown > 0 {
-            self.level.entities.portals.entry(id).or_default().cooldown = cooldown;
+        if cooldown > 0
+            && let Some(part) = self.level.entities.part_of_mut(id)
+        {
+            part.portals.entry(id).or_default().cooldown = cooldown;
         }
         crate::blocks::merge_after_teleport(
             &mut self.level.entities,
@@ -708,7 +714,7 @@ impl ServerWorld {
     ) {
         if level.load_entity(nbt) {
             // The entity just loaded is the last one.
-            if let Some(&id) = level.entities.store.columns().id.last() {
+            if let Some(id) = level.entities.store.last_row() {
                 level.spawned(id, soulshale_abi::spawn_reason::DIMENSION_TRAVEL, 0);
             }
         }

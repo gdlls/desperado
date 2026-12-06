@@ -55,8 +55,7 @@ impl RaidSnapshot {
     ) -> Vec<EntityId> {
         level
             .entities
-            .players
-            .iter()
+            .all_players()
             .filter(|(pid, p)| {
                 !p.survival.is_dead_or_dying()
                     && level.entities.store.get(*pid).is_some_and(|e| {

@@ -38,6 +38,7 @@ pub(crate) mod plugin_manager;
 pub(crate) mod plugin_run;
 pub(crate) mod plugins_cmd;
 mod pregen_cmd;
+mod restart_cmd;
 mod schedule;
 mod schedule_cmd;
 mod scores;
@@ -88,7 +89,7 @@ pub(crate) use soulshale_cmd::profile_finished;
 pub(crate) use sound::{send_post_effects, sound_source};
 #[cfg(test)]
 pub(crate) use source::RconOutput;
-pub(crate) use source::{CommandSource, SourceKind};
+pub(crate) use source::{CommandSource, RconReply, SourceKind};
 pub(crate) use survival::{Weather, clock_changed, on_game_rule_changed, set_weather};
 pub(crate) use world_cmd::sprint_finished;
 
@@ -688,12 +689,12 @@ fn server_command_event<'a>(
     command: &'a str,
 ) -> Option<std::borrow::Cow<'a, str>> {
     use soulshale_abi::v2::events::command_sender;
-    let sender = match kind {
-        SourceKind::Console => command_sender::CONSOLE,
-        SourceKind::Rcon(_) => command_sender::RCON,
+    let (sender, address) = match kind {
+        SourceKind::Console => (command_sender::CONSOLE, ""),
+        SourceKind::Rcon(out) => (command_sender::RCON, out.address()),
         _ => return Some(std::borrow::Cow::Borrowed(command)),
     };
-    crate::plugins::server_command(global, sender, command)
+    crate::plugins::server_command(global, sender, address, command)
 }
 
 /// The error message with Vanilla's primitive translation arguments.
@@ -1023,9 +1024,10 @@ pub(crate) fn run_rcon_command(
     others: OtherLevels<'_>,
     global: &Global,
     line: &str,
+    address: String,
     reply: Box<dyn FnOnce(String) + Send>,
 ) {
-    let out = Arc::new(source::RconOutput::default());
+    let out = Arc::new(source::RconOutput::new(address));
     let pos = global.systems.spawn();
     let kind = SourceKind::Rcon(Arc::clone(&out));
     run_server_command_at(world, others, global, line, kind, pos, None);
@@ -1361,8 +1363,7 @@ fn run_server_command_at(
 /// (`ServerCommandSuggestionsProvider`).
 pub(crate) fn answer_suggestions(entities: &mut Entities, global: &Global, world: WorldId) {
     let pending: Vec<(EntityId, i32, String)> = entities
-        .players
-        .iter_mut()
+        .all_players_mut()
         .filter_map(|(id, p)| {
             p.connection
                 .chat

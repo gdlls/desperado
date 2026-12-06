@@ -17,7 +17,7 @@ use soulshale_command::selector::EntitySelector;
 use soulshale_command::values::Anchor;
 use soulshale_game::commands::CommandId;
 use soulshale_game::effect::MobEffect;
-use soulshale_game::effect::living::{add_queued, add_queued_from};
+use soulshale_game::effect::living::{add_queued, add_queued_from, remove_queued};
 use soulshale_game::entities::Entities;
 use soulshale_game::survival::damage::DamageSource;
 use soulshale_nbt::Compound;
@@ -97,7 +97,7 @@ fn send_to_viewers(entities: &Entities, id: EntityId, with_self: bool, packet: &
         soulshale_base::math::floor(pos.z) >> 4,
     );
     let range = f64::from(entity.kind().info().tracking_range.saturating_mul(16));
-    for (viewer, player) in entities.players.iter() {
+    for (viewer, player) in entities.all_players() {
         let sees = if viewer == id {
             with_self
         } else {
@@ -255,16 +255,14 @@ fn effect_give(
     )
 }
 
-/// `removeEffect` (with `only`) or `removeAllEffects` on a living entity; whether it had it.
+/// `removeEffect` (with `only`) or `removeAllEffects` on a living entity, with Bukkit's
+/// events; whether it had it.
 fn remove_effects(
     entities: &mut soulshale_game::entities::Entities,
     id: soulshale_world::entity::EntityId,
     only: Option<MobEffect>,
 ) -> bool {
-    entities.effects_mut(id).is_some_and(|fx| match only {
-        Some(e) => fx.remove(e),
-        None => fx.clear(),
-    })
+    remove_queued(entities, id, only)
 }
 
 /// `EffectCommands.clearEffects` and `clearEffect`.
@@ -469,7 +467,7 @@ pub(crate) fn mount_refusal(
         if e == vehicle {
             return Some("commands.ride.mount.failure.loop");
         }
-        stack.extend_from_slice(entities.riding.passengers_of(e));
+        stack.extend_from_slice(entities.passengers_of(e));
     }
     None
 }

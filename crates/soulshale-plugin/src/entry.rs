@@ -151,6 +151,8 @@ pub trait Lifecycle: 'static {
     type Mode: Mode<Self::Plugin>;
     /// [`Plugin::EXCLUSIVE_LIFECYCLE`].
     const EXCLUSIVE_LIFECYCLE: bool;
+    /// [`Plugin::REGION_SAFE`].
+    const REGION_SAFE: bool;
     /// Creates the plugin.
     fn create(load: &mut Load<Self::Plugin, Self::Mode>) -> Result<Self::Plugin>;
     /// Enables it.
@@ -177,6 +179,7 @@ impl<P: Plugin> Lifecycle for AsSerialized<P> {
     type Plugin = P;
     type Mode = Serialized;
     const EXCLUSIVE_LIFECYCLE: bool = P::EXCLUSIVE_LIFECYCLE;
+    const REGION_SAFE: bool = P::REGION_SAFE;
 
     fn create(load: &mut Load<P, Serialized>) -> Result<P> {
         P::load(load)
@@ -203,6 +206,7 @@ impl<P: ConcurrentPlugin> Lifecycle for AsConcurrent<P> {
     type Plugin = P;
     type Mode = Concurrent;
     const EXCLUSIVE_LIFECYCLE: bool = P::EXCLUSIVE_LIFECYCLE;
+    const REGION_SAFE: bool = P::REGION_SAFE;
 
     fn create(load: &mut Load<P, Concurrent>) -> Result<P> {
         P::load(load)
@@ -252,6 +256,10 @@ pub fn info<L: Lifecycle>() -> *const abi::PluginInfo {
             target: abi::Str::new(env!("SOULSHALE_PLUGIN_TARGET")),
             flags: if L::EXCLUSIVE_LIFECYCLE {
                 abi::plugin_flag::EXCLUSIVE_LIFECYCLE
+            } else {
+                0
+            } | if L::REGION_SAFE {
+                abi::plugin_flag::REGION_SAFE
             } else {
                 0
             },

@@ -56,9 +56,10 @@ ticks in Vanilla's serial order with the code path it always had.
 |---|---|---|
 | Natural spawning (`NaturalSpawner`, `spawn::tick_tiled`) | the tile's spawning chunks, their shuffle, every spawn attempt with all position and spawn rule checks, `finalizeSpawn` | adding the mobs; inhabited time and `tickThunder` of the chunks |
 | Random ticks (`ServerLevel.tickChunk`, `Level::tick_chunks_tiled`) | picking the positions of every chunk and keeping those whose block or fluid ticks randomly, and the precipitation rolls | the random tick of each kept position (the block is read again), `tickPrecipitation` |
+| Entities (`region-threading.entities`, `mobs/zones.rs`) | the ticks of the mobs the island predicate lets into their tile, in the world's tick order, each tile on its own entities | the tiles' queued block changes, sounds and particles (tile by tile), their path searches; then the serial walk of every other entity in Vanilla's order |
 
 Everything else ticks serially as before: the players' packets, scheduled block and fluid
-ticks, block events, entities, block entities and chunk loading. The per-player work after the
+ticks, block events, block entities and chunk loading. The per-player work after the
 world tick (chunk sending) runs on the compute pool in every profile, rule on or off, because it
 is exact (see "Per-player work" below).
 
@@ -71,16 +72,26 @@ These rules hold for this mode now and for any later extension of it:
   redstone (repeaters, comparators, observers, pistons, dust, of any size and across any tile
   border) behaves exactly as in Vanilla with the rule on. Their share of a tick is small (a few
   percent with many spread players), so little is given up for it.
-- **Entities do not run per tile.** A design that tiles them must keep two things:
-  - *Plugins, per phase:* a phase runs per tile only if every plugin listening to an event that
-    phase can fire, or owning region or entity tasks in the world, declares itself region-safe;
-    otherwise the phase runs serially and the operator is told which plugin and event caused it
-    (startup line and `/soul profile`). Plugins are never refused and never see a handler run
-    beside another tile's writes.
-  - *Redstone, coupled tiles:* tiles that exchange block updates (traffic through the halo, or
-    redstone components near a shared edge) are coupled and tick together serially in the
-    entities' global order with the whole world writable, with a hysteresis so a clock does not
-    flap. Effects across tiles are never dropped.
+- **Entities run per tile only where nothing reaches across a tile** (`entities` key). Before
+  the serial walk of the entity phase, each tile with enough entities becomes a zone (with
+  more than 16 such tiles, the tiles are grouped into 16 zones by their entity counts; the
+  number is fixed so that the result does not depend on the threads). A zone gets its cells'
+  partitions as entities of its own (`Entities::split_zones`; the players in its cells
+  included), a copy of the world's entity slot table in which every other entity is
+  invisible (made on the zone's job), and its own copy of the tick's state (mob context with
+  a path finder kept from round to round, random, effects, seed streams, activation
+  budget). A mob ticks in its tile only if the island predicate holds: a kind whose
+  tick acts within its surroundings (no villagers, raiders, bosses, endermen, piglins, bees,
+  golems or tameable animals), not riding, ridden, leashed, an NPC or with plugin goals, and at
+  least 40 blocks from the tile's edge. A tile sees only its own entities; a write to another
+  one is counted as an escape (a gap in the predicate). Block changes, sounds and particles of
+  tiled mobs are queued and applied at the barrier tile by tile, so redstone and every block
+  update still run serially with the whole world writable. Everything else (items, projectiles,
+  vehicles, falling blocks, TNT and the mobs the predicate keeps out) ticks in the serial walk
+  afterwards. The result does not depend on the number of threads (test `zone_identity`).
+- **Plugins:** the entity phase runs per tile only while every plugin with an event handler is
+  region-safe (`plugin_flag::REGION_SAFE`, ABI 2.1; the SDK's `Plugin::REGION_SAFE`); otherwise
+  it runs serially. Plugins are never refused.
 - Tile mode stays opt-in and off in the `vanilla` profile.
 
 ## Deviations from Vanilla
@@ -96,6 +107,11 @@ They apply only in ticks where a phase runs tiled.
 | T5 | Mobs spawned in the same tick are not in the world for later attempts of that tick: a jockey looks for its mount among the mobs of the tick's start, and a mount two jockeys chose is taken by the first (the second spawns on foot). | A chicken jockey slightly less often. |
 | T6 | Inhabited time and `tickThunder` of a tile's chunks run after the spawn attempts of all tiles instead of before each chunk's attempts. Lightning still draws from `level.random`. | None in practice. |
 | T7 | A naturally spawned mob's own random is seeded from the tile's stream (Vanilla: unseeded). | None. |
+| E1 | Tiled mobs tick before the serial entities and tile by tile instead of in the world's tick order. | Only the order of effects within one tick. |
+| E2 | Tiled mobs draw from a random stream per tile and tick instead of `level.random`; entities they create take their seeds from the tile's streams. | Same rates; a seeded trace differs. |
+| E3 | Block changes, sounds and particles of tiled mobs apply after all tiles ticked instead of right after each mob. | A mob of a later tile can see the block before another tile's mob changed it within the same tick. |
+| E4 | A tiled mob does not see entities of another tile (the margin keeps them more than 40 blocks away) nor the riding, leash and NPC state of others. | Targets and senses beyond 40 blocks across a tile edge are found one tick later or by the serial mobs. |
+| E5 | Each tile has its own wake-up budget of inactive mobs (`activation-range.wake-up-inactive`) and its share of the path search budget. | Up to one budget per tile instead of one per world. |
 
 Not deviations: effects across a tile border are not delayed. The commit writes the whole
 world, so a random tick at the edge of a tile changes the block in the next tile in the same
@@ -162,6 +178,18 @@ keep it that way: the tracked chunk read (`Chunks::mark_read`, only while a sync
 load's `unknown` ticket was not read yet this tick) stays out of line so block reads do not pay for it, and the
 world round draws from the level's random in place (`Round::with_level_random` swaps it out
 only around `finalizeSpawn`).
+
+The entity zones add one check per serial entity tick and keep the world's entity lookups as
+plain loads: a zone gets its own copy of the slot table instead of a flag the world's table
+would test. 300 mobs ticked 40 times (`mob_bench`, instruction counts of the step from 20 to
+60 ticks): 585.7 M before the zones, 580.4 M with them (-0.9 %, within the run-to-run noise).
+
+With the rule on, the entity phase is not faster yet. Spread players on 4 pinned cores,
+difficulty easy, profile `performance`, entity phase per tick with the rule off and on:
+500 players 13.2 and 19.0 ms, 1000 players 16.4 and 22.5 ms, 2000 players 23.8 and 27.8 ms.
+Most mobs stay in the serial walk (near tile edges, not an island kind), and the cell
+partitions, the split and the join cost more than the parallel zones save. That is why the
+key is off in every profile.
 
 ## Per-player work
 

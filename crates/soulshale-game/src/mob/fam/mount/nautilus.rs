@@ -161,7 +161,7 @@ pub fn travel(t: &mut Tick<'_, '_>, input: Vec3) -> bool {
 /// `AbstractNautilus.tick`: `applyEffects` (Breath of the Nautilus for a riding player), the
 /// dash ends, its cooldown runs out.
 pub fn after_tick(t: &mut Tick<'_, '_>) {
-    if let Some(&rider) = t.ents.riding.passengers_of(t.id).first()
+    if let Some(&rider) = t.ents.passengers_of(t.id).first()
         && let Some(p) = t.ents.player(rider)
     {
         use crate::effect::{EffectInstance, MobEffect};
@@ -247,8 +247,8 @@ pub fn ai_step(t: &mut Tick<'_, '_>) {
 /// `customServerAiStep`: the brain and the activity, then `checkRestriction` of tame ones.
 pub fn custom_server_ai_step(t: &mut Tick<'_, '_>) {
     super::ai::tick(t);
-    let leashed = t.ents.leashes.contains_key(&t.id);
-    let ridden = !t.ents.riding.passengers_of(t.id).is_empty();
+    let leashed = t.ents.is_leashed(t.id);
+    let ridden = !t.ents.passengers_of(t.id).is_empty();
     if !leashed && !ridden && t.mob_ref().tame {
         let m = t.mob_ref();
         let radius = if !m.baby && !is_saddled(m) { 32 } else { 16 };

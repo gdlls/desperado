@@ -162,7 +162,17 @@ pub struct NetConfig {
     /// Runs on an I/O thread each time it runs out of work (the server hands back what the
     /// thread's allocator heap keeps). Default none.
     pub on_idle: Option<IdleHook>,
+    /// Connections on the game port that start with a plain HTTP request (`GET ` or `POST`)
+    /// go here instead of being read as Minecraft: the Bedrock frontend's `NetherNet`
+    /// signaling when Bedrock shares the Java port. Default none: every connection is
+    /// Minecraft and nothing waits for its first bytes.
+    pub http: Option<HttpSender>,
 }
+
+/// See [`NetConfig::http`]: an HTTP connection of the game port and its peer address.
+pub type HttpSender = tokio::sync::mpsc::Sender<(std::net::TcpStream, SocketAddr)>;
+/// The receiving end of [`HttpSender`].
+pub type HttpReceiver = tokio::sync::mpsc::Receiver<(std::net::TcpStream, SocketAddr)>;
 
 /// See [`NetConfig::on_idle`].
 #[derive(Clone)]
@@ -220,6 +230,7 @@ impl Default for NetConfig {
             code_of_conduct: std::collections::BTreeMap::new(),
             tap: std::sync::Arc::default(),
             on_idle: None,
+            http: None,
         }
     }
 }

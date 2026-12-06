@@ -67,9 +67,9 @@ impl std::fmt::Debug for RconConfig {
     }
 }
 
-/// Runs a command line as the RCON source and passes its output to the reply, on the server's
-/// thread (`DedicatedServer.runCommand`).
-pub type RconRunner = Arc<dyn Fn(String, Box<dyn FnOnce(String) + Send>) + Send + Sync>;
+/// Runs a command line of the RCON client at the address as the RCON source and passes its
+/// output to the reply, on the server's thread (`DedicatedServer.runCommand`).
+pub type RconRunner = Arc<dyn Fn(String, SocketAddr, Box<dyn FnOnce(String) + Send>) + Send + Sync>;
 
 /// Failed logins per address, and of all addresses together, in the current window.
 struct Failures {
@@ -295,6 +295,7 @@ async fn client(mut socket: TcpStream, addr: SocketAddr, shared: &Listener) -> s
                 let (tx, rx) = tokio::sync::oneshot::channel();
                 (shared.runner)(
                     command.clone(),
+                    addr,
                     Box::new(move |output| {
                         let _ = tx.send(output);
                     }),

@@ -11,6 +11,10 @@
 //! ([`Package::inherited`]), accepts on the same socket and sends each player through the
 //! configuration phase again (`start_configuration`), as a proxy does on a server switch: the
 //! client reloads the world and the player joins from the saved player data.
+//!
+//! A package that is dropped with connections in it (the new program cannot be started, the
+//! new server fails to start before it takes them, or it cannot read them) tells each player
+//! why in a `disconnect` packet instead of just closing the connection.
 
 use crate::velocity::Standing;
 #[cfg(target_os = "linux")]
@@ -20,14 +24,22 @@ use soulshale_protocol::packets::common::ClientInfo;
 use soulshale_protocol::packets::configuration::serverbound::ClientInformation;
 #[cfg(target_os = "linux")]
 use soulshale_protocol::sets::ServerboundConfiguration;
+use soulshale_protocol::text::Component;
 use soulshale_protocol::types::GameProfile;
 use std::net::SocketAddr;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 /// Environment variable with the descriptor of the package's memory file.
 pub const ENV: &str = "SOULSHALE_HANDOVER";
+/// The package format this program writes and reads; a program of another format cannot take
+/// the players over (`soulshale handover-format` prints it).
+pub const FORMAT: u8 = 2;
 /// Start of a package; the last byte is the format version.
 #[cfg(target_os = "linux")]
-const MAGIC: &[u8; 5] = b"SSHO\x01";
+const MAGIC: &[u8; 5] = &[b'S', b'S', b'H', b'O', FORMAT];
+/// The longest a farewell `disconnect` waits for a connection's send buffer.
+const FAREWELL_TIMEOUT: Duration = Duration::from_millis(250);
 /// Connections read from one package at most.
 #[cfg(target_os = "linux")]
 const MAX_CONNECTIONS: usize = 1 << 20;
@@ -56,6 +68,40 @@ pub(crate) struct Handed {
     pub(crate) write_cipher: Option<[u8; 32]>,
     /// Bytes read (decrypted) that were no complete packet yet.
     pub(crate) pending: Vec<u8>,
+    /// The `host:port` the client connected to (its handshake).
+    pub(crate) virtual_host: Option<String>,
+}
+
+impl Handed {
+    /// The `disconnect` packet with `reason` as this connection's next bytes (compressed and
+    /// encrypted like the stream); `None` for a client of another protocol version, whose
+    /// packet numbers this program does not know without its adapter.
+    pub(crate) fn farewell(&self, reason: &Component) -> Option<Vec<u8>> {
+        if self.protocol != soulshale_protocol::PROTOCOL_VERSION {
+            return None;
+        }
+        let mut encoder = soulshale_protocol::frame::FrameEncoder::new();
+        encoder.set_compression(self.threshold);
+        if let Some(state) = &self.write_cipher {
+            encoder.resume_encryption(state);
+        }
+        let packet = soulshale_protocol::packets::play::clientbound::Disconnect {
+            reason: reason.clone(),
+        };
+        let mut out = Vec::new();
+        encoder.packet(&packet, &mut out).ok()?;
+        Some(out)
+    }
+}
+
+/// The sockets of the Bedrock frontend, handed over so that the Bedrock players it sent back
+/// to the same address find them while the new server starts (their connection attempts
+/// wait in the sockets' buffers).
+#[derive(Debug)]
+pub struct BedrockSockets {
+    pub udp: std::net::UdpSocket,
+    /// `NetherNet` signaling (TCP on the same port).
+    pub signaling: Option<std::net::TcpListener>,
 }
 
 /// The listening socket and the players' connections a server hands to its successor.
@@ -63,12 +109,73 @@ pub(crate) struct Handed {
 pub struct Package {
     pub(crate) listener: Option<std::net::TcpListener>,
     pub(crate) connections: Vec<Handed>,
+    pub(crate) bedrock: Option<BedrockSockets>,
+    /// Unix milliseconds at which the old server stopped serving the players.
+    pub(crate) started: u64,
+}
+
+/// What a package left unused tells its players.
+pub(crate) fn failed_message() -> Component {
+    Component::translatable_args("soulshale.restart.failed", vec![])
+        .fallback("The server could not restart. Join again in a moment.")
+}
+
+/// What the players hear when the new program cannot take them over.
+pub fn update_message() -> Component {
+    Component::translatable_args("soulshale.restart.update", vec![])
+        .fallback("The server is updating to a new version. Join again in a moment.")
+}
+
+impl Drop for Package {
+    fn drop(&mut self) {
+        if !self.connections.is_empty() {
+            self.kick_all(&failed_message());
+        }
+    }
 }
 
 impl Package {
+    /// Disconnects every player in the package with `reason` and closes the listening socket:
+    /// the players cannot be handed over (they join again).
+    pub fn kick(mut self, reason: &Component) {
+        self.kick_all(reason);
+    }
+
+    fn kick_all(&mut self, reason: &Component) {
+        use std::io::Write;
+        let connections = std::mem::take(&mut self.connections);
+        log::info!(
+            "Disconnecting {} players of the restart: {}",
+            connections.len(),
+            reason.plain()
+        );
+        for c in connections {
+            let Some(bytes) = c.farewell(reason) else {
+                continue;
+            };
+            let mut stream = &c.stream;
+            let _ = stream
+                .set_nonblocking(false)
+                .and_then(|()| stream.set_write_timeout(Some(FAREWELL_TIMEOUT)))
+                .and_then(|()| stream.write_all(&bytes))
+                .and_then(|()| stream.flush());
+            let _ = c.stream.shutdown(std::net::Shutdown::Write);
+        }
+    }
+
     /// Takes the listening socket out (for [`crate::Network::start_inherited`]).
     pub fn take_listener(&mut self) -> Option<std::net::TcpListener> {
         self.listener.take()
+    }
+
+    /// Hands the Bedrock frontend's sockets over too.
+    pub fn set_bedrock(&mut self, sockets: BedrockSockets) {
+        self.bedrock = Some(sockets);
+    }
+
+    /// Takes the Bedrock frontend's sockets out (for its start).
+    pub fn take_bedrock(&mut self) -> Option<BedrockSockets> {
+        self.bedrock.take()
     }
 
     /// The players in the package.
@@ -86,6 +193,10 @@ impl Package {
         let mut keep: Vec<i32> = Vec::with_capacity(self.connections.len().saturating_add(2));
         keep.extend(self.listener.as_ref().map(AsRawFd::as_raw_fd));
         keep.extend(self.connections.iter().map(|c| c.stream.as_raw_fd()));
+        if let Some(b) = &self.bedrock {
+            keep.push(b.udp.as_raw_fd());
+            keep.extend(b.signaling.as_ref().map(AsRawFd::as_raw_fd));
+        }
         let memfd = match memory_file(&self.encode()) {
             Ok(fd) => fd,
             Err(e) => return e,
@@ -147,6 +258,15 @@ impl Package {
         let mut out = MAGIC.to_vec();
         let listener = self.listener.as_ref().map_or(-1, AsRawFd::as_raw_fd);
         out.extend_from_slice(&listener.to_be_bytes());
+        out.extend_from_slice(&self.started.to_be_bytes());
+        let udp = self.bedrock.as_ref().map_or(-1, |b| b.udp.as_raw_fd());
+        let signaling = self
+            .bedrock
+            .as_ref()
+            .and_then(|b| b.signaling.as_ref())
+            .map_or(-1, AsRawFd::as_raw_fd);
+        out.extend_from_slice(&udp.to_be_bytes());
+        out.extend_from_slice(&signaling.to_be_bytes());
         write_len(&mut out, self.connections.len());
         for c in &self.connections {
             out.extend_from_slice(&c.stream.as_raw_fd().to_be_bytes());
@@ -165,6 +285,7 @@ impl Package {
             }
             write_len(&mut out, c.pending.len());
             out.extend_from_slice(&c.pending);
+            write_str(&mut out, c.virtual_host.as_deref().unwrap_or_default());
         }
         out
     }
@@ -190,13 +311,29 @@ impl Package {
         };
         let mut r = Reader::new(data);
         let bad = |e: soulshale_protocol::Error| format!("invalid handover: {e}");
-        if r.take(MAGIC.len()).map_err(bad)? != MAGIC {
-            return Err("the handover is of another format version".to_owned());
-        }
+        let magic = r.take(MAGIC.len()).map_err(bad)?;
+        // Format 1 (0.1.0-beta.14) lacks the start time, the Bedrock sockets and the virtual
+        // hosts.
+        let v1 = match magic.split_last() {
+            Some((&FORMAT, head)) if head == &MAGIC[..4] => false,
+            Some((&1, head)) if head == &MAGIC[..4] => true,
+            _ => return Err("the handover is of another format version".to_owned()),
+        };
         let mut package = Self {
             listener: take(r.i32().map_err(bad)?).map(Into::into),
             connections: Vec::new(),
+            started: crate::conn::unix_millis(),
+            bedrock: None,
         };
+        if !v1 {
+            package.started = u64::from_be_bytes(r.array::<8>().map_err(bad)?);
+            let udp = take(r.i32().map_err(bad)?);
+            let signaling = take(r.i32().map_err(bad)?);
+            package.bedrock = udp.map(|udp| BedrockSockets {
+                udp: udp.into(),
+                signaling: signaling.map(Into::into),
+            });
+        }
         let count = r.varint().map_err(bad)?;
         for _ in 0..usize::try_from(count).unwrap_or(0).min(MAX_CONNECTIONS) {
             let Some(stream) = take(r.i32().map_err(bad)?) else {
@@ -204,7 +341,7 @@ impl Package {
             };
             package
                 .connections
-                .push(read_connection(&mut r, stream.into()).map_err(bad)?);
+                .push(read_connection(&mut r, stream.into(), v1).map_err(bad)?);
         }
         Ok(package)
     }
@@ -215,6 +352,7 @@ impl Package {
 fn read_connection(
     r: &mut Reader<'_>,
     stream: std::net::TcpStream,
+    v1: bool,
 ) -> soulshale_protocol::Result<Handed> {
     use soulshale_protocol::Error;
     let profile = GameProfile::decode(r)?;
@@ -242,6 +380,12 @@ fn read_connection(
         return Err(Error::Invalid("pending bytes"));
     }
     let [read_cipher, write_cipher] = ciphers;
+    let pending = r.take(pending_len)?.to_vec();
+    let virtual_host = if v1 {
+        String::new()
+    } else {
+        String::decode_limited(r, 300)?
+    };
     Ok(Handed {
         stream,
         profile,
@@ -253,7 +397,8 @@ fn read_connection(
         threshold,
         read_cipher,
         write_cipher,
-        pending: r.take(pending_len)?.to_vec(),
+        pending,
+        virtual_host: (!virtual_host.is_empty()).then_some(virtual_host),
     })
 }
 
@@ -293,3 +438,92 @@ fn close_on_exec_except(keep: &[i32]) -> std::io::Result<()> {
     }
     Ok(())
 }
+
+/// The program file this process runs. After the file was replaced (`mv`), Linux names the
+/// running one `<path> (deleted)`: the path is the same.
+pub fn program() -> Option<PathBuf> {
+    let path = std::env::current_exe().ok()?;
+    match path.to_str().and_then(|p| p.strip_suffix(" (deleted)")) {
+        Some(p) => Some(PathBuf::from(p)),
+        None => Some(path),
+    }
+}
+
+/// `<program>.new`: where an update waits for the next restart.
+pub fn new_program(program: &Path) -> PathBuf {
+    let mut new = program.as_os_str().to_owned();
+    new.push(".new");
+    PathBuf::from(new)
+}
+
+/// `<program>.old`: the program an update replaced, kept to go back to.
+pub fn old_program(program: &Path) -> PathBuf {
+    let mut old = program.as_os_str().to_owned();
+    old.push(".old");
+    PathBuf::from(old)
+}
+
+/// Gives `file` the permissions (and on Unix, where allowed, the owner) of `like`, so an
+/// update keeps the program's executable bit and owner.
+pub fn keep_access(like: &Path, file: &Path) {
+    let Ok(meta) = std::fs::metadata(like) else {
+        return;
+    };
+    let _ = std::fs::set_permissions(file, meta.permissions());
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt as _;
+        let _ = std::os::unix::fs::chown(file, Some(meta.uid()), Some(meta.gid()));
+    }
+}
+
+/// A new program checked for an update.
+#[derive(Debug, Clone)]
+pub struct Checked {
+    /// Its first line of `version`.
+    pub version: String,
+    /// It reads this program's packages ([`FORMAT`]): the players stay connected.
+    pub takes_players: bool,
+}
+
+/// Runs `new` (`version`, `handover-format`) to see that it starts on this machine and
+/// whether it can take the players over. Blocks for as long as the program runs.
+pub fn check(new: &Path) -> Result<Checked, String> {
+    if !new.is_file() {
+        return Err(format!("{} does not exist", new.display()));
+    }
+    let output = std::process::Command::new(new)
+        .arg("version")
+        .stdin(std::process::Stdio::null())
+        .output()
+        .map_err(|e| format!("{} cannot be started: {e}", new.display()))?;
+    if !output.status.success() {
+        return Err(format!(
+            "{} does not run ({})",
+            new.display(),
+            output.status
+        ));
+    }
+    let version = String::from_utf8_lossy(&output.stdout)
+        .lines()
+        .next()
+        .unwrap_or_default()
+        .chars()
+        .take(200)
+        .collect();
+    let takes_players = std::process::Command::new(new)
+        .arg("handover-format")
+        .stdin(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .output()
+        .ok()
+        .filter(|o| o.status.success())
+        .is_some_and(|o| String::from_utf8_lossy(&o.stdout).trim() == FORMAT.to_string());
+    Ok(Checked {
+        version,
+        takes_players,
+    })
+}
+
+#[cfg(test)]
+mod tests;

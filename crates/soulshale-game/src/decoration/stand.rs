@@ -1166,6 +1166,10 @@ pub fn save(m: &MobData, out: &mut Compound) {
         }
         let mut pose = Compound::new();
         for (i, key) in POSE_KEYS.iter().enumerate() {
+            // `ArmorStandPose.CODEC`: a part in its default pose is left out.
+            if s.pose[i].map(f32::to_bits) == DEFAULT_POSE[i].map(f32::to_bits) {
+                continue;
+            }
             pose.insert(
                 *key,
                 List(s.pose[i].iter().map(|&f| Tag::Float(f)).collect()),

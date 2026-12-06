@@ -438,6 +438,42 @@ fn hit_entity(
     hurt || !enderman
 }
 
+/// Paper's `Projectile.hitEntity` of a thrown trident: `onHitEntity` on `target` at `at`
+/// with its side effects (the hit sound and the bounce), then `PROJECTILE_LAND`; false for
+/// another kind.
+pub(crate) fn forced_hit(t: &mut MissileTick<'_, '_>, target: EntityId, at: Vec3) -> bool {
+    let Some(mut d) = t
+        .ents
+        .missile(t.id)
+        .filter(|d| d.kind == MissileKind::Trident)
+        .cloned()
+    else {
+        return false;
+    };
+    let Some((velocity, rot)) = t.core().map(|e| (e.velocity(), e.rot())) else {
+        return false;
+    };
+    let mut own = soulshale_base::random::LegacyRandom::from_state(d.random_state);
+    crate::mob::attack::aim_deflect(t.ents, target, d.owner, d.owner);
+    if hit_entity(t, &mut d, target, at) {
+        sound(t, at, "minecraft:item.trident.hit", 1.0, 1.0);
+        let turn = 170.0 + own.next_float() * 20.0;
+        if let Some(mut e) = t.ents.store.get_mut(t.id) {
+            e.set_velocity(velocity.multiply(-0.01, -0.1, -0.01));
+            e.set_rot(Rotation {
+                y_rot: rot.y_rot + turn,
+                ..rot
+            });
+        }
+    }
+    crate::mob::missile::land_event(t.env.out, t.level, t.id, d.owner, None, at);
+    d.random_state = own.state();
+    if let Some(m) = t.ents.missile_mut(t.id) {
+        *m = d;
+    }
+    true
+}
+
 /// `hitBlockEnchantmentEffects`: the `hit_block` effects of the trident (Channeling on a
 /// lightning rod in a thunderstorm).
 fn hit_block_effects(t: &mut MissileTick<'_, '_>, d: &MissileData, block: BlockPos, at: Vec3) {
@@ -624,8 +660,8 @@ mod tests {
             Rotation::default(),
             d,
         );
-        let row = level.entities.store.get(player).map(|e| e.kind_row());
-        let mut players = std::mem::take(&mut level.entities.players);
+        let row = level.entities.player_slot(player);
+        let mut players = level.entities.lend_players();
         let data = row.and_then(|r| players.get_mut(r)).expect("player data");
         level.entities.elsewhere = crate::presence::Elsewhere(Some(std::sync::Arc::new(Away)));
         assert!(!try_pickup(&mut level.entities, trident, data, player));

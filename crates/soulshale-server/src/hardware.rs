@@ -78,7 +78,11 @@ impl Hardware {
         let on = config.server.hardware.fixed_savings;
         let fixed = fixed_savings(config, on);
         log_fixed_savings(on, &fixed);
-        let budget = Budget::new(limits, config.server.threads.compute_nice);
+        let budget = Budget::new(
+            limits,
+            config.server.threads.compute_nice,
+            config.server.threads.compute_idle,
+        );
         if weak {
             budget.keep_rebuildable();
         }

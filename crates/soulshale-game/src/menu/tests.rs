@@ -716,12 +716,7 @@ fn breaking_a_chest_drops_its_contents_and_closing_returns_the_carried_stack() {
         super::click(view, 3, 1, ContainerInput::Pickup, SURVIVAL, &mut drops);
     });
     level.set_block(pos, soulshale_data::block::BlockState::AIR, update::ALL);
-    let dropped: i32 = level
-        .entities
-        .items
-        .iter()
-        .map(|(_, d)| d.stack.count)
-        .sum();
+    let dropped: i32 = level.entities.all_items().map(|(_, d)| d.stack.count).sum();
     assert_eq!(dropped, 20);
     // The menu is no longer valid; closing it puts the carried half back.
     assert!(!super::container::still_valid(

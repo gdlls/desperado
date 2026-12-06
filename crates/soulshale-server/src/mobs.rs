@@ -15,28 +15,25 @@ use soulshale_config::{GameMode, VanillaOr, WorldRules};
 use soulshale_data::entity::ids;
 use soulshale_game::advancements::trigger::{Event, TriggerKind};
 use soulshale_game::advancements::view;
-use soulshale_game::entities::{Entities, is_mob_kind};
+use soulshale_game::entities::Entities;
 use soulshale_game::item::ItemStack;
 use soulshale_game::level::Level;
 use soulshale_game::level::explosion::BlockInteraction;
 use soulshale_game::lightning::{self, StrikeInput};
-use soulshale_game::minecart::{self, MinecartKind};
-use soulshale_game::mob::activation::{ActivationSettings, Decision, Dynamic, WakeUp};
+use soulshale_game::minecart;
+use soulshale_game::mob::activation::{ActivationSettings, Dynamic, WakeUp};
 use soulshale_game::mob::boss;
 use soulshale_game::mob::boss::dragon::{self, fight::DragonFight};
-use soulshale_game::mob::boss::special::{self, is_special_kind};
 use soulshale_game::mob::spawn::{self, SpawnInput, SpawnLimits, SpawnTable, Spawner};
 use soulshale_game::mob::{
-    self, Environment, MobContext, MobSettings, WorldAction, animal, combat, projectile, tame,
+    Environment, MobContext, MobSettings, WorldAction, animal, combat, tame,
 };
 use soulshale_game::player::{EntityAction, VehicleInput};
 use soulshale_game::player::{item_use, using};
-use soulshale_game::portal;
 use soulshale_game::riding;
 use soulshale_game::survival::blocks::BlockAccess;
 use soulshale_game::survival::damage::DamageSource;
 use soulshale_game::survival::rules::{Difficulty, Rule};
-use soulshale_game::vehicle::{self, BoatKind};
 use soulshale_world::entity::EntityId;
 
 use crate::global::Global;
@@ -56,11 +53,15 @@ impl BlockAccess for NoBlocks {
 }
 
 mod bosses;
+mod entity_phase;
+mod environment;
 mod gravity;
 mod player_events;
 mod plugin_spawns;
 mod saved;
 mod vehicle_input;
+pub(crate) mod zones;
+use environment::environment;
 
 use player_events::{player_entity_event, unknown_entity_event};
 use saved::{FightData, RaidsData, TraderSavedData};
@@ -112,6 +113,8 @@ pub(crate) struct WorldMobs {
     trader_data: Option<Arc<TraderSavedData>>,
     /// Reused buffers of the item entities' tick.
     item_scratch: crate::blocks::ItemScratch,
+    /// The tiled rounds of the entity phase (`performance.region-threading.entities`).
+    pub(crate) zones: zones::Zones,
     /// The entity walk's step stack, reused (`tickNonPassenger`/`tickPassenger`).
     ride_walk: riding::TickWalk,
     /// World changes entity ticks queued and that were applied after their tick, since the
@@ -147,6 +150,7 @@ impl WorldMobs {
             fight: None,
             fight_data: None,
             item_scratch: crate::blocks::ItemScratch::default(),
+            zones: zones::Zones::default(),
             ride_walk: riding::TickWalk::default(),
             deferred_actions: 0,
             cx: MobContext::default(),
@@ -440,8 +444,8 @@ impl WorldMobs {
     ) {
         let mut pending: Vec<(EntityId, EntityAction)> = Vec::new();
         let mut inputs: Vec<(EntityId, VehicleInput)> = Vec::new();
-        let riding = !level.entities.riding.is_empty();
-        for (id, p) in level.entities.players.iter_mut() {
+        let riding = !level.entities.riding_is_empty();
+        for (id, p) in level.entities.all_players_mut() {
             for action in p.connection.entity_actions.drain(..) {
                 pending.push((id, action));
             }
@@ -662,8 +666,7 @@ impl WorldMobs {
         );
         let patrol_players: Vec<(Vec3, bool)> = level
             .entities
-            .players
-            .iter()
+            .all_players()
             .filter_map(|(id, p)| {
                 let e = level.entities.store.get(id)?;
                 Some((e.pos(), p.game_mode == GameMode::Spectator))
@@ -712,8 +715,7 @@ impl WorldMobs {
             // `getRandomPlayer`: the alive players.
             let alive: Vec<Vec3> = level
                 .entities
-                .players
-                .iter()
+                .all_players()
                 .filter(|(_, p)| !p.survival.is_dead_or_dying())
                 .filter_map(|(id, _)| level.entities.store.get(id).map(|e| e.pos()))
                 .collect();
@@ -745,6 +747,7 @@ impl WorldMobs {
         global: &Global,
         dimension: &str,
         items: ItemTick,
+        tiles: Option<zones::ZoneRules>,
     ) {
         self.ticks += 1;
         level.flush_poi_changes();
@@ -765,8 +768,7 @@ impl WorldMobs {
         // `getNearestPlayer` skips spectators.
         let has_players = level
             .entities
-            .players
-            .iter()
+            .all_players()
             .any(|(_, p)| p.game_mode != GameMode::Spectator);
         let env = environment(global, dimension, survival, self.seed, level);
         // `performance.mobs.parallel-pathfinding`: with one core or one tick thread the
@@ -834,249 +836,51 @@ impl WorldMobs {
             self.ticks,
             &self.activation_players,
         );
-        let activation = self.activation.enabled();
-        let in_end = dimension == END_DIMENSION;
-        let mut cursor = level.entities.store.tick_cursor();
-        let mut tnt_left = self.settings.max_tnt_per_tick;
+        let mut cursor = level.entities.tick_cursor();
         let mut ents = std::mem::take(&mut level.entities);
-        // `/soulshale profile`: the time of each entity by type and chunk.
-        let mut profile = if self.profiling {
-            Some(self.entity_profile.take().unwrap_or_default())
-        } else {
-            None
+        let mut run = entity_phase::PhaseRun {
+            survival,
+            global,
+            state,
+            dimension,
+            rules: &rules,
+            hooks: &hooks,
+            items,
+            in_end: dimension == END_DIMENSION,
+            activation: self.activation.enabled(),
+            tnt_left: self.settings.max_tnt_per_tick,
+            profile: if self.profiling {
+                Some(self.entity_profile.take().unwrap_or_default())
+            } else {
+                None
+            },
         };
         // Passengers tick right after their vehicle ([`riding::TickWalk`]); they belong to the
         // tile of their root vehicle.
+        self.tick_zones(level, &mut run, &mut ents, tiles);
         let mut walk = std::mem::take(&mut self.ride_walk);
         while let Some(step) = walk.next(&mut ents, &mut cursor) {
             let id = match step {
+                riding::Walk::Tick { id, .. } if self.zones.skips(id) => continue,
                 riding::Walk::Tick { id, .. } => id,
                 riding::Walk::StopRiding(id) => {
                     stop_riding_in_walk(
-                        level, survival, global, dimension, &rules, &hooks, &mut ents, id,
-                    );
-                    continue;
-                }
-            };
-            let Some(mut entity) = ents.store.get_mut(id) else {
-                continue;
-            };
-            entity.set_old_pos();
-            let kind = entity.as_ref().kind();
-            let pos = entity.as_ref().pos();
-            if let Some(profile) = &mut profile {
-                profile.next(kind, BlockPos::containing(pos.x, pos.y, pos.z).chunk());
-            }
-            if kind == ids::LIGHTNING_BOLT {
-                let chunk = BlockPos::containing(pos.x, pos.y, pos.z).chunk();
-                if !level.chunks.in_entity_ticking_range(chunk) {
-                    continue;
-                }
-                level.entities = ents;
-                self.tick_bolt(level, survival, global, dimension, id);
-                ents = std::mem::take(&mut level.entities);
-                continue;
-            }
-            if kind == ids::OMINOUS_ITEM_SPAWNER {
-                let chunk = BlockPos::containing(pos.x, pos.y, pos.z).chunk();
-                if !level.chunks.in_entity_ticking_range(chunk) {
-                    continue;
-                }
-                level.entities = ents;
-                soulshale_game::block::trial_spawner::tick_item_spawner(level, id);
-                ents = std::mem::take(&mut level.entities);
-                continue;
-            }
-            if kind == ids::ITEM {
-                // `ItemEntity.tick` in the same list as every other entity: `baseTick` handles
-                // the portal before the item moves.
-                let chunk = BlockPos::containing(pos.x, pos.y, pos.z).chunk();
-                if !level.chunks.in_entity_ticking_range(chunk) {
-                    continue;
-                }
-                if portal::tick_portal(level, &mut ents, id, in_end, &mut self.cx.travel) {
-                    continue;
-                }
-                let burn = {
-                    let chunks = &level.chunks;
-                    let (weather, climate) = (&survival.weather, survival.climate());
-                    let raining = |pos| raining_at(chunks, climate.map(|c| &**c), weather, pos);
-                    crate::blocks::tick_item(
-                        &mut ents,
                         level,
+                        run.survival,
+                        global,
+                        dimension,
+                        &rules,
+                        &hooks,
+                        &mut ents,
                         id,
-                        level.min_y(),
-                        items.settings,
-                        &mut self.item_scratch,
-                        &soulshale_game::item_entity::FireWorld {
-                            blocks: &WorldBlocks(chunks),
-                            facts: &state.block_facts,
-                            types: &state.damage_types,
-                            raining_at: &raining,
-                            reacts: &|s| level.has_entity_inside(s),
-                        },
-                    )
-                };
-                if !burn.is_none() {
-                    // Rare: the item took fire or lava damage.
-                    level.entities = ents;
-                    soulshale_game::item_entity::burn_effects(level, id, burn);
-                    ents = std::mem::take(&mut level.entities);
-                }
-                portal::enter_portals(level, &mut ents, id, &mut self.cx.gateways);
-                continue;
-            }
-            if kind == ids::FALLING_BLOCK || kind == ids::TNT {
-                let chunk = BlockPos::containing(pos.x, pos.y, pos.z).chunk();
-                if !level.chunks.in_entity_ticking_range(chunk) {
+                    );
                     continue;
                 }
-                // `max-tnt-per-tick`: the rest waits for a later tick.
-                if kind == ids::TNT
-                    && let Some(left) = &mut tnt_left
-                {
-                    if *left == 0 {
-                        continue;
-                    }
-                    *left -= 1;
-                }
-                ents = self.tick_gravity_entity(level, ents, survival, global, dimension, id);
-                continue;
-            }
-            let is_mob = is_mob_kind(kind);
-            let is_special = is_special_kind(kind);
-            let is_boat = BoatKind::of(kind).is_some();
-            let is_minecart = MinecartKind::of(kind).is_some();
-            let is_missile = soulshale_game::mob::missile::is_missile_kind(kind);
-            let is_decor = soulshale_game::decoration::ticks(kind);
-            if !is_mob
-                && !is_special
-                && !is_boat
-                && !is_minecart
-                && !is_missile
-                && !is_decor
-                && !projectile::is_arrow_kind(kind)
-                && kind != ids::EXPERIENCE_ORB
-                && kind != ids::AREA_EFFECT_CLOUD
-            {
-                continue;
-            }
-            let chunk = BlockPos::containing(pos.x, pos.y, pos.z).chunk();
-            if !level.is_block_ticking(chunk) {
-                continue;
-            }
-            if kind == ids::EXPERIENCE_ORB {
-                if portal::tick_portal(level, &mut ents, id, in_end, &mut self.cx.travel) {
-                    continue;
-                }
-                level.entities = ents;
-                soulshale_game::entities::tick_entity(level, id, kind);
-                ents = std::mem::take(&mut level.entities);
-                portal::enter_portals(level, &mut ents, id, &mut self.cx.gateways);
-                continue;
-            }
-            // `performance.activation-range`: inactive mobs only age or think.
-            let mut think = false;
-            self.cx.ai_throttled = false;
-            if is_mob && activation {
-                match self.activation.check(&mut ents, id) {
-                    Decision::Active => {}
-                    Decision::Throttled => self.cx.ai_throttled = true,
-                    Decision::Inactive => {
-                        if let Some(m) = ents.mob_mut(id) {
-                            soulshale_game::mob::activation::age(m);
-                        }
-                        continue;
-                    }
-                    Decision::Think => think = true,
-                }
-            }
-            // Throwables handle portals inside their tick (`ThrowableProjectile.tick`).
-            let throwable = is_missile && ents.missile(id).is_some_and(|d| d.kind.is_throwable());
-            if !throwable
-                && !think
-                && portal::tick_portal(level, &mut ents, id, in_end, &mut self.cx.travel)
-            {
-                continue;
-            }
-            let mut random = level.lend_random();
-            {
-                let blocks = WorldBlocks(&level.chunks);
-                let (weather, climate) = (survival.weather, survival.climate().cloned());
-                let chunks = &level.chunks;
-                let raining = move |pos| raining_at(chunks, climate.as_deref(), &weather, pos);
-                let mut no_gateway = |_| false;
-                let names = |name: &str, uuid| crate::scoreboard::display_name(global, name, uuid);
-                let teams = |holder: &str| crate::scoreboard::entity_team(global, holder);
-                let mut env = survival.env(
-                    &mut random,
-                    state,
-                    &rules,
-                    &blocks,
-                    &raining,
-                    dimension,
-                    &mut no_gateway,
-                    &hooks,
-                    &names,
-                    &teams,
-                );
-                let level_ref: &Level = level;
-                if think {
-                    mob::think(level_ref, &mut ents, &mut env, &mut self.cx, id);
-                } else if is_mob {
-                    mob::tick(level_ref, &mut ents, &mut env, &mut self.cx, id);
-                } else if is_special {
-                    special::tick(level_ref, &mut ents, &mut env, &mut self.cx, id);
-                } else if is_boat {
-                    vehicle::tick_boat(level_ref, &mut ents, &mut env, &mut self.cx, id);
-                } else if is_minecart {
-                    minecart::tick(level_ref, &mut ents, &mut env, &mut self.cx, id);
-                } else if projectile::is_arrow_kind(kind) {
-                    projectile::tick_arrow(level_ref, &mut ents, &mut env, &mut self.cx, id);
-                } else if is_missile {
-                    soulshale_game::mob::missile::tick(
-                        level_ref,
-                        &mut ents,
-                        &mut env,
-                        &mut self.cx,
-                        id,
-                    );
-                } else if kind == ids::AREA_EFFECT_CLOUD {
-                    soulshale_game::effect::cloud::tick(
-                        level_ref,
-                        &mut ents,
-                        &mut env,
-                        &mut self.cx,
-                        id,
-                    );
-                } else if is_decor {
-                    soulshale_game::decoration::tick(
-                        level_ref,
-                        &mut ents,
-                        &mut env,
-                        &mut self.cx,
-                        id,
-                    );
-                }
-            }
-            level.restore_random(random);
-            self.cx.ai_throttled = false;
-            if !self.cx.actions.is_empty() || !self.cx.dragon_events.is_empty() {
-                level.entities = ents;
-                self.apply_actions(level, survival, global, dimension);
-                ents = std::mem::take(&mut level.entities);
-            }
-            if !throwable && !think {
-                portal::enter_portals(level, &mut ents, id, &mut self.cx.gateways);
-            }
-            if ents.mob(id).is_some_and(|m| m.removed) {
-                ents.despawn_removed_mob(id);
-            }
-            for d in std::mem::take(&mut self.cx.discarded) {
-                ents.despawn(d);
-            }
+            };
+            self.tick_one(level, &mut run, &mut ents, id);
         }
         self.ride_walk = walk;
+        let mut profile = run.profile;
         self.cx.ai_throttled = false;
         // The parallel path phase: the searches queued by the entities' tick run against the
         // world as it is now; each mob takes its path at its next tick.
@@ -1409,7 +1213,7 @@ impl WorldMobs {
     /// The magic damage block entities dealt this tick (conduits hunting mobs).
     /// What the items players use do to other entities, after the players' ticks: the
     /// kinetic weapons they hold out (`onUseTick` of `updatingUsingItem`) and their spin
-    /// attacks (`checkAutoSpinAttack`).
+    /// attacks (`checkAutoSpinAttack`); a plugin's `noPhysics` on a player ends with its tick.
     pub(crate) fn tick_player_items(
         &mut self,
         level: &mut Level,
@@ -1419,9 +1223,9 @@ impl WorldMobs {
     ) {
         let busy = level
             .entities
-            .players
-            .iter()
+            .all_players()
             .any(|(_, p)| p.survival.using_item.is_some() || p.survival.spin_attack.is_some());
+        level.entities.reset_players_no_physics();
         if !busy {
             return;
         }
@@ -1564,9 +1368,7 @@ impl WorldMobs {
 
     /// Despawns the entities removed outside their own tick.
     fn finish_removals(&mut self, level: &mut Level) {
-        for d in std::mem::take(&mut self.cx.discarded) {
-            level.entities.despawn(d);
-        }
+        self.cx.despawn_removed(&mut level.entities);
     }
 }
 
@@ -1718,75 +1520,6 @@ pub(crate) fn moon_brightness(global: &Global, dimension: &str) -> f32 {
     .unwrap_or(0);
     let phase = usize::try_from((moon / 24000).rem_euclid(8)).unwrap_or(0);
     MOON_BRIGHTNESS.get(phase).copied().unwrap_or(1.0)
-}
-
-/// This tick's environment from the dimension type: its light rules, and the dimension values
-/// of the environment attributes from its layers (the timelines at the clocks, the weather),
-/// whose inputs the level keeps for the attributes read at a position.
-fn environment(
-    global: &Global,
-    dimension: &str,
-    survival: &WorldSurvival,
-    seed: i64,
-    level: &mut Level,
-) -> Environment {
-    let facts = dimension_facts(global, dimension);
-    let (day, day_count) = {
-        let clocks = global.level.clocks();
-        let inputs = &mut level.attribute_inputs;
-        inputs.set_clocks(clocks.clocks.iter().map(|c| c.total_ticks));
-        let day = clocks.timeline("minecraft:day").and_then(|t| {
-            let c = clocks.clocks.get(t.clock)?;
-            // `Timelines.OVERWORLD_DAY` period count (villagers' restock days).
-            Some((
-                t.current_ticks(c.total_ticks),
-                t.period_count(c.total_ticks),
-            ))
-        });
-        (day.map_or(6000, |d| d.0), day.map_or(0, |d| d.1))
-    };
-    let world = global.dimensions.world(dimension);
-    let kind = world
-        .and_then(|w| global.dimensions.kind(w))
-        .unwrap_or(dimension);
-    if level.attribute_inputs.dimension_type != kind {
-        kind.clone_into(&mut level.attribute_inputs.dimension_type);
-    }
-    // `canHaveWeather`.
-    let w = survival.weather;
-    level.attribute_inputs.weather =
-        (facts.has_sky_light && !facts.has_ceiling && dimension != "minecraft:the_end")
-            .then(|| (w.rain(), w.thunder()));
-    let mut env = Environment {
-        #[allow(
-            clippy::cast_possible_truncation,
-            reason = "Java's float to int cast of the sky light level"
-        )]
-        sky_darken: (15.0 - facts.sky_light_level) as i32,
-        monsters_burn: false,
-        turtle_egg_hatch_chance: 0.002,
-        nether_portal_spawns_piglins: facts.nether_portal_spawns_piglins,
-        ..Environment::default()
-    };
-    env.set_attributes(&level.attribute_inputs);
-    env.has_sky_light = facts.has_sky_light;
-    env.has_fixed_time = facts.has_fixed_time;
-    env.has_ceiling = facts.has_ceiling;
-    env.ambient_light = facts.ambient_light;
-    env.monster_block_light_limit = facts.monster_block_light_limit;
-    env.monster_light_test = facts.monster_light_test;
-    env.world_seed = seed;
-    env.day_time = day;
-    env.day_count = day_count;
-    env.sea_level = level.climate().map_or(
-        match dimension {
-            "minecraft:the_nether" => 32,
-            "minecraft:the_end" => 0,
-            _ => 63,
-        },
-        |c| c.sea_level,
-    );
-    env
 }
 
 /// `summon_entity` with `join_team`: the summoned entity joins the team of the entity the
@@ -2131,7 +1864,7 @@ fn in_reach_bordered(
 /// `handleAttack`'s checks: the target is inside the world border and within the main hand's
 /// `attack_range` (`isWithinAttackRange(mainHand, box, 3)`), the main hand holds no
 /// `piercing_weapon` and its `minimum_attack_charge` is reached (`cannotAttackWithItem(5)`);
-/// items, experience orbs and arrows that cannot be attacked are refused.
+/// the player itself, items, experience orbs and arrows that cannot be attacked are refused.
 fn attack_target(
     level: &Level,
     ents: &Entities,
@@ -2139,7 +1872,7 @@ fn attack_target(
     network_id: i32,
 ) -> Option<EntityId> {
     let (target, target_box) = entity_or_part(ents, player, network_id)?;
-    if !in_border(level, ents, target) {
+    if target == player || !in_border(level, ents, target) {
         return None;
     }
     let p = ents.player(player)?;

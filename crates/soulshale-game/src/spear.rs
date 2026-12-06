@@ -378,8 +378,7 @@ impl Attacker {
 /// The first passenger of `id` if it is a player (`getControllingPassenger() instanceof
 /// Player`).
 fn controlling_player(ents: &Entities, id: EntityId) -> Option<EntityId> {
-    ents.riding
-        .passengers_of(id)
+    ents.passengers_of(id)
         .first()
         .copied()
         .filter(|&p| ents.player(p).is_some())
@@ -1064,8 +1063,7 @@ fn piercing_attack(
 /// reach touches.
 pub fn tick_players(level: &Level, ents: &mut Entities, env: &mut Env<'_>, cx: &mut MobContext) {
     let users: Vec<(EntityId, crate::player::using::UsingItem)> = ents
-        .players
-        .iter()
+        .all_players()
         .filter_map(|(id, p)| p.survival.using_item.map(|u| (id, u)))
         .collect();
     for (id, u) in users {

@@ -31,6 +31,7 @@ mod ai;
 mod bedrock;
 mod bedrock_forms;
 mod biomes_light;
+mod block_acts;
 mod block_props;
 pub(crate) mod block_spawn;
 mod blocks;
@@ -63,6 +64,7 @@ mod items;
 mod loot;
 mod maps;
 mod menu_extras;
+mod mob_more_props;
 mod mob_props;
 mod mob_state_props;
 mod network;
@@ -77,6 +79,7 @@ mod player_props;
 mod player_views;
 mod players;
 mod populators;
+mod projectile_acts;
 mod raids;
 mod recipes;
 mod scheduler;
@@ -85,6 +88,7 @@ mod server;
 mod world_effects;
 mod world_extras;
 mod world_props;
+mod world_queries;
 mod worlds;
 
 pub(crate) use bedrock_forms::BedrockForms;
@@ -94,9 +98,11 @@ pub(crate) use chunk_state::PluginTickets;
 pub(crate) use client_events::{
     UnknownCommandMessage, connection_close, server_command, spawn_location, unknown_command,
 };
+pub(crate) use data::registry_changes;
 pub(crate) use items::Stacks;
 pub(crate) use player_events::{
-    game_mode_change, login, new_component, player_kick, player_message, plugin_game_mode,
+    game_mode_change, is_empty as text_is_empty, login, new_component, player_kick, player_message,
+    plugin_game_mode, virtual_host,
 };
 pub(crate) use populators::with_populators;
 
@@ -335,6 +341,10 @@ pub(crate) trait ReadWorld {
     fn lent_attributes(&self, _player: u128) -> Option<soulshale_game::hooks::LentAttributes<'_>> {
         None
     }
+    /// The global state when this world reaches it (not during a hook of its level).
+    fn global(&self) -> Option<&Global> {
+        None
+    }
 }
 
 impl ReadWorld for PluginWorld<'_> {
@@ -348,6 +358,10 @@ impl ReadWorld for PluginWorld<'_> {
 
     fn level(&self) -> Result<&Level, i32> {
         Ok(self.0.level())
+    }
+
+    fn global(&self) -> Option<&Global> {
+        Some(self.1)
     }
 }
 
@@ -614,6 +628,7 @@ impl GameHooks for WorldHooks {
         entity_type: &str,
         damage_type: &str,
         amount: f32,
+        protection: f32,
         attacker: Option<u128>,
         direct: Option<u128>,
     ) -> Option<f32> {
@@ -623,6 +638,7 @@ impl GameHooks for WorldHooks {
             entity_type,
             damage_type,
             amount,
+            protection,
             attacker,
             direct,
         )
@@ -775,12 +791,14 @@ impl Hooks<'_> {
         };
         self.host.game_event(world, &mut e);
         event.cancelled = e.cancelled;
-        event.to = soulshale_game::hooks::Place {
-            world: (e.to.world != self.world).then_some(e.to.world),
-            pos: e.to.pos,
-            yaw: e.to.yaw,
-            pitch: e.to.pitch,
+        let back = |l: soulshale_plugin_host::Location| soulshale_game::hooks::Place {
+            world: (l.world != self.world).then_some(l.world),
+            pos: l.pos,
+            yaw: l.yaw,
+            pitch: l.pitch,
         };
+        event.from = back(e.from);
+        event.to = back(e.to);
         event.amount = e.amount;
         event.value = e.value;
         event.extra = e.extra;
@@ -831,6 +849,7 @@ impl GameHooks for Hooks<'_> {
         entity_type: &str,
         damage_type: &str,
         amount: f32,
+        protection: f32,
         attacker: Option<u128>,
         direct: Option<u128>,
     ) -> Option<f32> {
@@ -844,6 +863,7 @@ impl GameHooks for Hooks<'_> {
             entity_type,
             damage_type,
             amount,
+            protection,
             attacker,
             direct,
         )

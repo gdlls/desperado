@@ -283,9 +283,10 @@ pub(crate) fn start_rcon(
         );
         return;
     }
-    let runner: RconRunner = Arc::new(move |line, reply| {
+    let runner: RconRunner = Arc::new(move |line, addr, reply| {
         // Between the ticks with every world at hand, like the console.
-        handle.run_global(move |server| server.run_rcon_command(line, reply));
+        let address = addr.to_string();
+        handle.run_global(move |server| server.run_rcon_command(line, address, reply));
     });
     let rcon = RconConfig {
         bind,

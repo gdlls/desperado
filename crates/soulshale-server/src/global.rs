@@ -1,6 +1,7 @@
 //! Server-wide state that worlds can read and change through narrow methods (architecture 4.7).
 
 use soulshale_game::player::chat::ChatSettings;
+use soulshale_game::player::play::GameDataCell;
 use soulshale_world::entity::NetworkIds;
 
 use std::sync::{Arc, OnceLock, Weak};
@@ -50,7 +51,7 @@ pub struct Global {
     pub(crate) registries: std::collections::BTreeMap<String, Vec<String>>,
     /// Tool rules, loot tables and item data of the block and item handlers: this server's
     /// current game data (replaced by reloads), [`Global::game`].
-    pub(crate) game_data: std::sync::RwLock<Arc<soulshale_game::player::play::GameData>>,
+    pub(crate) game_data: GameSlot,
     /// `ClientboundUpdateRecipesPacket` of the loaded recipes, encoded once.
     pub(crate) recipes_packet: std::sync::RwLock<Arc<soulshale_protocol::SharedPacket>>,
     /// `spawn-protection` radius in blocks.
@@ -118,6 +119,7 @@ impl Global {
         Arc::clone(
             &self
                 .game_data
+                .data
                 .read()
                 .unwrap_or_else(std::sync::PoisonError::into_inner),
         )
@@ -125,11 +127,17 @@ impl Global {
 
     /// Replaces the game data after a reload (and installs it for the game crate).
     pub(crate) fn set_game(&self, game: Arc<soulshale_game::player::play::GameData>) {
-        soulshale_game::player::play::install_game_data(Arc::clone(&game));
+        self.game_data.cell.install(Arc::clone(&game));
         *self
             .game_data
+            .data
             .write()
             .unwrap_or_else(std::sync::PoisonError::into_inner) = game;
+    }
+
+    /// The cell the game crate reads this server's game data from; its threads bind it.
+    pub fn game_cell(&self) -> &Arc<GameDataCell> {
+        &self.game_data.cell
     }
 
     /// A shared reference to this value (for tasks on other worlds).
@@ -197,4 +205,30 @@ pub struct ChatTypes {
     /// ([`RAW_CHAT_TYPE`](soulshale_protocol::chat::RAW_CHAT_TYPE)), for plugin-formatted chat
     /// lines.
     pub raw: Option<i32>,
+}
+
+/// A server's game data: as [`Global::game`] hands it out and as the game crate reads it.
+#[derive(Debug)]
+pub(crate) struct GameSlot {
+    data: std::sync::RwLock<Arc<soulshale_game::player::play::GameData>>,
+    cell: Arc<GameDataCell>,
+}
+
+impl GameSlot {
+    /// The game data of a server that starts on this thread: the standalone server reads it
+    /// through the process's cell, the parity harness's servers (several in one process) each
+    /// through their own. Binds the cell to this thread.
+    pub(crate) fn new(game: Arc<soulshale_game::player::play::GameData>, harness: bool) -> Self {
+        let cell = if harness {
+            GameDataCell::new()
+        } else {
+            Arc::clone(GameDataCell::process())
+        };
+        cell.install(Arc::clone(&game));
+        soulshale_game::player::play::set_thread_game_data(Arc::clone(&cell));
+        Self {
+            data: std::sync::RwLock::new(game),
+            cell,
+        }
+    }
 }

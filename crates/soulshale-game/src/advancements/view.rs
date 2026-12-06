@@ -39,11 +39,10 @@ pub fn fire(
 /// The view of an entity with its vehicle (and the vehicle's passengers).
 pub fn snapshot(ents: &Entities, id: EntityId) -> Option<Snapshot> {
     let mut view = base(ents, id)?;
-    if let Some(vehicle) = ents.riding.vehicle_of(id)
+    if let Some(vehicle) = ents.vehicle_of(id)
         && let Some(mut v) = base(ents, vehicle)
     {
         v.passengers = ents
-            .riding
             .passengers_of(vehicle)
             .iter()
             .filter_map(|&p| base(ents, p))
@@ -51,7 +50,6 @@ pub fn snapshot(ents: &Entities, id: EntityId) -> Option<Snapshot> {
         view.vehicle = Some(Box::new(v));
     }
     view.passengers = ents
-        .riding
         .passengers_of(id)
         .iter()
         .filter_map(|&p| base(ents, p))

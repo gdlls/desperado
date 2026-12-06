@@ -75,15 +75,9 @@ pub fn send_teleport_transition(
         on_ground,
     };
     // `getIndirectPassengersStream`: depth first.
-    let mut stack: Vec<EntityId> = ents
-        .riding
-        .passengers_of(id)
-        .iter()
-        .rev()
-        .copied()
-        .collect();
+    let mut stack: Vec<EntityId> = ents.passengers_of(id).iter().rev().copied().collect();
     while let Some(p) = stack.pop() {
-        stack.extend(ents.riding.passengers_of(p).iter().rev().copied());
+        stack.extend(ents.passengers_of(p).iter().rev().copied());
         let Some(player) = ents.player(p) else {
             continue;
         };

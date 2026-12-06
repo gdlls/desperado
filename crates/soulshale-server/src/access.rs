@@ -345,6 +345,17 @@ impl Access {
         {
             log::error!("Failed to write {}: {e}", path.display());
         }
+        if let Some(env) = soulshale_config::property_override(key)
+            && env != value
+        {
+            log::warn!(
+                "{key}={value} is saved in server.properties, but {}={env:?} replaces it on \
+                 the next start. Clear the variable (in a panel: empty or \"{}\") to keep \
+                 this change",
+                soulshale_config::env_name(key),
+                soulshale_config::KEEP
+            );
+        }
     }
 
     /// `player-idle-timeout` in minutes.

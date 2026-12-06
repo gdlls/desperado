@@ -492,7 +492,7 @@ pub(super) fn can_use(t: &mut Tick<'_, '_>, g: &mut Goal) -> bool {
 
 pub(super) fn can_continue(t: &mut Tick<'_, '_>, g: &mut Goal) -> bool {
     match g {
-        Goal::Swim { .. } => !t.nav_ref().is_done() && t.ents.riding.passengers_of(t.id).is_empty(),
+        Goal::Swim { .. } => !t.nav_ref().is_done() && t.ents.passengers_of(t.id).is_empty(),
         Goal::FollowFlockLeader { .. } => {
             let m = t.mob_ref();
             if !is_follower(t, m) {

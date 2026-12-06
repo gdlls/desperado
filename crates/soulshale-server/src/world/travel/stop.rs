@@ -17,8 +17,7 @@ impl ServerWorld {
             let players: Vec<_> = self
                 .level
                 .entities
-                .players
-                .iter()
+                .all_players()
                 .map(|(id, _)| id)
                 .collect();
             for id in players {

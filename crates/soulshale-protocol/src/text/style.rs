@@ -9,7 +9,11 @@
 //! - actions as `[Action]` buttons, details that do not fit one line on hover;
 //! - lines short enough for the default chat width ([`MAX_LINE`]), long lists in pages.
 //!
-//! The console gets the same components: the logger shows the colours or strips them.
+//! The console gets the same components: the logger shows the colours or strips them. Log
+//! lines mark what matters with the same colours through [`console`]: success green, names
+//! yellow, values white, titles gold, warnings gold.
+
+use std::fmt;
 
 use super::{ClickEvent, Color, Component, HoverEvent, NamedColor};
 
@@ -78,6 +82,23 @@ pub fn error(c: Component) -> Component {
 /// A warning: gold.
 pub fn warning(c: Component) -> Component {
     paint(c, WARNING)
+}
+
+/// Part of a log line in a colour of the palette, as `§` codes: the console shows them as
+/// terminal colours, the log file and consoles without colours strip them. Formats without
+/// allocating.
+pub fn console<T: fmt::Display>(color: NamedColor, text: T) -> Console<T> {
+    Console(color, text)
+}
+
+/// See [`console`].
+#[derive(Debug)]
+pub struct Console<T>(NamedColor, T);
+
+impl<T: fmt::Display> fmt::Display for Console<T> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "§{}{}§r", self.0.legacy_code(), self.1)
+    }
 }
 
 /// How good a value is.
@@ -250,6 +271,14 @@ pub fn number(n: u64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn console_parts_are_legacy_codes() {
+        assert_eq!(console(SUCCESS, "Done").to_string(), "§aDone§r");
+        assert_eq!(console(TITLE, 7).to_string(), "§67§r");
+        assert_eq!(NamedColor::Black.legacy_code(), '0');
+        assert_eq!(NamedColor::White.legacy_code(), 'f');
+    }
 
     #[test]
     fn header_help_and_pager_read_well() {

@@ -65,8 +65,7 @@ impl PlayerSpeeds {
 /// The players of a world that count for spawning and activation: no spectators, none that
 /// `tickDeath` removed.
 pub(crate) fn live_players(ents: &Entities) -> impl Iterator<Item = (EntityId, Vec3)> + '_ {
-    ents.players
-        .iter()
+    ents.all_players()
         .filter(|(id, p)| {
             p.game_mode != GameMode::Spectator && !p.survival.removed && ents.affects_spawning(*id)
         })

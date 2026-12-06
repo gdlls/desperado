@@ -4,17 +4,25 @@ use soulshale_base::{BlockPos, Vec3};
 use soulshale_data::block::BlockState;
 use soulshale_data::entity::{EntityTypeId, ids};
 use soulshale_world::entity::{
-    Dense, EntityId, EntityStore, NetworkId, NetworkIds, NewEntity, Removed, Rotation,
+    EntityId, EntityStore, NetworkId, NetworkIds, NewEntity, Removed, Rotation,
 };
 
 use crate::experience_orb::ExperienceOrbData;
-use soulshale_base::hash::FxHashMap;
+use soulshale_base::hash::{FxHashMap, FxHashSet};
 
 use crate::item_entity::ItemData;
 use crate::mob::MobData;
 use crate::mob::boss::special::{SpecialData, is_special_kind};
 use crate::mob::projectile::ArrowData;
 use crate::player::PlayerData;
+
+mod access;
+mod cells;
+mod part;
+mod zone;
+
+pub use access::{LentPlayers, PlayerSlot, Riding, SplitWorld};
+pub use part::KindPart;
 
 /// A leash knot (`LeashFenceKnotEntity`).
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -143,7 +151,12 @@ pub struct EntityExtra {
 const DEPARTED_TICKS: i64 = 100;
 
 /// All entities of a world. Kinds without own data yet only live in the core store.
-#[derive(Debug, Default)]
+///
+/// The data of each entity lives in a partition: its core columns in the store's partition
+/// ([`soulshale_world::entity::CorePart`]) and its kind data and side state in the
+/// [`KindPart`] with the same index. A world without the tile mode's entity rule has one
+/// partition. What is not one entity's (indexes, queues, the POI and raids) is the world's.
+#[derive(Debug)]
 pub struct Entities {
     /// Whether the world has the `minecart_improvements` experiment
     /// (`AbstractMinecart.useExperimentalMovement`): minecarts move with `NewMinecartBehavior`.
@@ -158,91 +171,32 @@ pub struct Entities {
     pub day_time: i64,
     /// Core columns, tick order and section index.
     pub store: EntityStore,
-    /// Player kind data.
-    pub players: Dense<PlayerData>,
-    /// Item entity kind data.
-    pub items: Dense<ItemData>,
-    /// Falling block kind data.
-    pub falling_blocks: Dense<FallingBlockData>,
-    /// Mob kind data (every type with a [`crate::mob::Kind`]).
-    pub mobs: Dense<MobData>,
-    /// Arrow kind data.
-    pub arrows: Dense<ArrowData>,
+    /// The kind data and side state per partition, index for index with the store's.
+    pub(crate) parts: Vec<KindPart>,
     /// Network id → entity of mobs (attack and interaction packets name their target by it).
     pub by_network_id: FxHashMap<i32, EntityId>,
-    /// Primed TNT kind data.
-    pub primed_tnts: Dense<PrimedTntData>,
     /// The plugins' NPCs ([`Entities::npc`]); empty in a world without any.
     pub npcs: FxHashMap<EntityId, crate::npc::Npc>,
+    /// The mobs given a `waypoint_transmit_range` (base value or modifier) since they were
+    /// added: the locator bar looks at these only and drops those gone or not transmitting.
+    pub waypoint_mobs: FxHashSet<EntityId>,
+    /// The mobs whose `waypoint_transmit_range` was updated since the last locator bar update
+    /// (`onAttributeUpdated`: `trackWaypoint` remakes their connections).
+    pub waypoint_retrack: FxHashSet<EntityId>,
     /// The UUIDs of the player NPCs removed since [`Entities::take_npcs_gone`].
     pub(crate) npcs_gone: Vec<u128>,
-    /// Entity tags (`Entity.tags`) of the entities that have any.
-    tags: std::collections::HashMap<EntityId, Vec<String>>,
-    /// Plugins' persistent data (`BukkitValues`, as Paper saves it) of the entities that have
-    /// any.
-    persistent: std::collections::HashMap<EntityId, soulshale_nbt::Compound>,
-    /// The keys Paper, Spigot and Bukkit add to saved entities ([`foreign_entity_key`]) of the
-    /// entities loaded with any: kept as they are and saved again.
-    foreign: std::collections::HashMap<EntityId, soulshale_nbt::Compound>,
-    /// The Paper state of the entities a plugin changed ([`Entities::paper`]); empty in a world
-    /// without any.
-    pub(crate) paper: FxHashMap<EntityId, crate::paper_entity::PaperState>,
-    /// Why and where entities were added while plugins were loaded
-    /// ([`Entities::spawn_info`]); empty in a world without plugins.
-    pub(crate) spawn_info: FxHashMap<EntityId, crate::paper_extra::SpawnInfo>,
+    /// The cause of the orbs added now ([`Entities::with_orb_cause`]).
+    pub(crate) orb_cause: Option<crate::paper_more::OrbCause>,
     /// The UUIDs of the entities (not players) destroyed since [`Entities::take_destroyed`]
     /// (`EntityCallbacks.onDestroyed`): their scores and team go (`Scoreboard.entityRemoved`).
     destroyed: Vec<u128>,
-    /// `DATA_ARROW_COUNT_ID` and `removeArrowTime` of the mobs with arrows stuck in them
-    /// (players keep theirs in their survival state).
-    pub stuck_arrows: FxHashMap<EntityId, crate::mob::projectile::StuckArrows>,
-    /// The combat trackers of the mobs that took damage (players keep theirs in their
-    /// survival state; `recheckStatus` runs when one is recorded to or read).
-    pub combat: FxHashMap<EntityId, crate::survival::combat::CombatTracker>,
-    /// Rare `Entity` and `Mob` NBT state of the entities that have any.
-    extras: std::collections::HashMap<EntityId, EntityExtra>,
-    /// Area effect cloud kind data.
-    pub clouds: Dense<crate::effect::cloud::CloudData>,
-    /// Experience orb kind data.
-    pub experience_orbs: Dense<ExperienceOrbData>,
-    /// Kind data of the bosses' non-living entities (skulls, crystals, fireballs).
-    pub specials: Dense<SpecialData>,
-    /// Vehicles and their passengers.
-    pub riding: Riding,
     /// Player entities by UUID (owners and leash holders are found by it).
     pub players_by_uuid: FxHashMap<u128, EntityId>,
-    /// Leashed mobs and what holds them (`leashHolder`): a player, mob or leash knot.
-    pub leashes: FxHashMap<EntityId, EntityId>,
-    /// `LeashData.angularMomentum` of the leashed entities.
-    pub leash_momentum: FxHashMap<EntityId, f64>,
     /// Players that left for another world ([`Entities::despawn_player`]) by their id here,
     /// with their UUID and the game time they left: the world's boss bars hold the id until
     /// their next player update and still reach the player through it, like Vanilla's
     /// `ServerBossEvent` holding the `ServerPlayer`.
     departed: FxHashMap<EntityId, (u128, i64)>,
-    /// Boat kind data (every type of [`crate::vehicle::BoatKind`]).
-    pub boats: Dense<crate::vehicle::BoatData>,
-    /// Leash knot kind data.
-    pub knots: Dense<KnotData>,
-    /// The mobs given a `waypoint_transmit_range` (base value or modifier) since they were
-    /// added: the locator bar looks at these only and drops those gone or not transmitting.
-    pub waypoint_mobs: soulshale_base::hash::FxHashSet<EntityId>,
-    /// The mobs whose `waypoint_transmit_range` was updated since the last locator bar update
-    /// (`onAttributeUpdated`: `trackWaypoint` remakes their connections).
-    pub waypoint_retrack: soulshale_base::hash::FxHashSet<EntityId>,
-    /// Projectile kind data besides arrows (every type of [`crate::mob::missile::MissileKind`]).
-    pub missiles: Dense<crate::mob::missile::MissileData>,
-    /// Minecart kind data (every type of [`crate::minecart::MinecartKind`]).
-    pub minecarts: Dense<crate::minecart::MinecartData>,
-    /// The portal state (`portalProcess`, `portalCooldown`) of the entities besides players
-    /// that are in a portal or cool down after one; players keep theirs in their data.
-    pub portals: FxHashMap<EntityId, crate::portal::PortalState>,
-    /// The mobs a plugin gave other ticks of invulnerability after a full hit than Vanilla's
-    /// 20 (`LivingEntity.setMaximumNoDamageTicks`; not saved).
-    pub max_damage_cooldown: FxHashMap<EntityId, i32>,
-    /// The attributes plugins gave mobs and players beyond their type's
-    /// (`Attributable.registerAttribute`; not saved).
-    pub registered_attributes: FxHashMap<EntityId, Vec<crate::effect::attribute::Attribute>>,
     /// The points of interest of the world's live chunks (`ServerLevel.getPoiManager`): here,
     /// so mob ticks can claim and release tickets while the entities are out of the level.
     pub poi: crate::poi::PoiManager,
@@ -251,27 +205,68 @@ pub struct Entities {
     /// Mobs whose equipment a menu changed: the next tick sends it to the players tracking
     /// them (`LivingEntity.detectEquipmentUpdates`).
     pub equipment_updates: Vec<EntityId>,
-    /// The equipment of the mobs that held any when a plugin listening to
-    /// `EQUIPMENT_CHANGE` last saw them (`lastEquipmentItems`, by `EquipmentSlot` ordinal):
-    /// empty while no plugin listens ([`crate::mob::equipment::changed_event`]).
-    pub equipment_seen: FxHashMap<EntityId, Box<[crate::item::ItemStack; 8]>>,
     /// Projectiles just shot whose ammo or weapon has `projectile_spawned` effects beyond an
     /// unconditional `ignite`, with that stack (`Projectile.applyOnProjectileSpawned`; run by
     /// [`crate::mob::projectile::run_projectile_spawned`]).
     pub projectile_spawned: Vec<(EntityId, crate::item::ItemStack)>,
-    /// Lightning bolt kind data.
-    pub bolts: Dense<crate::lightning::LightningData>,
-    /// Decoration kind data: item frames, paintings, cushions, markers, interactions and
-    /// displays (see [`crate::decoration`]).
-    pub decor: Dense<crate::decoration::Decor>,
-    /// The goals plugins added to mobs, out of line: mobs without any keep Vanilla's goals
-    /// (see [`crate::mob::goals::plugin`]).
-    pub plugin_goals: crate::mob::goals::plugin::PluginGoals,
     /// The plugin hooks of the world (a copy of the level's), so the code that only holds the
     /// entities (mob ticks, spawning) reaches them; `None` without plugins.
     hooks: EntityHooks,
     /// The players of the other worlds (projectile owners that went through a portal).
     pub elsewhere: crate::presence::Elsewhere,
+    /// Vehicles and their passengers (`Entity.vehicle`, `Entity.passengers`). World-wide:
+    /// ridden entities are tile mode couplers.
+    pub(crate) riding: Riding,
+    /// The leashed entities and what holds them (`leashHolder`): a player, mob or leash knot.
+    /// World-wide like [`Entities::riding`].
+    pub(crate) leashes: FxHashMap<EntityId, EntityId>,
+    /// The goals plugins added to mobs, out of line: mobs without any keep Vanilla's goals
+    /// (see [`crate::mob::goals::plugin`]). World-wide: plugin goal ids are.
+    pub plugin_goals: crate::mob::goals::plugin::PluginGoals,
+    /// While the entities live in cell partitions: the row order of every kind store in a
+    /// world with one partition (see [`Entities::set_partitioned`]).
+    kind_orders: Option<Box<[soulshale_world::entity::RowOrder]>>,
+    /// Reused id buffer of [`Entities::rehome`].
+    rehome_scratch: Vec<EntityId>,
+    /// A zone's link to its world while split off ([`Entities::split_zones`]).
+    zone: Option<Box<zone::KindZone>>,
+    /// The players lent to the zones of a tiled round (back to partition 0 at the join).
+    zone_players: Vec<EntityId>,
+}
+
+impl Default for Entities {
+    fn default() -> Self {
+        Entities {
+            minecart_improvements: false,
+            item_obfuscation: crate::item_obfuscation::ItemObfuscation::default(),
+            game_time: 0,
+            day_time: 0,
+            store: EntityStore::default(),
+            parts: vec![KindPart::default()],
+            by_network_id: FxHashMap::default(),
+            npcs: FxHashMap::default(),
+            waypoint_mobs: FxHashSet::default(),
+            waypoint_retrack: FxHashSet::default(),
+            npcs_gone: Vec::new(),
+            orb_cause: None,
+            destroyed: Vec::new(),
+            players_by_uuid: FxHashMap::default(),
+            departed: FxHashMap::default(),
+            poi: crate::poi::PoiManager::default(),
+            raids: crate::raid::Raids::default(),
+            equipment_updates: Vec::new(),
+            projectile_spawned: Vec::new(),
+            hooks: EntityHooks::default(),
+            elsewhere: crate::presence::Elsewhere::default(),
+            plugin_goals: crate::mob::goals::plugin::PluginGoals::default(),
+            riding: Riding::default(),
+            leashes: FxHashMap::default(),
+            kind_orders: None,
+            rehome_scratch: Vec::new(),
+            zone: None,
+            zone_players: Vec::new(),
+        }
+    }
 }
 
 /// The plugin hooks [`Entities`] keeps ([`Entities::hooks_for`]).
@@ -281,71 +276,6 @@ struct EntityHooks(Option<std::sync::Arc<dyn crate::hooks::GameHooks + Send>>);
 impl std::fmt::Debug for EntityHooks {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(if self.0.is_some() { "Hooks" } else { "NoHooks" })
-    }
-}
-
-/// Who rides what (`Entity.vehicle`, `Entity.passengers`).
-#[derive(Debug, Default)]
-pub struct Riding {
-    vehicle: FxHashMap<EntityId, EntityId>,
-    passengers: FxHashMap<EntityId, Vec<EntityId>>,
-}
-
-impl Riding {
-    /// The vehicle `id` rides.
-    pub fn vehicle_of(&self, id: EntityId) -> Option<EntityId> {
-        self.vehicle.get(&id).copied()
-    }
-
-    /// The passengers of `id` in order (the first one controls).
-    pub fn passengers_of(&self, id: EntityId) -> &[EntityId] {
-        self.passengers.get(&id).map_or(&[], Vec::as_slice)
-    }
-
-    /// Adds `passenger` to `vehicle` (`addPassenger`), in front with `first` (a player while
-    /// the first passenger is no player, see [`Riding::player_goes_first`]).
-    pub fn add(&mut self, passenger: EntityId, vehicle: EntityId, first: bool) {
-        self.vehicle.insert(passenger, vehicle);
-        let list = self.passengers.entry(vehicle).or_default();
-        if first {
-            list.insert(0, passenger);
-        } else {
-            list.push(passenger);
-        }
-    }
-
-    /// `addPassenger` puts a player in front unless the first passenger is a player already.
-    pub fn player_goes_first(
-        &self,
-        vehicle: EntityId,
-        is_player: impl Fn(EntityId) -> bool,
-    ) -> bool {
-        !self
-            .passengers_of(vehicle)
-            .first()
-            .is_some_and(|&p| is_player(p))
-    }
-
-    /// Removes `passenger` from its vehicle (`removeVehicle`); returns the vehicle.
-    pub fn remove(&mut self, passenger: EntityId) -> Option<EntityId> {
-        let vehicle = self.vehicle.remove(&passenger)?;
-        if let Some(list) = self.passengers.get_mut(&vehicle) {
-            list.retain(|&p| p != passenger);
-            if list.is_empty() {
-                self.passengers.remove(&vehicle);
-            }
-        }
-        Some(vehicle)
-    }
-
-    /// The vehicles that have passengers.
-    pub fn vehicles(&self) -> Vec<EntityId> {
-        self.passengers.keys().copied().collect()
-    }
-
-    /// Whether anything rides anything.
-    pub fn is_empty(&self) -> bool {
-        self.vehicle.is_empty()
     }
 }
 
@@ -401,7 +331,7 @@ impl Entities {
             self.record_spawn(id, reason);
             return true;
         }
-        self.despawn(id);
+        self.despawn_unspawned(id);
         false
     }
 
@@ -480,7 +410,7 @@ impl Entities {
         };
         hooks.event(world, &mut ev);
         if ev.cancelled {
-            self.despawn(id);
+            self.despawn_unspawned(id);
             return false;
         }
         true
@@ -538,8 +468,7 @@ impl Entities {
     ) -> EntityId {
         let mut new = NewEntity::new(ids::PLAYER, network_id, uuid, pos);
         new.rot = rot;
-        let players = &mut self.players;
-        let id = self.store.spawn(new, |id| players.push(id, data));
+        let id = self.spawn_with(new, |part, id| part.players.push(id, data));
         self.by_network_id.insert(network_id.0, id);
         self.players_by_uuid.insert(uuid, id);
         id
@@ -562,36 +491,44 @@ impl Entities {
             x_rot: 0.0,
             y_head_rot: y_rot,
         };
-        let items = &mut self.items;
-        let id = self.store.spawn(new, |id| items.push(id, data));
+        let id = self.spawn_with(new, |part, id| part.items.push(id, data));
         crate::gameplay_actions::added_to_world(self, id);
         id
     }
 
     /// Adds a falling block entity.
     pub fn spawn_falling_block(&mut self, new: NewEntity, data: FallingBlockData) -> EntityId {
-        let falling_blocks = &mut self.falling_blocks;
-        let id = self.store.spawn(new, |id| falling_blocks.push(id, data));
+        let id = self.spawn_with(new, |part, id| part.falling_blocks.push(id, data));
         crate::gameplay_actions::added_to_world(self, id);
         id
     }
 
     /// The falling block data of an entity.
+    #[inline]
     pub fn falling_block(&self, id: EntityId) -> Option<&FallingBlockData> {
-        let entity = self.store.get(id)?;
-        (entity.kind() == ids::FALLING_BLOCK)
-            .then(|| self.falling_blocks.get(entity.kind_row()))
+        let loc = self.store.loc(id)?;
+        (loc.kind == ids::FALLING_BLOCK)
+            .then(|| {
+                self.parts
+                    .get(loc.part as usize)?
+                    .falling_blocks
+                    .get(loc.kind_row)
+            })
             .flatten()
     }
 
     /// The falling block data of an entity, mutably.
+    #[inline]
     pub fn falling_block_mut(&mut self, id: EntityId) -> Option<&mut FallingBlockData> {
-        let entity = self.store.get(id)?;
-        if entity.kind() != ids::FALLING_BLOCK {
+        let loc = self.store.loc(id)?;
+        if loc.kind != ids::FALLING_BLOCK {
             return None;
         }
-        let row = entity.kind_row();
-        self.falling_blocks.get_mut(row)
+        let row = loc.kind_row;
+        self.parts
+            .get_mut(loc.part as usize)?
+            .falling_blocks
+            .get_mut(row)
     }
 
     /// Adds a mob.
@@ -603,8 +540,7 @@ impl Entities {
             0
         };
         let waypoint = crate::effect::living::has_waypoint_range(&data);
-        let mobs = &mut self.mobs;
-        let id = self.store.spawn(new, |id| mobs.push(id, data));
+        let id = self.spawn_with(new, |part, id| part.mobs.push(id, data));
         if waypoint {
             self.waypoint_mobs.insert(id);
         }
@@ -618,8 +554,7 @@ impl Entities {
 
     /// Adds an arrow.
     pub fn spawn_arrow(&mut self, new: NewEntity, data: ArrowData) -> EntityId {
-        let arrows = &mut self.arrows;
-        let id = self.store.spawn(new, |id| arrows.push(id, data));
+        let id = self.spawn_with(new, |part, id| part.arrows.push(id, data));
         crate::gameplay_actions::added_to_world(self, id);
         id
     }
@@ -631,8 +566,7 @@ impl Entities {
         data: crate::mob::missile::MissileData,
     ) -> EntityId {
         let network_id = new.network_id.0;
-        let missiles = &mut self.missiles;
-        let id = self.store.spawn(new, |id| missiles.push(id, data));
+        let id = self.spawn_with(new, |part, id| part.missiles.push(id, data));
         // Players hit fireballs, wind charges and shulker bullets.
         self.by_network_id.insert(network_id, id);
         crate::gameplay_actions::added_to_world(self, id);
@@ -640,29 +574,33 @@ impl Entities {
     }
 
     /// The missile data of an entity.
+    #[inline]
     pub fn missile(&self, id: EntityId) -> Option<&crate::mob::missile::MissileData> {
-        let entity = self.store.get(id)?;
-        if !crate::mob::missile::is_missile_kind(entity.kind()) {
+        let loc = self.store.loc(id)?;
+        if !crate::mob::missile::is_missile_kind(loc.kind) {
             return None;
         }
-        self.missiles.get(entity.kind_row())
+        self.parts
+            .get(loc.part as usize)?
+            .missiles
+            .get(loc.kind_row)
     }
 
     /// The missile data of an entity, mutably.
+    #[inline]
     pub fn missile_mut(&mut self, id: EntityId) -> Option<&mut crate::mob::missile::MissileData> {
-        let entity = self.store.get(id)?;
-        if !crate::mob::missile::is_missile_kind(entity.kind()) {
+        let loc = self.store.loc(id)?;
+        if !crate::mob::missile::is_missile_kind(loc.kind) {
             return None;
         }
-        let row = entity.kind_row();
-        self.missiles.get_mut(row)
+        let row = loc.kind_row;
+        self.parts.get_mut(loc.part as usize)?.missiles.get_mut(row)
     }
 
     /// Adds a special entity (see [`crate::mob::boss::special`]).
     pub fn spawn_special(&mut self, new: NewEntity, data: SpecialData) -> EntityId {
         let network_id = new.network_id.0;
-        let specials = &mut self.specials;
-        let id = self.store.spawn(new, |id| specials.push(id, data));
+        let id = self.spawn_with(new, |part, id| part.specials.push(id, data));
         // End crystals are attacked by players.
         self.by_network_id.insert(network_id, id);
         crate::gameplay_actions::added_to_world(self, id);
@@ -670,22 +608,27 @@ impl Entities {
     }
 
     /// The special data of an entity.
+    #[inline]
     pub fn special(&self, id: EntityId) -> Option<&SpecialData> {
-        let entity = self.store.get(id)?;
-        if !is_special_kind(entity.kind()) {
+        let loc = self.store.loc(id)?;
+        if !is_special_kind(loc.kind) {
             return None;
         }
-        self.specials.get(entity.kind_row())
+        self.parts
+            .get(loc.part as usize)?
+            .specials
+            .get(loc.kind_row)
     }
 
     /// The special data of an entity, mutably.
+    #[inline]
     pub fn special_mut(&mut self, id: EntityId) -> Option<&mut SpecialData> {
-        let entity = self.store.get(id)?;
-        if !is_special_kind(entity.kind()) {
+        let loc = self.store.loc(id)?;
+        if !is_special_kind(loc.kind) {
             return None;
         }
-        let row = entity.kind_row();
-        self.specials.get_mut(row)
+        let row = loc.kind_row;
+        self.parts.get_mut(loc.part as usize)?.specials.get_mut(row)
     }
 
     /// `addEffect` on a living entity (player or mob) from outside its tick (bosses, block
@@ -703,6 +646,7 @@ impl Entities {
 
     /// The active effects of a living entity (player or mob), mutably (`removeEffect`,
     /// `removeAllEffects`); the packets and attributes follow with the entity's next tick.
+    #[inline]
     pub fn effects_mut(&mut self, id: EntityId) -> Option<&mut crate::effect::ActiveEffects> {
         if self.mob(id).is_some() {
             return self.mob_mut(id).map(|m| &mut m.effects);
@@ -711,6 +655,7 @@ impl Entities {
     }
 
     /// The active effects of a living entity (player or mob).
+    #[inline]
     pub fn effects(&self, id: EntityId) -> Option<&crate::effect::ActiveEffects> {
         if let Some(m) = self.mob(id) {
             return Some(&m.effects);
@@ -719,40 +664,44 @@ impl Entities {
     }
 
     /// The mob data of an entity.
+    #[inline]
     pub fn mob(&self, id: EntityId) -> Option<&MobData> {
-        let entity = self.store.get(id)?;
-        if !is_mob_kind(entity.kind()) {
+        let loc = self.store.loc(id)?;
+        if !is_mob_kind(loc.kind) {
             return None;
         }
-        self.mobs.get(entity.kind_row())
+        self.parts.get(loc.part as usize)?.mobs.get(loc.kind_row)
     }
 
     /// The mob data of an entity, mutably.
+    #[inline]
     pub fn mob_mut(&mut self, id: EntityId) -> Option<&mut MobData> {
-        let entity = self.store.get(id)?;
-        if !is_mob_kind(entity.kind()) {
+        let loc = self.store.loc(id)?;
+        if !is_mob_kind(loc.kind) {
             return None;
         }
-        let row = entity.kind_row();
-        self.mobs.get_mut(row)
+        let row = loc.kind_row;
+        self.parts.get_mut(loc.part as usize)?.mobs.get_mut(row)
     }
 
     /// The arrow data of an entity.
+    #[inline]
     pub fn arrow(&self, id: EntityId) -> Option<&ArrowData> {
-        let entity = self.store.get(id)?;
-        crate::mob::projectile::is_arrow_kind(entity.kind())
-            .then(|| self.arrows.get(entity.kind_row()))
+        let loc = self.store.loc(id)?;
+        crate::mob::projectile::is_arrow_kind(loc.kind)
+            .then(|| self.parts.get(loc.part as usize)?.arrows.get(loc.kind_row))
             .flatten()
     }
 
     /// The arrow data of an entity, mutably.
+    #[inline]
     pub fn arrow_mut(&mut self, id: EntityId) -> Option<&mut ArrowData> {
-        let entity = self.store.get(id)?;
-        if !crate::mob::projectile::is_arrow_kind(entity.kind()) {
+        let loc = self.store.loc(id)?;
+        if !crate::mob::projectile::is_arrow_kind(loc.kind) {
             return None;
         }
-        let row = entity.kind_row();
-        self.arrows.get_mut(row)
+        let row = loc.kind_row;
+        self.parts.get_mut(loc.part as usize)?.arrows.get_mut(row)
     }
 
     /// The entity with a network id: mobs, players, boats, minecarts and leash knots.
@@ -765,8 +714,7 @@ impl Entities {
 
     /// Adds a primed TNT entity.
     pub fn spawn_primed_tnt(&mut self, new: NewEntity, data: PrimedTntData) -> EntityId {
-        let primed_tnts = &mut self.primed_tnts;
-        let id = self.store.spawn(new, |id| primed_tnts.push(id, data));
+        let id = self.spawn_with(new, |part, id| part.primed_tnts.push(id, data));
         crate::gameplay_actions::added_to_world(self, id);
         id
     }
@@ -777,51 +725,64 @@ impl Entities {
         new: NewEntity,
         data: crate::effect::cloud::CloudData,
     ) -> EntityId {
-        let clouds = &mut self.clouds;
-        let id = self.store.spawn(new, |id| clouds.push(id, data));
+        let id = self.spawn_with(new, |part, id| part.clouds.push(id, data));
         crate::gameplay_actions::added_to_world(self, id);
         id
     }
 
     /// The area effect cloud data of an entity.
+    #[inline]
     pub fn cloud(&self, id: EntityId) -> Option<&crate::effect::cloud::CloudData> {
-        let entity = self.store.get(id)?;
-        (entity.kind() == ids::AREA_EFFECT_CLOUD)
-            .then(|| self.clouds.get(entity.kind_row()))
+        let loc = self.store.loc(id)?;
+        (loc.kind == ids::AREA_EFFECT_CLOUD)
+            .then(|| self.parts.get(loc.part as usize)?.clouds.get(loc.kind_row))
             .flatten()
     }
 
     /// The area effect cloud data of an entity, mutably.
+    #[inline]
     pub fn cloud_mut(&mut self, id: EntityId) -> Option<&mut crate::effect::cloud::CloudData> {
-        let entity = self.store.get(id)?;
-        if entity.kind() != ids::AREA_EFFECT_CLOUD {
+        let loc = self.store.loc(id)?;
+        if loc.kind != ids::AREA_EFFECT_CLOUD {
             return None;
         }
-        let row = entity.kind_row();
-        self.clouds.get_mut(row)
+        let row = loc.kind_row;
+        self.parts.get_mut(loc.part as usize)?.clouds.get_mut(row)
     }
 
     /// The primed TNT data of an entity.
+    #[inline]
     pub fn primed_tnt(&self, id: EntityId) -> Option<&PrimedTntData> {
-        let entity = self.store.get(id)?;
-        (entity.kind() == ids::TNT)
-            .then(|| self.primed_tnts.get(entity.kind_row()))
+        let loc = self.store.loc(id)?;
+        (loc.kind == ids::TNT)
+            .then(|| {
+                self.parts
+                    .get(loc.part as usize)?
+                    .primed_tnts
+                    .get(loc.kind_row)
+            })
             .flatten()
     }
 
     /// The primed TNT data of an entity, mutably.
+    #[inline]
     pub fn primed_tnt_mut(&mut self, id: EntityId) -> Option<&mut PrimedTntData> {
-        let entity = self.store.get(id)?;
-        if entity.kind() != ids::TNT {
+        let loc = self.store.loc(id)?;
+        if loc.kind != ids::TNT {
             return None;
         }
-        let row = entity.kind_row();
-        self.primed_tnts.get_mut(row)
+        let row = loc.kind_row;
+        self.parts
+            .get_mut(loc.part as usize)?
+            .primed_tnts
+            .get_mut(row)
     }
 
     /// The tags of an entity (`entityTags`).
     pub fn tags_of(&self, id: EntityId) -> &[String] {
-        self.tags.get(&id).map_or(&[], Vec::as_slice)
+        self.part_of(id)
+            .and_then(|p| p.tags.get(&id))
+            .map_or(&[], Vec::as_slice)
     }
 
     /// The `Tags` list of an entity's data (`List.copyOf(tags)` of Vanilla's `HashSet`):
@@ -841,29 +802,35 @@ impl Entities {
 
     /// Replaces the tags of an entity.
     pub fn set_tags(&mut self, id: EntityId, tags: Vec<String>) {
+        let Some(part) = self.part_of_mut(id) else {
+            return;
+        };
         if tags.is_empty() {
-            self.tags.remove(&id);
-        } else if self.store.contains(id) {
-            self.tags.insert(id, tags);
+            part.tags.remove(&id);
+        } else {
+            part.tags.insert(id, tags);
         }
     }
 
     /// The plugins' persistent data of an entity (`BukkitValues`), if it has any.
+    #[inline]
     pub fn persistent_data(&self, id: EntityId) -> Option<&soulshale_nbt::Compound> {
-        self.persistent.get(&id).filter(|d| !d.is_empty())
+        self.part_of(id)?
+            .persistent
+            .get(&id)
+            .filter(|d| !d.is_empty())
     }
 
     /// The plugins' persistent data of a live entity, for changing (created empty).
+    #[inline]
     pub fn persistent_data_mut(&mut self, id: EntityId) -> Option<&mut soulshale_nbt::Compound> {
-        if !self.store.contains(id) {
-            return None;
-        }
-        Some(self.persistent.entry(id).or_default())
+        Some(self.part_of_mut(id)?.persistent.entry(id).or_default())
     }
 
     /// `Entity.customData` of an entity (NBT `data`), if it has any.
+    #[inline]
     pub fn custom_data(&self, id: EntityId) -> Option<&soulshale_nbt::Compound> {
-        self.extras.get(&id).and_then(|x| x.data.as_ref())
+        self.extra(id).and_then(|x| x.data.as_ref())
     }
 
     /// Replaces `Entity.customData` of an entity (loading, `custom_data` of the item it was
@@ -876,59 +843,73 @@ impl Entities {
 
     /// Replaces the plugins' persistent data of an entity (loading, travelling).
     pub fn set_persistent_data(&mut self, id: EntityId, data: Option<soulshale_nbt::Compound>) {
+        let Some(part) = self.part_of_mut(id) else {
+            return;
+        };
         match data.filter(|d| !d.is_empty()) {
-            Some(data) if self.store.contains(id) => {
-                self.persistent.insert(id, data);
+            Some(data) => {
+                part.persistent.insert(id, data);
             }
-            _ => {
-                self.persistent.remove(&id);
+            None => {
+                part.persistent.remove(&id);
             }
         }
     }
 
     /// The keys of another server ([`foreign_entity_key`]) an entity was loaded with.
+    #[inline]
     pub fn foreign_data(&self, id: EntityId) -> Option<&soulshale_nbt::Compound> {
-        self.foreign.get(&id)
+        self.part_of(id)?.foreign.get(&id)
     }
 
     /// Replaces the keys of another server an entity keeps (loading).
     pub fn set_foreign_data(&mut self, id: EntityId, mut data: soulshale_nbt::Compound) {
-        if self.store.contains(id) {
-            self.load_spawn_info(id, &mut data);
+        if !self.store.contains(id) {
+            return;
         }
+        self.load_spawn_info(id, &mut data);
         if data.is_empty() {
-            self.foreign.remove(&id);
-        } else if self.store.contains(id) {
+            if let Some(part) = self.part_of_mut(id) {
+                part.foreign.remove(&id);
+            }
+        } else {
             self.load_paper(id, &data);
-            self.foreign.insert(id, data);
+            if let Some(part) = self.part_of_mut(id) {
+                part.foreign.insert(id, data);
+            }
         }
     }
 
     /// The rare NBT state of an entity.
+    #[inline]
     pub fn extra(&self, id: EntityId) -> Option<&EntityExtra> {
-        self.extras.get(&id)
+        self.part_of(id)?.extras.get(&id)
     }
 
     /// The rare NBT state of an entity, mutably.
+    #[inline]
     pub fn extra_mut(&mut self, id: EntityId) -> Option<&mut EntityExtra> {
-        self.extras.get_mut(&id)
+        self.part_of_mut(id)?.extras.get_mut(&id)
     }
 
     /// Replaces the rare NBT state of an entity.
     pub fn set_extra(&mut self, id: EntityId, extra: EntityExtra) {
+        let Some(part) = self.part_of_mut(id) else {
+            return;
+        };
         if extra == EntityExtra::default() {
-            self.extras.remove(&id);
-        } else if self.store.contains(id) {
-            self.extras.insert(id, extra);
+            part.extras.remove(&id);
+        } else {
+            part.extras.insert(id, extra);
         }
     }
 
     /// `addTag`: false when the entity has it or already has 1024 tags.
     pub fn add_tag(&mut self, id: EntityId, tag: &str) -> bool {
-        if !self.store.contains(id) {
+        let Some(part) = self.part_of_mut(id) else {
             return false;
-        }
-        let tags = self.tags.entry(id).or_default();
+        };
+        let tags = part.tags.entry(id).or_default();
         if tags.len() >= 1024 || tags.iter().any(|t| t == tag) {
             return false;
         }
@@ -938,91 +919,90 @@ impl Entities {
 
     /// `removeTag`.
     pub fn remove_tag(&mut self, id: EntityId, tag: &str) -> bool {
-        let Some(tags) = self.tags.get_mut(&id) else {
+        let Some(part) = self.part_of_mut(id) else {
+            return false;
+        };
+        let Some(tags) = part.tags.get_mut(&id) else {
             return false;
         };
         let before = tags.len();
         tags.retain(|t| t != tag);
         let removed = tags.len() != before;
         if tags.is_empty() {
-            self.tags.remove(&id);
+            part.tags.remove(&id);
         }
         removed
     }
 
     /// Adds an experience orb.
     pub fn spawn_experience_orb(&mut self, new: NewEntity, data: ExperienceOrbData) -> EntityId {
-        let orbs = &mut self.experience_orbs;
-        let id = self.store.spawn(new, |id| orbs.push(id, data));
+        let id = self.spawn_with(new, |part, id| part.experience_orbs.push(id, data));
         crate::gameplay_actions::added_to_world(self, id);
         id
     }
 
     /// The experience orb data of an entity.
+    #[inline]
     pub fn experience_orb(&self, id: EntityId) -> Option<&ExperienceOrbData> {
-        let entity = self.store.get(id)?;
-        (entity.kind() == ids::EXPERIENCE_ORB)
-            .then(|| self.experience_orbs.get(entity.kind_row()))
+        let loc = self.store.loc(id)?;
+        (loc.kind == ids::EXPERIENCE_ORB)
+            .then(|| {
+                self.parts
+                    .get(loc.part as usize)?
+                    .experience_orbs
+                    .get(loc.kind_row)
+            })
             .flatten()
     }
 
     /// The experience orb data of an entity, mutably.
+    #[inline]
     pub fn experience_orb_mut(&mut self, id: EntityId) -> Option<&mut ExperienceOrbData> {
-        let entity = self.store.get(id)?;
-        if entity.kind() != ids::EXPERIENCE_ORB {
+        let loc = self.store.loc(id)?;
+        if loc.kind != ids::EXPERIENCE_ORB {
             return None;
         }
-        let row = entity.kind_row();
-        self.experience_orbs.get_mut(row)
+        let row = loc.kind_row;
+        self.parts
+            .get_mut(loc.part as usize)?
+            .experience_orbs
+            .get_mut(row)
     }
 
     /// Adds a decoration entity (players hit and use them by network id).
     pub fn spawn_decor(&mut self, new: NewEntity, data: crate::decoration::Decor) -> EntityId {
         let network_id = new.network_id.0;
-        let decor = &mut self.decor;
-        let id = self.store.spawn(new, |id| decor.push(id, data));
+        let id = self.spawn_with(new, |part, id| part.decor.push(id, data));
         self.by_network_id.insert(network_id, id);
         crate::gameplay_actions::added_to_world(self, id);
         id
     }
 
     /// The decoration data of an entity.
+    #[inline]
     pub fn decor(&self, id: EntityId) -> Option<&crate::decoration::Decor> {
-        let entity = self.store.get(id)?;
-        if !crate::decoration::is_decor_kind(entity.kind()) {
+        let loc = self.store.loc(id)?;
+        if !crate::decoration::is_decor_kind(loc.kind) {
             return None;
         }
-        self.decor.get(entity.kind_row())
+        self.parts.get(loc.part as usize)?.decor.get(loc.kind_row)
     }
 
     /// The decoration data of an entity, mutably.
+    #[inline]
     pub fn decor_mut(&mut self, id: EntityId) -> Option<&mut crate::decoration::Decor> {
-        let entity = self.store.get(id)?;
-        if !crate::decoration::is_decor_kind(entity.kind()) {
+        let loc = self.store.loc(id)?;
+        if !crate::decoration::is_decor_kind(loc.kind) {
             return None;
         }
-        let row = entity.kind_row();
-        self.decor.get_mut(row)
+        let row = loc.kind_row;
+        self.parts.get_mut(loc.part as usize)?.decor.get_mut(row)
     }
 
     /// Whether entities of `kind` have a kind store (a bare core entity of such a kind would
     /// alias another entity's data).
     pub fn has_kind_store(kind: EntityTypeId) -> bool {
-        kind == ids::PLAYER
-            || kind == ids::ITEM
-            || kind == ids::FALLING_BLOCK
-            || crate::mob::projectile::is_arrow_kind(kind)
-            || is_mob_kind(kind)
-            || crate::mob::missile::is_missile_kind(kind)
-            || kind == ids::AREA_EFFECT_CLOUD
-            || is_special_kind(kind)
-            || kind == ids::TNT
-            || kind == ids::EXPERIENCE_ORB
-            || crate::vehicle::BoatKind::of(kind).is_some()
-            || kind == ids::LEASH_KNOT
-            || crate::minecart::MinecartKind::of(kind).is_some()
-            || kind == ids::LIGHTNING_BOLT
-            || crate::decoration::is_decor_kind(kind)
+        part::KindStore::of(kind).is_some()
     }
 
     /// Adds a lightning bolt.
@@ -1031,29 +1011,30 @@ impl Entities {
         new: NewEntity,
         data: crate::lightning::LightningData,
     ) -> EntityId {
-        let bolts = &mut self.bolts;
-        let id = self.store.spawn(new, |id| bolts.push(id, data));
+        let id = self.spawn_with(new, |part, id| part.bolts.push(id, data));
         crate::gameplay_actions::added_to_world(self, id);
         id
     }
 
     /// The lightning bolt data of an entity.
+    #[inline]
     pub fn bolt(&self, id: EntityId) -> Option<&crate::lightning::LightningData> {
-        let entity = self.store.get(id)?;
-        if entity.kind() != ids::LIGHTNING_BOLT {
+        let loc = self.store.loc(id)?;
+        if loc.kind != ids::LIGHTNING_BOLT {
             return None;
         }
-        self.bolts.get(entity.kind_row())
+        self.parts.get(loc.part as usize)?.bolts.get(loc.kind_row)
     }
 
     /// The lightning bolt data of an entity, mutably.
+    #[inline]
     pub fn bolt_mut(&mut self, id: EntityId) -> Option<&mut crate::lightning::LightningData> {
-        let entity = self.store.get(id)?;
-        if entity.kind() != ids::LIGHTNING_BOLT {
+        let loc = self.store.loc(id)?;
+        if loc.kind != ids::LIGHTNING_BOLT {
             return None;
         }
-        let row = entity.kind_row();
-        self.bolts.get_mut(row)
+        let row = loc.kind_row;
+        self.parts.get_mut(loc.part as usize)?.bolts.get_mut(row)
     }
 
     /// Removes an entity of any kind together with its kind data: it is destroyed (killed or
@@ -1073,12 +1054,25 @@ impl Entities {
         self.take_out(id)
     }
 
+    /// [`Entities::despawn`] of an entity whose spawn a plugin cancelled: it never was in the
+    /// world, so plugins see no removal (as on Paper).
+    pub fn despawn_unspawned(&mut self, id: EntityId) -> Option<Removed> {
+        if let Some(e) = self.store.get(id)
+            && e.kind() != ids::PLAYER
+        {
+            self.destroyed.push(e.uuid());
+        }
+        self.take_out(id)
+    }
+
     /// [`Entities::despawn`] of a mob marked removed after its tick: killed (after the death
     /// animation) at no health, else discarded.
     pub fn despawn_removed_mob(&mut self, id: EntityId) -> Option<Removed> {
         let dead = self.mob(id).is_some_and(|m| m.health <= 0.0);
         let cause = if dead {
             crate::gameplay_actions::remove_cause::DEATH
+        } else if self.mob(id).is_some_and(|m| m.despawned) {
+            crate::gameplay_actions::remove_cause::DESPAWN
         } else {
             crate::gameplay_actions::remove_cause::DISCARD
         };
@@ -1087,10 +1081,10 @@ impl Entities {
 
     /// A mob's `invulnerableDuration`: Vanilla's 20 unless a plugin changed it.
     pub fn max_damage_cooldown_of(&self, id: EntityId) -> i32 {
-        if self.max_damage_cooldown.is_empty() {
-            return 20;
-        }
-        self.max_damage_cooldown.get(&id).copied().unwrap_or(20)
+        self.part_of(id)
+            .filter(|p| !p.max_damage_cooldown.is_empty())
+            .and_then(|p| p.max_damage_cooldown.get(&id).copied())
+            .unwrap_or(20)
     }
 
     /// [`Entities::despawn`] of an entity that lives on elsewhere (unloaded into its chunk,
@@ -1105,6 +1099,7 @@ impl Entities {
     }
 
     fn take_out(&mut self, id: EntityId) -> Option<Removed> {
+        let p = self.store.loc(id)?.part as usize;
         if !self.npcs.is_empty()
             && let Some(npc) = self.npcs.remove(&id)
             && npc.player.is_some()
@@ -1114,39 +1109,16 @@ impl Entities {
         }
         self.unlink(id);
         let removed = self.store.despawn(id)?;
-        if !self.portals.is_empty() {
-            self.portals.remove(&id);
+        if self.is_partitioned() {
+            self.order_removed(id, removed.kind);
         }
-        if !self.max_damage_cooldown.is_empty() {
-            self.max_damage_cooldown.remove(&id);
-        }
-        if !self.equipment_seen.is_empty() {
-            self.equipment_seen.remove(&id);
-        }
-        if !self.registered_attributes.is_empty() {
-            self.registered_attributes.remove(&id);
-        }
-        self.tags.remove(&id);
-        self.persistent.remove(&id);
-        if !self.foreign.is_empty() {
-            self.foreign.remove(&id);
-        }
-        if !self.paper.is_empty() {
-            self.paper.remove(&id);
-        }
-        if !self.spawn_info.is_empty() {
-            self.spawn_info.remove(&id);
-        }
-        self.extras.remove(&id);
-        if !self.stuck_arrows.is_empty() {
-            self.stuck_arrows.remove(&id);
-        }
-        if !self.combat.is_empty() {
-            self.combat.remove(&id);
-        }
+        self.parts[p].forget(id);
         if !self.plugin_goals.is_empty() {
             // Dropping them frees the plugins' data.
             self.plugin_goals.remove_mob(id);
+        }
+        if let Some(zone) = &mut self.zone {
+            zone.network_gone(removed);
         }
         if self.by_network_id.get(&removed.network_id.0) == Some(&id) {
             self.by_network_id.remove(&removed.network_id.0);
@@ -1157,7 +1129,7 @@ impl Entities {
                 }
             }
         }
-        let moved = self.remove_kind_row(removed.kind, removed.kind_row);
+        let moved = self.parts[p].remove_kind_row(removed.kind, removed.kind_row);
         if let Some(moved) = moved {
             self.store.set_kind_row(moved, removed.kind_row);
         }
@@ -1166,28 +1138,18 @@ impl Entities {
 
     /// Removes a player entity and returns its player data (respawn moves it to a new entity).
     pub fn despawn_player(&mut self, id: EntityId) -> Option<(Removed, PlayerData)> {
-        let entity = self.store.get(id)?;
+        let (entity, loc) = self.store.get_at(id)?;
         if entity.kind() != ids::PLAYER {
             return None;
         }
+        let p = loc.part as usize;
         let uuid = entity.uuid();
         self.unlink(id);
         let removed = self.store.despawn(id)?;
-        self.tags.remove(&id);
-        self.persistent.remove(&id);
-        if !self.foreign.is_empty() {
-            self.foreign.remove(&id);
+        if self.is_partitioned() {
+            self.order_removed(id, removed.kind);
         }
-        if !self.paper.is_empty() {
-            self.paper.remove(&id);
-        }
-        if !self.spawn_info.is_empty() {
-            self.spawn_info.remove(&id);
-        }
-        self.extras.remove(&id);
-        if !self.stuck_arrows.is_empty() {
-            self.stuck_arrows.remove(&id);
-        }
+        self.parts[p].forget_player(id);
         if self.by_network_id.get(&removed.network_id.0) == Some(&id) {
             self.by_network_id.remove(&removed.network_id.0);
         }
@@ -1198,7 +1160,7 @@ impl Entities {
         self.departed
             .retain(|_, &mut (_, left)| now.wrapping_sub(left) < DEPARTED_TICKS);
         self.departed.insert(id, (uuid, now));
-        let (data, moved) = self.players.swap_remove(removed.kind_row)?;
+        let (data, moved) = self.parts[p].players.swap_remove(removed.kind_row)?;
         if let Some(moved) = moved {
             self.store.set_kind_row(moved, removed.kind_row);
         }
@@ -1214,15 +1176,15 @@ impl Entities {
     /// Drops the riding and leash links of a removed entity (`ejectPassengers`,
     /// `removeVehicle`, `dropLeash`); clients learn it from the removal itself.
     fn unlink(&mut self, id: EntityId) {
-        if self.riding.is_empty() && self.leashes.is_empty() {
+        if self.riding_is_empty() && !self.any_leashes() {
             return;
         }
-        self.riding.remove(id);
-        let passengers: Vec<EntityId> = self.riding.passengers_of(id).to_vec();
+        self.remove_passenger(id);
+        let passengers: Vec<EntityId> = self.passengers_of(id).to_vec();
         for p in passengers {
-            self.riding.remove(p);
+            self.remove_passenger(p);
         }
-        self.leashes.remove(&id);
+        self.remove_leash(id);
     }
 
     /// The player entity with a UUID.
@@ -1233,70 +1195,24 @@ impl Entities {
             .filter(|&id| self.store.contains(id))
     }
 
-    /// The vehicle `id` rides (`getVehicle`).
-    pub fn vehicle_of(&self, id: EntityId) -> Option<EntityId> {
-        self.riding.vehicle_of(id)
-    }
-
-    /// Removes a kind store row; returns the entity that moved into it.
-    fn remove_kind_row(&mut self, kind: EntityTypeId, row: u32) -> Option<EntityId> {
-        if kind == ids::PLAYER {
-            self.players.swap_remove(row).and_then(|(_, moved)| moved)
-        } else if kind == ids::ITEM {
-            self.items.swap_remove(row).and_then(|(_, moved)| moved)
-        } else if kind == ids::FALLING_BLOCK {
-            self.falling_blocks
-                .swap_remove(row)
-                .and_then(|(_, moved)| moved)
-        } else if crate::mob::projectile::is_arrow_kind(kind) {
-            self.arrows.swap_remove(row).and_then(|(_, moved)| moved)
-        } else if is_mob_kind(kind) {
-            self.mobs.swap_remove(row).and_then(|(_, moved)| moved)
-        } else if crate::mob::missile::is_missile_kind(kind) {
-            self.missiles.swap_remove(row).and_then(|(_, moved)| moved)
-        } else if kind == ids::AREA_EFFECT_CLOUD {
-            self.clouds.swap_remove(row).and_then(|(_, moved)| moved)
-        } else if is_special_kind(kind) {
-            self.specials.swap_remove(row).and_then(|(_, moved)| moved)
-        } else if kind == ids::TNT {
-            self.primed_tnts
-                .swap_remove(row)
-                .and_then(|(_, moved)| moved)
-        } else if kind == ids::EXPERIENCE_ORB {
-            self.experience_orbs
-                .swap_remove(row)
-                .and_then(|(_, moved)| moved)
-        } else if crate::vehicle::BoatKind::of(kind).is_some() {
-            self.boats.swap_remove(row).and_then(|(_, moved)| moved)
-        } else if kind == ids::LEASH_KNOT {
-            self.knots.swap_remove(row).and_then(|(_, moved)| moved)
-        } else if crate::minecart::MinecartKind::of(kind).is_some() {
-            self.minecarts.swap_remove(row).and_then(|(_, moved)| moved)
-        } else if kind == ids::LIGHTNING_BOLT {
-            self.bolts.swap_remove(row).and_then(|(_, moved)| moved)
-        } else if crate::decoration::is_decor_kind(kind) {
-            self.decor.swap_remove(row).and_then(|(_, moved)| moved)
-        } else {
-            None
-        }
-    }
-
     /// The player data of an entity, `None` if it is no (live) player.
+    #[inline]
     pub fn player(&self, id: EntityId) -> Option<&PlayerData> {
-        let entity = self.store.get(id)?;
-        (entity.kind() == ids::PLAYER)
-            .then(|| self.players.get(entity.kind_row()))
+        let loc = self.store.loc(id)?;
+        (loc.kind == ids::PLAYER)
+            .then(|| self.parts.get(loc.part as usize)?.players.get(loc.kind_row))
             .flatten()
     }
 
     /// The player data of an entity, mutably.
+    #[inline]
     pub fn player_mut(&mut self, id: EntityId) -> Option<&mut PlayerData> {
-        let entity = self.store.get(id)?;
-        if entity.kind() != ids::PLAYER {
+        let loc = self.store.loc(id)?;
+        if loc.kind != ids::PLAYER {
             return None;
         }
-        let row = entity.kind_row();
-        self.players.get_mut(row)
+        let row = loc.kind_row;
+        self.parts.get_mut(loc.part as usize)?.players.get_mut(row)
     }
 }
 
@@ -1345,7 +1261,7 @@ pub fn mob_pushable(
         Kind::ArmorStand | Kind::Bat => false,
         Kind::Parrot => true,
         // `AbstractHorse.isPushable`: not while carrying someone.
-        k if k.is_abstract_horse() => ents.riding.passengers_of(id).is_empty(),
+        k if k.is_abstract_horse() => ents.passengers_of(id).is_empty(),
         k => {
             m.is_alive()
                 && !(matches!(k, Kind::Spider | Kind::CaveSpider) && m.climbing)
@@ -1391,21 +1307,23 @@ pub fn tick_entity(level: &mut crate::level::Level, id: EntityId, kind: EntityTy
 
 impl Entities {
     /// The item data of an entity, `None` if it is no (live) item entity.
+    #[inline]
     pub fn item(&self, id: EntityId) -> Option<&ItemData> {
-        let entity = self.store.get(id)?;
-        (entity.kind() == ids::ITEM)
-            .then(|| self.items.get(entity.kind_row()))
+        let loc = self.store.loc(id)?;
+        (loc.kind == ids::ITEM)
+            .then(|| self.parts.get(loc.part as usize)?.items.get(loc.kind_row))
             .flatten()
     }
 
     /// The item data of an entity, mutably.
+    #[inline]
     pub fn item_mut(&mut self, id: EntityId) -> Option<&mut ItemData> {
-        let entity = self.store.get(id)?;
-        if entity.kind() != ids::ITEM {
+        let loc = self.store.loc(id)?;
+        if loc.kind != ids::ITEM {
             return None;
         }
-        let row = entity.kind_row();
-        self.items.get_mut(row)
+        let row = loc.kind_row;
+        self.parts.get_mut(loc.part as usize)?.items.get_mut(row)
     }
 }
 
@@ -1432,19 +1350,24 @@ pub fn java_hash_set_order(items: &[String]) -> Vec<&String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use soulshale_base::slot_map::SlotMap;
+    use soulshale_world::entity::NetworkId;
 
     #[test]
     fn players_ride_in_front() {
-        let mut ids: SlotMap<EntityId, ()> = SlotMap::new();
-        let (v, mob, player) = (ids.insert(()), ids.insert(()), ids.insert(()));
-        let mut r = Riding::default();
-        r.add(mob, v, false);
-        r.add(player, v, true);
-        assert_eq!(r.passengers_of(v), &[player, mob]);
-        assert_eq!(r.remove(player), Some(v));
-        assert_eq!(r.passengers_of(v), &[mob]);
-        assert_eq!(r.remove(mob), Some(v));
-        assert!(r.is_empty());
+        let mut ents = Entities::new();
+        let mut add = |kind, n| {
+            ents.store
+                .spawn(NewEntity::new(kind, NetworkId(n), 0, Vec3::ZERO), |_| 0)
+        };
+        let (v, mob, player) = (add(ids::PIG, 1), add(ids::PIG, 2), add(ids::PLAYER, 3));
+        ents.add_passenger(mob, v, false);
+        assert!(ents.player_goes_first(v));
+        ents.add_passenger(player, v, true);
+        assert!(!ents.player_goes_first(v));
+        assert_eq!(ents.passengers_of(v), &[player, mob]);
+        assert_eq!(ents.remove_passenger(player), Some(v));
+        assert_eq!(ents.passengers_of(v), &[mob]);
+        assert_eq!(ents.remove_passenger(mob), Some(v));
+        assert!(ents.riding_is_empty());
     }
 }

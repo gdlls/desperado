@@ -103,14 +103,14 @@ fn inspect_toggle(source: &CommandSource, global: &Global) -> Result<i32, Comman
     let world = source.world;
     let queued = global.run_in_world(world, move |w| {
         let level = w.level_mut();
-        let id = level.entities.players.iter().map(|(id, _)| id).find(|id| {
+        let id = level.entities.all_players().map(|(id, _)| id).find(|id| {
             level
                 .entities
                 .store
                 .get(*id)
                 .is_some_and(|e| e.uuid() == uuid)
         });
-        let player = id.and_then(|id| level.entities.players.iter_mut().find(|(p, _)| *p == id));
+        let player = id.and_then(|id| level.entities.all_players_mut().find(|(p, _)| *p == id));
         let Some((_, player)) = player else {
             source.send_failure(
                 &source.global,

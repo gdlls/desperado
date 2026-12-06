@@ -45,6 +45,7 @@ pub(super) fn load(state: BlockState, nbt: &Compound) -> Option<BlockEntity> {
         BlockEntity::Vault(v) => **v = crate::block::vault::Vault::load(nbt),
         BlockEntity::SculkSensor(sensor) => {
             sensor.last_vibration_frequency = int("last_vibration_frequency").unwrap_or(0);
+            sensor.load_listener_range(nbt);
             if let Some(Tag::Compound(l)) = nbt.get("listener") {
                 sensor.vibration = crate::block::sculk_vibration::VibrationData::load(l, |_| None);
                 sensor.loaded = crate::block::sculk_vibration::LoadedUuids::of(l);

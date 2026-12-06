@@ -243,7 +243,14 @@ impl Compute {
 
     /// Queues a background job; see [`Scheduler::spawn_background`].
     pub fn spawn_background(&self, priority: u32, job: impl FnOnce() + Send + 'static) {
-        self.scheduler.spawn_background(priority, Box::new(job));
+        let game = soulshale_game::player::play::bound_game_data();
+        self.scheduler.spawn_background(
+            priority,
+            Box::new(move || {
+                let _game = soulshale_game::player::play::bind_game_data(game);
+                job();
+            }),
+        );
     }
 
     /// Runs `job(0)`, …, `job(n - 1)` on [`Compute::phase_threads`] threads (the calling
@@ -335,8 +342,11 @@ impl<'scope> Scope<'scope, '_> {
     pub fn spawn(&self, job: impl FnOnce() + Send + 'scope) {
         self.state.pending.fetch_add(1, Ordering::AcqRel);
         let state = Arc::clone(&self.state);
+        // The job reads the game data of the server that forks.
+        let game = soulshale_game::player::play::bound_game_data();
         let job: Box<dyn FnOnce() + Send + 'scope> = Box::new(move || {
             timed(|| {
+                let _game = soulshale_game::player::play::bind_game_data(game);
                 if let Err(payload) = panic::catch_unwind(AssertUnwindSafe(job)) {
                     let mut slot = state.panic.lock().unwrap_or_else(PoisonError::into_inner);
                     slot.get_or_insert(payload);

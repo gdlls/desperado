@@ -28,6 +28,7 @@ pub(crate) use mob_arrow::mob_arrow;
 
 mod arrow_tick;
 pub use arrow_tick::*;
+pub mod plugin_hit;
 
 /// Whether `kind` is an arrow (`Arrow` or `SpectralArrow`).
 pub fn is_arrow_kind(kind: soulshale_data::entity::EntityTypeId) -> bool {
@@ -457,7 +458,7 @@ pub fn outside_owner_range(ents: &Entities, owner: Option<EntityId>, probe: &Aab
                 .is_some_and(|e| e.aabb().intersects(probe))
     };
     let root = super::root_vehicle(ents, owner);
-    if root == owner && ents.riding.passengers_of(owner).is_empty() {
+    if root == owner && ents.passengers_of(owner).is_empty() {
         return !touches(owner);
     }
     let mut stack = vec![root];
@@ -465,7 +466,7 @@ pub fn outside_owner_range(ents: &Entities, owner: Option<EntityId>, probe: &Aab
         if touches(id) {
             return false;
         }
-        stack.extend_from_slice(ents.riding.passengers_of(id));
+        stack.extend_from_slice(ents.passengers_of(id));
     }
     true
 }
@@ -514,8 +515,10 @@ impl StuckArrows {
 /// `setStingerCount(getStingerCount() + 1)` of a living entity (`Bee.doHurtTarget`).
 pub fn add_stinger(ents: &mut Entities, id: EntityId) {
     if ents.mob(id).is_some() {
-        let a = ents.stuck_arrows.entry(id).or_default();
-        a.stingers = a.stingers.saturating_add(1);
+        if let Some(part) = ents.part_of_mut(id) {
+            let a = part.stuck_arrows.entry(id).or_default();
+            a.stingers = a.stingers.saturating_add(1);
+        }
     } else if let Some(p) = ents.player_mut(id) {
         p.survival.arrows.stingers = p.survival.arrows.stingers.saturating_add(1);
     } else {
@@ -529,8 +532,10 @@ pub fn add_stinger(ents: &mut Entities, id: EntityId) {
 /// `setArrowCount(getArrowCount() + 1)` of a living entity.
 fn add_stuck_arrow(ents: &mut Entities, id: EntityId) {
     if ents.mob(id).is_some() {
-        let a = ents.stuck_arrows.entry(id).or_default();
-        a.count = a.count.saturating_add(1);
+        if let Some(part) = ents.part_of_mut(id) {
+            let a = part.stuck_arrows.entry(id).or_default();
+            a.count = a.count.saturating_add(1);
+        }
     } else if let Some(p) = ents.player_mut(id) {
         p.survival.arrows.count = p.survival.arrows.count.saturating_add(1);
     } else {

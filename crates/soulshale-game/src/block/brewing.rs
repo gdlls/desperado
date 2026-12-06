@@ -47,7 +47,16 @@ pub struct BrewingStand {
     pub custom_name: Option<Component>,
     /// `lock` (`LockCode`).
     pub lock: Option<soulshale_nbt::Tag>,
+    /// Paper's `recipeBrewTime`: the ticks a brew takes before the fuel's speed (a plugin's,
+    /// saved as [`RECIPE_TIME_KEY`]), 400 by default.
+    pub recipe_time: i32,
 }
+
+/// Paper's saved key of [`BrewingStand::recipe_time`].
+pub const RECIPE_TIME_KEY: &str = "Paper.RecipeBrewTime";
+
+/// Vanilla's brewing time in ticks.
+pub const BREW_TIME: i32 = 400;
 
 impl Default for BrewingStand {
     fn default() -> Self {
@@ -63,6 +72,7 @@ impl Default for BrewingStand {
             last_bottles: [false; 3],
             custom_name: None,
             lock: None,
+            recipe_time: BREW_TIME,
         }
     }
 }
@@ -186,6 +196,11 @@ impl BrewingStand {
         self.speed = match nbt.get("speed_multiplier") {
             Some(Tag::Float(v)) => *v,
             _ => 1.0,
+        };
+        // Paper's key, kept and saved with the other foreign keys of the block entity.
+        self.recipe_time = match nbt.get(RECIPE_TIME_KEY) {
+            Some(Tag::Int(t)) if *t > 0 => *t,
+            _ => BREW_TIME,
         };
     }
 
@@ -357,7 +372,11 @@ pub fn server_tick(level: &mut Level, pos: BlockPos, state: BlockState) {
     } else if brewable && stand.fuel > 0 {
         let speed = if stand.speed > 0.0 { stand.speed } else { 1.0 };
         stand.fuel -= 1;
-        let mut time = (400.0 / speed).ceil() as i32;
+        #[allow(
+            clippy::cast_precision_loss,
+            reason = "Vanilla's float division; brew times stay far below 2^24"
+        )]
+        let mut time = (stand.recipe_time as f32 / speed).ceil() as i32;
         // Bukkit's `BrewingStartEvent`: plugins may change the brew time.
         if let Some(hooks) = &start_hooks {
             time = inventory_events::cook_start(

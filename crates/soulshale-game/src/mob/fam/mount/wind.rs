@@ -181,6 +181,7 @@ pub fn tick(t: &mut MissileTick<'_, '_>) {
         e.set_rot(rot);
         e.set_pos(new_pos);
     }
+    crate::mob::missile::shoot_after_move(t);
     update_left_owner(t, owner, velocity);
     if let Some(d) = t.data()
         && d.ints[NO_DEFLECT] > 0
@@ -306,6 +307,29 @@ fn update_left_owner(t: &mut MissileTick<'_, '_>, owner: Option<EntityId>, veloc
     {
         d.left_owner = true;
     }
+}
+
+/// Paper's `Projectile.hitEntity` of a wind charge: its hit on `target` at `at` (the damage,
+/// the burst, `PROJECTILE_LAND`), then it is gone; false for another kind.
+pub(crate) fn forced_hit(t: &mut MissileTick<'_, '_>, target: EntityId, at: Vec3) -> bool {
+    let Some(owner) = t
+        .ents
+        .missile(t.id)
+        .filter(|d| {
+            matches!(
+                d.kind,
+                MissileKind::WindCharge | MissileKind::BreezeWindCharge
+            )
+        })
+        .map(|d| d.owner)
+    else {
+        return false;
+    };
+    crate::mob::attack::aim_deflect(t.ents, target, owner, owner);
+    on_hit_entity(t, target, owner, at);
+    crate::mob::missile::land_event(t.env.out, t.level, t.id, owner, None, at);
+    discard(t);
+    true
 }
 
 /// `AbstractWindCharge.onHitEntity`: 1 wind charge damage, then the burst.

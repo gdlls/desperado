@@ -104,3 +104,47 @@ pub fn random_uuid(random: &mut impl RandomSource) -> u128 {
     let least = random.next_long() as u64 & 0x3FFF_FFFF_FFFF_FFFF | 0x8000_0000_0000_0000;
     (u128::from(most) << 64) | u128::from(least)
 }
+
+/// The seed streams of one tiled zone's job ([`zone_seeds`], [`swap_zone_seeds`]): a job runs
+/// on any thread of the pool, so it takes streams of its own, drawn in zone order.
+#[derive(Debug)]
+pub struct ZoneSeeds {
+    entity: (Option<LegacyRandom>, LegacyRandom),
+    shuffle: Option<i64>,
+    orb: LegacyRandom,
+}
+
+/// Seed streams for `count` zones, drawn from this thread's in zone order (from the parity
+/// stream if one is set, so that a round gives the same entities on any number of threads).
+pub fn zone_seeds(count: usize) -> Vec<ZoneSeeds> {
+    let shuffle = SHUFFLE_SEED.get();
+    (0..count)
+        .map(|_| {
+            let (stream, seed) = ENTITY_SEEDS.with_borrow_mut(|(stream, unique)| match stream {
+                Some(s) => (true, s.next_long()),
+                None => (false, unique.next_long()),
+            });
+            ZoneSeeds {
+                entity: (
+                    stream.then(|| LegacyRandom::new(seed)),
+                    LegacyRandom::new(seed ^ 0x5DEE_CE66),
+                ),
+                shuffle,
+                orb: LegacyRandom::new(seed ^ 0x2545_F491),
+            }
+        })
+        .collect()
+}
+
+/// Puts `seeds` in place of this thread's streams and returns those (swap them back after
+/// the zone's job).
+pub fn swap_zone_seeds(seeds: ZoneSeeds) -> ZoneSeeds {
+    let entity = ENTITY_SEEDS.replace(seeds.entity);
+    let shuffle = SHUFFLE_SEED.replace(seeds.shuffle);
+    let orb = crate::experience_orb::swap_entity_random(seeds.orb);
+    ZoneSeeds {
+        entity,
+        shuffle,
+        orb,
+    }
+}

@@ -57,6 +57,8 @@ const MAX_STEAL_PERCENT: f64 = 5.0;
 pub(crate) enum Target {
     Soulshale,
     Paper,
+    /// Folia (regionised Paper fork): internal comparisons only (#729), never published.
+    Folia,
     Vanilla,
     /// Proxies in front of `soulshale@30901`.
     Velocity,
@@ -69,6 +71,7 @@ impl Target {
         match self {
             Self::Soulshale => "soulshale",
             Self::Paper => "paper",
+            Self::Folia => "folia",
             Self::Vanilla => "vanilla",
             Self::Velocity => "velocity",
             Self::SoulshaleProxy => "soulshale-proxy",
@@ -91,6 +94,7 @@ impl Target {
 }
 
 #[derive(Debug)]
+#[allow(clippy::struct_excessive_bools, reason = "CLI switches")]
 pub(crate) struct Options {
     pub(crate) targets: Vec<Target>,
     pub(crate) steps: Vec<u64>,
@@ -118,6 +122,8 @@ pub(crate) struct Options {
     pub(crate) plugins: Vec<PluginSpec>,
     /// Delete the saved players of `soulshale@30901` first, so the bots start at the spawn.
     pub(crate) fresh_players: bool,
+    /// Delete the server's world first (`soulshale-bench reset`): a new world, the shared seed.
+    pub(crate) fresh_world: bool,
 }
 
 /// A plugin folder for the run: `plugin.toml`, the library it names (from the folder, or built
@@ -155,6 +161,7 @@ fn parse(args: &[&str]) -> Result<Options> {
         binary: None,
         plugins: Vec::new(),
         fresh_players: false,
+        fresh_world: false,
         rules: Vec::new(),
     };
     let mut movement = "random";
@@ -168,6 +175,7 @@ fn parse(args: &[&str]) -> Result<Options> {
                 o.targets = match value()? {
                     "soulshale" => vec![Target::Soulshale],
                     "paper" => vec![Target::Paper],
+                    "folia" => vec![Target::Folia],
                     "both" => vec![Target::Soulshale, Target::Paper],
                     v => return Err(format!("--server: unknown server {v:?}")),
                 }
@@ -198,6 +206,7 @@ fn parse(args: &[&str]) -> Result<Options> {
             "--release" => o.profile = "release",
             "--limits" => o.limits = value()?.to_owned(),
             "--fresh-players" => o.fresh_players = true,
+            "--fresh-world" => o.fresh_world = true,
             "--binary" => o.binary = Some(PathBuf::from(value()?)),
             "--plugin" => o.plugins.push(PluginSpec {
                 dir: PathBuf::from(value()?),
@@ -298,7 +307,12 @@ pub fn run(root: &Path, args: &[&str]) -> Result<()> {
         );
         let with_plugins = target == Target::Soulshale && !plugins.is_empty();
         let before = load_sample(&host);
-        let limits = bench_json(&host, &["limit", target.name(), &o.limits]);
+        let reset = if o.fresh_world {
+            bench_cmd(&host, &["reset", target.name()]).map(drop)
+        } else {
+            Ok(())
+        };
+        let limits = reset.and_then(|()| bench_json(&host, &["limit", target.name(), &o.limits]));
         let result = limits
             .as_ref()
             .map_err(Clone::clone)
@@ -315,6 +329,17 @@ pub fn run(root: &Path, args: &[&str]) -> Result<()> {
             .and_then(|()| {
                 if with_plugins {
                     install_plugins(&host, &plugins)
+                } else {
+                    Ok(())
+                }
+            })
+            .and_then(|()| {
+                if target == Target::Folia {
+                    bench_cmd(
+                        &host,
+                        &["folia-threads", &folia_threads(&limits).to_string()],
+                    )
+                    .map(drop)
                 } else {
                     Ok(())
                 }
@@ -370,7 +395,7 @@ pub fn run(root: &Path, args: &[&str]) -> Result<()> {
                 "view_distance": o.view_distance,
             },
             "hardware": hw,
-            "limits": limits.unwrap_or_default(),
+            "limits": limits.clone().unwrap_or_default(),
             "load": load,
             "max_players_under_50ms": max_players_under(&steps, 50.0),
             "steps": steps,
@@ -384,6 +409,9 @@ pub fn run(root: &Path, args: &[&str]) -> Result<()> {
         // Runs that only walk randomly keep the settings of the runs before movement modes.
         if o.movements.iter().any(|m| m != "random") {
             run["settings"]["movement"] = json!(o.movements);
+        }
+        if target == Target::Folia {
+            run["settings"]["folia_tick_threads"] = json!(folia_threads(&limits));
         }
         if with_plugins {
             run["settings"]["plugins"] = plugins.iter().map(|p| p.info.clone()).collect();
@@ -413,7 +441,7 @@ pub fn run(root: &Path, args: &[&str]) -> Result<()> {
         }
         // Runs with rules, plugins or another binary stay out of the history the gate
         // compares with.
-        if !dirty && !with_rules && !with_plugins && o.binary.is_none() {
+        if !dirty && !with_rules && !with_plugins && o.binary.is_none() && target != Target::Folia {
             store(
                 &host,
                 &run,
@@ -433,6 +461,17 @@ pub fn run(root: &Path, args: &[&str]) -> Result<()> {
     } else {
         Err(failures.join("\n"))
     }
+}
+
+/// Folia's tick threads (`threaded-regions.threads`): half the CPUs of the hardware profile,
+/// the other half for chunk workers, network and GC (its own default is 1 on 4 CPUs).
+fn folia_threads(limits: &Result<Value>) -> u64 {
+    let cpus = limits
+        .as_ref()
+        .ok()
+        .and_then(|l| l["cpus"].as_u64())
+        .unwrap_or(4);
+    (cpus / 2).max(1)
 }
 
 /// `cargo xtask loadtest report <run.json>...`: the Markdown table and chart of earlier runs,
@@ -461,6 +500,9 @@ pub(crate) enum Sample {
     /// `/tick query` P50, P95, P99 and mean in milliseconds (Paper and Vanilla,
     /// 100-tick windows).
     Query(f64, [f64; 4]),
+    /// Folia's `/tps`: lowest and median region TPS, the highest region MSPT (the number before
+    /// each " MSPT"), the tick threads' utilisation in percent and the number of regions.
+    Regions(f64, [f64; 5]),
 }
 
 #[derive(Debug, Default)]
@@ -920,6 +962,41 @@ fn read_monitor(out: impl std::io::Read, start: Instant, data: &Mutex<Collected>
                     d.server.push(Sample::Query(t, [a, b, c, mean]));
                 }
             }
+            Some("F") => {
+                let after = |key: &str| {
+                    line.split(key)
+                        .nth(1)
+                        .and_then(|r| r.split_whitespace().next())
+                        .and_then(|v| v.trim_end_matches('%').replace(',', "").parse::<f64>().ok())
+                };
+                let parts: Vec<&str> = line.split(" MSPT").collect();
+                let worst = parts.split_last().and_then(|(_, before)| {
+                    before
+                        .iter()
+                        .filter_map(|part| {
+                            part.rsplit(' ')
+                                .next()?
+                                .replace(',', "")
+                                .parse::<f64>()
+                                .ok()
+                        })
+                        .reduce(f64::max)
+                });
+                if let (Some(low), Some(median)) =
+                    (after("Lowest Region TPS:"), after("Median Region TPS:"))
+                {
+                    d.server.push(Sample::Regions(
+                        t,
+                        [
+                            low,
+                            median,
+                            worst.unwrap_or(0.0),
+                            after("Utilisation:").unwrap_or(f64::NAN),
+                            after("Total regions:").unwrap_or(f64::NAN),
+                        ],
+                    ));
+                }
+            }
             _ => {}
         }
     }
@@ -996,6 +1073,39 @@ fn aggregate(
                 "p95": round(mean(&col(1))),
                 "p99": round(mean(&col(2))),
                 "max": round(col(2).into_iter().reduce(f64::max)),
+            })
+        }
+        Target::Folia => {
+            let windows: Vec<[f64; 5]> = d
+                .server
+                .iter()
+                .filter_map(|s| match s {
+                    Sample::Regions(t, v) if inside(*t) => Some(*v),
+                    _ => None,
+                })
+                .collect();
+            let col = |i: usize| -> Vec<f64> {
+                let mut v: Vec<f64> = windows
+                    .iter()
+                    .map(|w| w[i])
+                    .filter(|v| v.is_finite())
+                    .collect();
+                v.sort_by(f64::total_cmp);
+                v
+            };
+            let worst = col(2);
+            json!({
+                "source": "/tps every 5 s: MSPT of the busiest region",
+                "windows": windows.len(),
+                "mean": round(mean(&worst)),
+                "p50": round(pct(&worst, 50.0)),
+                "p95": round(pct(&worst, 95.0)),
+                "p99": round(pct(&worst, 99.0)),
+                "max": round(worst.last().copied()),
+                "lowest_region_tps": round(mean(&col(0))),
+                "median_region_tps": round(mean(&col(1))),
+                "utilisation_percent": round(mean(&col(3))),
+                "regions": round(mean(&col(4))),
             })
         }
         // Proxies do not tick.

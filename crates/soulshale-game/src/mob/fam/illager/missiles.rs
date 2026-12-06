@@ -215,6 +215,29 @@ pub fn tick(t: &mut MissileTick<'_, '_>) {
     }
 }
 
+/// Paper's `Projectile.hitEntity` of a fireball or shulker bullet: `hitTargetOrDeflectSelf`
+/// on `target` at `at` (a breeze turns it back instead); false for another kind.
+pub(crate) fn forced_hit(t: &mut MissileTick<'_, '_>, target: EntityId, at: Vec3) -> bool {
+    let Some(d) = t.ents.missile(t.id).cloned() else {
+        return false;
+    };
+    let hit = Hit::Entity(target, at);
+    match d.kind {
+        MissileKind::SmallFireball | MissileKind::Fireball => {
+            if !deflected(t, hit, true) {
+                fireball_hit(t, &d, hit, at);
+            }
+        }
+        MissileKind::ShulkerBullet => {
+            if !deflected(t, hit, false) {
+                bullet_hit(t, &d, hit);
+            }
+        }
+        _ => return false,
+    }
+    true
+}
+
 fn discard(t: &mut MissileTick<'_, '_>) {
     if let Some(d) = t.ents.missile_mut(t.id) {
         d.removed = true;
@@ -249,6 +272,7 @@ fn fireball_tick(t: &mut MissileTick<'_, '_>) {
     if let Some(slot) = t.ents.missile_mut(me) {
         *slot = d.clone();
     }
+    crate::mob::missile::shoot_after_move(t);
     // `shouldBurn`: the fireball itself burns.
     if let Some(mut e) = t.ents.store.get_mut(me) {
         e.set_flags(EntityFlags::ON_FIRE, true);
@@ -794,6 +818,7 @@ fn potion_tick(t: &mut MissileTick<'_, '_>) {
     if let Some(slot) = t.ents.missile_mut(me) {
         *slot = d.clone();
     }
+    crate::mob::missile::shoot_after_move(t);
     if hit != Hit::Miss && !deflected(t, hit, false) {
         potion_hit(t, &d, hit, new_pos);
     }
@@ -915,14 +940,8 @@ fn instant(
             if m.health > 0.0 {
                 m.health = (m.health + amount).min(m.max_health());
             }
-        } else if t.ents.player(target).is_some() {
-            let Entities { store, players, .. } = &mut *t.ents;
-            if let Some(mut e) = store.get_mut(target) {
-                let row = e.as_ref().kind_row();
-                if let Some(p) = players.get_mut(row) {
-                    crate::survival::player::heal(&mut e, p, amount);
-                }
-            }
+        } else if let Some((mut e, p)) = t.ents.player_entity_mut(target) {
+            crate::survival::player::heal(&mut e, p, amount);
         }
         if let Some(mut e) = t.ents.store.get_mut(target) {
             e.mark_data_dirty();

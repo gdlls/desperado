@@ -59,6 +59,8 @@ pub struct ItemData {
     pub supporting: Option<BlockPos>,
     /// `onGroundNoBlocks`: on the ground without a block below (not saved).
     pub ground_no_blocks: bool,
+    /// `CustomName`, encoded as the network's text component.
+    pub custom_name: Option<Box<[u8]>>,
 }
 
 impl ItemData {
@@ -88,6 +90,7 @@ impl ItemData {
             no_physics: false,
             supporting: None,
             ground_no_blocks: false,
+            custom_name: None,
         }
     }
 
@@ -535,7 +538,7 @@ pub fn burn_effects(level: &mut crate::level::Level, id: EntityId, burn: Burn) {
     }
     // Paper's `EntityLandEvent`: cancelled, the landing does nothing.
     if let Some((at, on, distance)) = burn.landed
-        && crate::gameplay_actions::entity_land(&level.entities, id, on, distance).is_some()
+        && crate::gameplay_actions::entity_land(level, &level.entities, id, on, distance).is_some()
     {
         let on_state = level.block(on);
         // `Block.fallOn`: only farmland draws for an item (`nextFloat() < fallDistance - 0.5`
@@ -576,7 +579,9 @@ pub fn burn_effects(level: &mut crate::level::Level, id: EntityId, burn: Burn) {
         for stack in contents {
             crate::block::drops::spawn_item_moving(level, pos, stack, None, 0, None);
         }
-        level.entities.despawn(id);
+        level
+            .entities
+            .despawn_for(id, crate::gameplay_actions::remove_cause::DEATH);
     }
 }
 

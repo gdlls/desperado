@@ -74,7 +74,7 @@ pub fn teleport_randomly(
             None => (x, z),
         };
         // `stopRiding` comes before each try.
-        if ents.riding.vehicle_of(player).is_some() {
+        if ents.vehicle_of(player).is_some() {
             crate::riding::stop_riding(ents, env, player);
         }
         // `randomTeleport(x, y, z, true)`: down to the first block that blocks motion.

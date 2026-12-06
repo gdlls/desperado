@@ -413,6 +413,53 @@ impl BlockEntities {
         }
     }
 
+    /// Sets Paper's listener range of the sculk sensor at `pos` (`None`: Vanilla's) and
+    /// registers its game event listener with the new radius; false for another block entity.
+    pub fn set_listener_range(&mut self, pos: BlockPos, range: Option<i32>) -> bool {
+        let Some(entry) = self
+            .chunks
+            .get_mut(&pos.chunk())
+            .and_then(|c| c.get_mut(&pos))
+        else {
+            return false;
+        };
+        let old = listener_of(pos, &entry.entity);
+        let BlockEntity::SculkSensor(sensor) = &mut entry.entity else {
+            return false;
+        };
+        sensor.listener_range = range;
+        let new = listener_of(pos, &entry.entity);
+        if old != new {
+            if let Some(l) = old {
+                self.listeners.unregister(l);
+            }
+            if let Some(l) = new {
+                self.listeners.register(l);
+            }
+        }
+        self.set_foreign(
+            pos,
+            crate::block::sculk::LISTENER_RANGE_KEY,
+            range.map(Tag::Int),
+        );
+        true
+    }
+
+    /// Sets one foreign key ([`foreign_key`]) the block entity at `pos` keeps and saves
+    /// (a plugin's Paper state), `None` removes it.
+    pub fn set_foreign(&mut self, pos: BlockPos, key: &str, value: Option<Tag>) {
+        let mut foreign = self.kept_foreign(pos).cloned().unwrap_or_default();
+        match value {
+            Some(v) => {
+                foreign.insert(key, v);
+            }
+            None => {
+                foreign.remove(key);
+            }
+        }
+        self.set_kept_foreign(pos, foreign);
+    }
+
     /// Adds what the block entity at `pos` keeps (components, foreign keys) to its saved data.
     fn add_kept(&self, pos: BlockPos, nbt: &mut Compound) {
         let Some(kept) = self.entry(pos).and_then(|e| e.kept.as_deref()) else {
@@ -783,7 +830,14 @@ impl Level {
                     }
                     if let BlockEntity::Furnace(_) = entity {
                         let at = crate::block::furnace::center(pos);
-                        crate::block::furnace::award_experience(self, pos, at);
+                        let cause = crate::paper_more::orb_cause(
+                            soulshale_abi::v2::entities::xp_orb_reason::FURNACE,
+                            0,
+                            0,
+                        );
+                        self.with_orb_cause(cause, |level| {
+                            crate::block::furnace::award_experience(level, pos, at);
+                        });
                     }
                 }
             }

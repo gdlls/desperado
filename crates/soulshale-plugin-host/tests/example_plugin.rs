@@ -271,7 +271,7 @@ fn example_plugin_runs_through_the_abi() {
         .player_login(
             7,
             "Herobrine",
-            "127.0.0.1",
+            ("127.0.0.1", ""),
             soulshale_abi::login_reason::ALLOWED,
             "",
         )
@@ -285,7 +285,7 @@ fn example_plugin_runs_through_the_abi() {
         .player_login(
             8,
             "Steve",
-            "127.0.0.1",
+            ("127.0.0.1", ""),
             soulshale_abi::login_reason::FULL,
             "\"full\"",
         )
@@ -529,7 +529,7 @@ fn example_plugin_runs_through_the_abi() {
     assert_eq!(server.called("message"), ["message hello:pong abc"]);
 
     // Advancements and another plugin's event (skipped while cancelled).
-    host.advancement_done(0, PLAYER, "minecraft:story/root");
+    host.advancement_done(0, PLAYER, "minecraft:story/root", "");
     assert_eq!(
         host.fire_event("economy:payment", "economy", b"5 coins", false),
         Some(false)

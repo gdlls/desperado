@@ -461,6 +461,18 @@ fn create_path_limited(
     {
         return found;
     }
+    // Paper's `EntityPathfindEvent` of a new search; cancelled, no path.
+    if let Some(&target) = targets.first()
+        && !crate::gameplay_actions::entity_pathfind(
+            t.level,
+            t.ents,
+            t.id,
+            target,
+            t.mob_ref().target,
+        )
+    {
+        return Found::Path(None);
+    }
     if t.cx.path_budget == 0 {
         return Found::Path(None);
     }
@@ -758,6 +770,46 @@ impl PathQueue {
         }
     }
 
+    /// Splits off one queue per zone of a tiled round: the waiting searches of the mobs
+    /// `zone_of` places in a zone move into its queue.
+    pub fn split_zones(
+        &mut self,
+        count: usize,
+        zone_of: impl Fn(soulshale_world::entity::EntityId) -> Option<usize>,
+    ) -> Vec<PathQueue> {
+        let mut zones: Vec<PathQueue> = (0..count)
+            .map(|_| PathQueue {
+                enabled: self.enabled,
+                ticket: self.ticket,
+                now: self.now,
+                ..PathQueue::default()
+            })
+            .collect();
+        if !self.pending.is_empty() {
+            let pending = std::mem::take(&mut self.pending);
+            for (id, d) in pending {
+                match zone_of(id).and_then(|z| zones.get_mut(z)) {
+                    Some(zone) => {
+                        zone.pending.insert(id, d);
+                    }
+                    None => {
+                        self.pending.insert(id, d);
+                    }
+                }
+            }
+        }
+        zones
+    }
+
+    /// Takes a zone's queue back: its searches run with the world's, after them.
+    pub fn absorb(&mut self, mut zone: PathQueue) {
+        self.requests.append(&mut zone.requests);
+        self.pending.extend(zone.pending);
+        self.ticket = self.ticket.max(zone.ticket);
+        self.now = self.now.max(zone.now);
+        self.carry = self.carry.saturating_add(zone.carry);
+    }
+
     /// The unused reserved nodes of the last phase (taken once).
     pub fn take_carry(&mut self) -> u64 {
         std::mem::take(&mut self.carry)
@@ -1042,7 +1094,7 @@ pub fn block_shape_changed(level: &mut crate::level::Level, pos: BlockPos) {
     let mut due: Vec<soulshale_world::entity::EntityId> = Vec::new();
     {
         let ents = &level.entities;
-        for (id, m) in ents.mobs.iter() {
+        for (id, m) in ents.all_mobs() {
             let nav = &m.nav;
             if nav.has_delayed_recomputation {
                 continue;

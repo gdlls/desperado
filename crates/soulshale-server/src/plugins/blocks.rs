@@ -453,6 +453,15 @@ impl BlocksWrite for PluginWorld<'_> {
         super::block_props::set(self, pos, prop, value)
     }
 
+    fn act(
+        &mut self,
+        _world: WorldHandle,
+        pos: BlockPos,
+        spec: &soulshale_abi::v2::blocks::BlockActionSpec,
+    ) -> Result<Value> {
+        super::block_acts::act(self, pos, spec)
+    }
+
     fn set(
         &mut self,
         _world: WorldHandle,

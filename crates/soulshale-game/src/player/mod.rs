@@ -379,14 +379,24 @@ pub fn sync_inventory(
     entities: &mut crate::entities::Entities,
     id: soulshale_world::entity::EntityId,
 ) {
-    if let Some(p) = entities.player_mut(id) {
-        let sink = std::sync::Arc::clone(&p.connection.sink);
-        p.inventory.broadcast_changes(sink.as_ref());
-    }
+    send_inventory(entities, id);
     let kinds = [soulshale_abi::v2::events::event::INVENTORY_SLOT_CHANGE];
     with_player_hooks(entities, id, &kinds, |p, events| {
         p.advancements.check_inventory(&p.inventory, events);
     });
+}
+
+/// The slot packets of what a plugin put into a player's inventory, as Paper's
+/// `CraftInventoryPlayer.setItem` sends them: the inventory's container listener
+/// (`INVENTORY_SLOT_CHANGE`) notices the change in the player's next tick.
+pub fn send_inventory(
+    entities: &mut crate::entities::Entities,
+    id: soulshale_world::entity::EntityId,
+) {
+    if let Some(p) = entities.player_mut(id) {
+        let sink = std::sync::Arc::clone(&p.connection.sink);
+        p.inventory.broadcast_changes(sink.as_ref());
+    }
 }
 
 /// The hooks without the `Send` bound.

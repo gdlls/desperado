@@ -169,7 +169,7 @@ fn add_mob_with_look(
             {
                 super::super::fam::classic::chicken_mut(c).jockey = true;
             }
-            level.entities.riding.add(id, vehicle, false);
+            level.entities.add_passenger(id, vehicle, false);
             spawned.push(vehicle);
             continue;
         }
@@ -179,11 +179,11 @@ fn add_mob_with_look(
         match e.relation {
             Relation::RidesExtra(i) => {
                 if let Some(&vehicle) = spawned.get(i) {
-                    level.entities.riding.add(other, vehicle, false);
+                    level.entities.add_passenger(other, vehicle, false);
                 }
             }
-            Relation::RidesIt => level.entities.riding.add(other, id, false),
-            Relation::CarriesIt => level.entities.riding.add(id, other, false),
+            Relation::RidesIt => level.entities.add_passenger(other, id, false),
+            Relation::CarriesIt => level.entities.add_passenger(id, other, false),
             Relation::Beside | Relation::Existing(_) => {}
         }
         let reason = if rides {

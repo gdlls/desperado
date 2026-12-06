@@ -703,6 +703,7 @@ pub fn notify_trade_in_level(
     let Some(pos) = level.entities.store.get(id).map(|e| e.pos()) else {
         return false;
     };
+    let cause = trade_orb_cause(&level.entities, id);
     let Some(m) = level.entities.mob_mut(id) else {
         return false;
     };
@@ -730,7 +731,7 @@ pub fn notify_trade_in_level(
         // `WanderingTrader.rewardTradeXp`.
         if reward {
             let pop = 3 + m.random.next_int_bounded(4);
-            pop_orb(level, orb, pop);
+            pop_orb(level, orb, pop, cause);
         }
         return false;
     }
@@ -766,17 +767,33 @@ pub fn notify_trade_in_level(
         pop += 5;
     }
     if reward {
-        pop_orb(level, orb, pop);
+        pop_orb(level, orb, pop, cause);
     }
     resend
 }
 
 /// `addFreshEntity(new ExperienceOrb(level, x, y, z, popXp))`: one orb of the whole value, not
 /// split or merged like `ExperienceOrb.award`.
-fn pop_orb(level: &mut Level, pos: Vec3, value: i32) {
+fn pop_orb(level: &mut Level, pos: Vec3, value: i32, cause: crate::paper_more::OrbCause) {
     level.with_spawn_world(|entities, level, network_ids| {
-        crate::experience_orb::spawn(entities, level, network_ids, pos, Vec3::ZERO, value);
+        entities.with_orb_cause(cause, |entities| {
+            crate::experience_orb::spawn(entities, level, network_ids, pos, Vec3::ZERO, value)
+        });
     });
+}
+
+/// The cause of a trade's orbs: the merchant and its trading player.
+fn trade_orb_cause(ents: &Entities, id: EntityId) -> crate::paper_more::OrbCause {
+    let uuid = |e: EntityId| ents.store.get(e).map_or(0, |e| e.uuid());
+    let player = ents
+        .mob(id)
+        .and_then(|m| state(m).merchant.trading_player)
+        .map_or(0, uuid);
+    crate::paper_more::orb_cause(
+        soulshale_abi::v2::entities::xp_orb_reason::VILLAGER_TRADE,
+        uuid(id),
+        player,
+    )
 }
 
 // --- Starting a trade ----------------------------------------------------------------------------

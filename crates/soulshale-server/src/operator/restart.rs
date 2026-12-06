@@ -183,6 +183,18 @@ pub(crate) fn cancel(global: &Global) -> Option<Plan> {
     Some(plan)
 }
 
+/// The message a player taken over from the previous server process gets once it is back in
+/// the game: how long the restart took for it.
+pub(crate) fn resumed_message(pause: Duration) -> Component {
+    let seconds = Arg::Component(Box::new(
+        Component::text(format!("{:.1}s", pause.as_secs_f64()))
+            .color(Color::Named(NamedColor::Yellow)),
+    ));
+    Component::translatable_args("soulshale.restart.resumed", vec![seconds])
+        .fallback("The server restarted (%s)")
+        .color(Color::Named(NamedColor::Green))
+}
+
 /// The message players are kicked with when the server stops for a restart.
 pub(crate) fn kick_message(global: &Global) -> Option<Component> {
     global.operator.restart.restarting().then(|| {
@@ -229,6 +241,10 @@ pub(crate) fn tick(server: &mut Server, tick: u64) {
         restarts.keep_players.store(keep, Ordering::Relaxed);
         if keep {
             log::info!("Restarting the server; players stay connected");
+            let line = Component::translatable_args("soulshale.restart.now.kept", vec![])
+                .fallback("The server restarts now. You stay connected.")
+                .color(Color::Named(NamedColor::Gold));
+            global.players.broadcast_system(line, false, None);
         } else if config.keep_players {
             log::info!(
                 "Restarting the server (exit code {code}); keeping the players connected needs \

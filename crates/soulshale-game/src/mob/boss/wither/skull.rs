@@ -173,11 +173,38 @@ pub fn tick_skull(t: &mut SpecialTick<'_, '_>) {
     if !hit {
         return;
     }
+    skull_hit(t, &skull, hit_entity, block_hit, pos);
+}
+
+/// Paper's `Projectile.hitEntity` of a wither skull: its hit on `target` at `at`, the
+/// explosion where it is, then it is gone; false for another entity.
+pub(crate) fn forced_skull_hit(t: &mut SpecialTick<'_, '_>, target: EntityId, at: Vec3) -> bool {
+    let Some(SpecialData::WitherSkull(skull)) = t.ents.special(t.id) else {
+        return false;
+    };
+    let skull = (**skull).clone();
+    let Some(pos) = t.ents.store.get(t.id).map(|e| e.pos()) else {
+        return false;
+    };
+    skull_hit(t, &skull, Some((target, at)), None, pos);
+    true
+}
+
+/// `onHit` of a skull that hit something: `onHitEntity` or `onHitBlock`, `PROJECTILE_LAND`,
+/// then the explosion at `pos`; the skull is gone.
+fn skull_hit(
+    t: &mut SpecialTick<'_, '_>,
+    skull: &Skull,
+    hit_entity: Option<(EntityId, Vec3)>,
+    block_hit: Option<(BlockPos, Vec3)>,
+    pos: Vec3,
+) {
+    let id = t.id;
     if let Some((target, _)) = hit_entity {
         // `Projectile.onHit`: a `#redirectable_projectile` it hits flies off along the
         // owner's look.
         crate::mob::attack::aim_deflect(t.ents, target, skull.owner, skull.owner);
-        skull_hit_entity(t, &skull, target);
+        skull_hit_entity(t, skull, target);
         let at = hit_entity.map_or(pos, |(_, at)| at);
         crate::mob::missile::land_event(t.env.out, t.level, id, skull.owner, None, at);
     } else if let Some((block, at)) = block_hit {

@@ -3,9 +3,12 @@
 //! Times are UTC: the standard library has no time zone database and the logger is not worth
 //! a dependency.
 //!
-//! On a console that shows colours, WARN lines are yellow, ERROR lines red and `§` codes in
-//! messages become terminal colours; everywhere else the codes are stripped and lines stay plain
-//! text. `SOULSHALE_COLOR=always|never` overrides the detection, `NO_COLOR` turns colours off.
+//! On a console that shows colours, the time and thread are dim, the level has its colour, WARN
+//! lines are yellow, ERROR lines red, DEBUG and TRACE lines dim, and `§` codes in messages
+//! become terminal colours (the server marks its important lines with them, in the colours of
+//! its commands: `soulshale_protocol::text::style::console`). Everywhere else the codes are
+//! stripped and lines stay plain text. `SOULSHALE_COLOR=always|never` overrides the detection,
+//! `NO_COLOR` turns colours off, `FORCE_COLOR` or `CLICOLOR_FORCE` on.
 //!
 //! With [`start_file`] the same lines, always plain, also go to `logs/latest.log` ([`logfile`]).
 
@@ -175,12 +178,18 @@ fn write_line(
         Level::Error => ("ERROR", "\x1b[31m"),
         Level::Warn => ("WARN", "\x1b[33m"),
         Level::Info => ("INFO", ""),
-        Level::Debug => ("DEBUG", ""),
-        Level::Trace => ("TRACE", ""),
+        Level::Debug => ("DEBUG", DIM),
+        Level::Trace => ("TRACE", DIM),
     };
     let base = if color { base } else { "" };
-    out.write_str(base)?;
-    write!(out, "[{h:02}:{m:02}:{s:02}] [{name}/{level}]: ")?;
+    if color {
+        write!(
+            out,
+            "{DIM}[{h:02}:{m:02}:{s:02}] [{name}/{RESET}{base}{level}{DIM}]:{RESET} {base}"
+        )?;
+    } else {
+        write!(out, "[{h:02}:{m:02}:{s:02}] [{name}/{level}]: ")?;
+    }
     let mut codes = Codes {
         out: &mut *out,
         color,
@@ -199,10 +208,14 @@ fn write_line(
         write!(codes, "... ({cut} more characters)")?;
     }
     if codes.styled {
-        out.write_str("\x1b[0m")?;
+        out.write_str(RESET)?;
     }
     out.write_str("\n")
 }
+
+/// Dark grey: the time and thread of every line, DEBUG and TRACE lines.
+const DIM: &str = "\x1b[90m";
+const RESET: &str = "\x1b[0m";
 
 /// Characters of a message written at most; the rest is counted instead.
 const MAX_MESSAGE_CHARS: usize = 16 * 1024;
@@ -424,10 +437,23 @@ fn color() -> bool {
         Ok("never") => return false,
         _ => {}
     }
-    if std::env::var_os("NO_COLOR").is_some_and(|v| !v.is_empty()) {
+    let set = |name: &str| std::env::var(name).ok().filter(|v| !v.is_empty());
+    if set("NO_COLOR").is_some() {
         return false;
     }
-    // Pterodactyl's panel console shows colours.
+    // The common ways to ask for colours where the output is no terminal (a web panel that
+    // reads a pipe, `docker logs` of a container without a terminal).
+    if set("FORCE_COLOR").is_some_and(|v| v != "0" && v != "false")
+        || set("CLICOLOR_FORCE").is_some_and(|v| v != "0")
+    {
+        crate::terminal::enable_vt();
+        return true;
+    }
+    if set("TERM").as_deref() == Some("dumb") {
+        return false;
+    }
+    // Pterodactyl and Pelican (Wings) give the server a terminal (`Tty` of the container) and
+    // show its colours; `P_SERVER_UUID` also covers a panel setup that pipes the output.
     let console = std::io::stderr().is_terminal() || std::env::var_os("P_SERVER_UUID").is_some();
     console && crate::terminal::enable_vt()
 }
@@ -550,6 +576,41 @@ mod tests {
         assert_eq!(
             render("§x§a§b§c§d§e§fhex §x§1§2zz", true),
             "\x1b[0;38;2;171;205;239mhex zz"
+        );
+    }
+
+    /// One log line at `level` with the time 01:02:03 and this test's thread name.
+    fn line(level: Level, message: &str, color: bool) -> String {
+        let mut out = String::new();
+        let args = format_args!("{message}");
+        let record = Record::builder().level(level).args(args).build();
+        let _ = write_line(&mut out, color, 3723, &record);
+        let thread = std::thread::current();
+        out.replace(thread.name().unwrap_or("unnamed"), "T")
+    }
+
+    #[test]
+    fn plain_lines_have_the_vanilla_format() {
+        assert_eq!(
+            line(Level::Info, "§aDone (1.000s)!§r For help", false),
+            "[01:02:03] [T/INFO]: Done (1.000s)! For help\n"
+        );
+        assert_eq!(line(Level::Warn, "w", false), "[01:02:03] [T/WARN]: w\n");
+    }
+
+    #[test]
+    fn coloured_lines_dim_the_prefix() {
+        assert_eq!(
+            line(Level::Info, "§aDone§r!", true),
+            "\x1b[90m[01:02:03] [T/\x1b[0mINFO\x1b[90m]:\x1b[0m \x1b[0;92mDone\x1b[0m!\x1b[0m\n"
+        );
+        assert_eq!(
+            line(Level::Warn, "w", true),
+            "\x1b[90m[01:02:03] [T/\x1b[0m\x1b[33mWARN\x1b[90m]:\x1b[0m \x1b[33mw\x1b[0m\n"
+        );
+        assert_eq!(
+            line(Level::Debug, "d", true),
+            "\x1b[90m[01:02:03] [T/\x1b[0m\x1b[90mDEBUG\x1b[90m]:\x1b[0m \x1b[90md\x1b[0m\n"
         );
     }
 

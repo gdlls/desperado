@@ -209,7 +209,20 @@ impl ChunkGeneratorProvider for ScenarioGenerators {
                 .default_state();
             states.extend(std::iter::repeat_n(state.0, height as usize));
         }
-        Ok(Arc::new(FlatGenerator::new(world, &states)))
+        // The recorder's flat Nether and End have their own biome (`ParityServer`).
+        let biome = match world.dimension.as_str() {
+            NETHER => Some("minecraft:nether_wastes"),
+            END => Some("minecraft:the_end"),
+            _ => None,
+        };
+        let mut info = world.clone();
+        if let Some(i) = biome
+            .and_then(|b| world.biomes.iter().position(|id| id == b))
+            .and_then(|i| u16::try_from(i).ok())
+        {
+            info.default_biome = i;
+        }
+        Ok(Arc::new(FlatGenerator::new(&info, &states)))
     }
 }
 
@@ -321,9 +334,15 @@ impl ServerWorld {
         )
     }
 
+    /// The tiled rounds of the selected world's entity phase, their entity ticks and their
+    /// escapes.
+    pub fn zone_rounds(&mut self) -> (u64, u64, u64) {
+        self.server.world(self.selected).entity_zones()
+    }
+
     /// [`ServerWorld::new`] with the server's jobs on `scheduler` instead of inline (the
     /// stream-identity check runs the tick phases on threads).
-    pub(crate) fn with_scheduler(
+    pub fn with_scheduler(
         spec: &WorldSpec,
         scheduler: Box<dyn soulshale_server::Scheduler>,
     ) -> Result<Self, String> {
@@ -356,6 +375,7 @@ impl ServerWorld {
         if spec.profile != "vanilla" {
             toml.push_str("\n[performance.tick]\nparallel-dimensions = false\n");
         }
+        toml.push_str(&spec.config);
         std::fs::write(dir.join("soulshale.toml"), toml).map_err(io)?;
         std::fs::write(
             dir.join("server.properties"),
@@ -473,6 +493,17 @@ impl ServerWorld {
         world
             .server
             .command(&format!("difficulty {}", spec.difficulty));
+        if crate::entity_island() {
+            let worlds: Vec<WorldId> = world.server.global().dimensions.worlds().collect();
+            for id in worlds {
+                world
+                    .server
+                    .world(id)
+                    .level_mut()
+                    .entities
+                    .set_partitioned(true);
+            }
+        }
         let overworld = world_id(&world.server, OVERWORLD)?;
         let predecorated = if spec.snapshot.is_some() && world.selected == overworld {
             crate::snapshot::predecorate(world.server.world(overworld).level_mut(), &spec.forced)?
@@ -752,9 +783,12 @@ impl ServerWorld {
     /// The network id of the entity `uuid` in any world.
     fn network_id_of(&self, uuid: u128) -> Option<i32> {
         self.server.global().dimensions.worlds().find_map(|id| {
-            let columns = self.server.world_ref(id).level().entities.store.columns();
-            let row = columns.uuid.iter().position(|&u| u == uuid)?;
-            columns.network_id.get(row).map(|n| n.0)
+            let store = &self.server.world_ref(id).level().entities.store;
+            store.parts().iter().find_map(|p| {
+                let columns = p.columns();
+                let row = columns.uuid.iter().position(|&u| u == uuid)?;
+                columns.network_id.get(row).map(|n| n.0)
+            })
         })
     }
 
@@ -879,6 +913,8 @@ impl ServerWorld {
 
 impl Drop for ServerWorld {
     fn drop(&mut self) {
+        // The next scenario on this thread reads its own game data again.
+        soulshale_game::player::play::unbind_game_data(self.server.global().game_cell());
         let _ = std::fs::remove_dir_all(&self.dir);
     }
 }
@@ -964,7 +1000,8 @@ impl ScenarioWorld for ServerWorld {
             .dimensions
             .name_or_overworld(self.selected);
         let ents = &level.entities;
-        let core = ents.store.columns();
+        let mut scratch = soulshale_world::entity::FlatScratch::default();
+        let core = ents.store.flat_rows(&mut scratch).core;
         let name_of = |id: EntityId| ents.store.get(id).and_then(|e| self.name_of(e.uuid()));
         for row in 0..core.id.len() {
             let pos = core.pos[row];
@@ -995,7 +1032,7 @@ impl ScenarioWorld for ServerWorld {
             };
             let mut detail = entity_detail(
                 ents,
-                row,
+                core.id[row],
                 &name_of,
                 &is_client,
                 self.spec.player_state,

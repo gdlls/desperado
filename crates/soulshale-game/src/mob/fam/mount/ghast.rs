@@ -350,7 +350,7 @@ pub fn passenger_removed(
     id: EntityId,
 ) {
     set_still_timeout(ents, id, |_| 10);
-    if ents.riding.passengers_of(id).is_empty() {
+    if ents.passengers_of(id).is_empty() {
         if let Some(m) = ents.mob_mut(id) {
             // `clearHome`: `restrictTo(BlockPos.ZERO, -1)`.
             m.restrict_center = BlockPos::new(0, 0, 0);
@@ -423,8 +423,8 @@ pub fn custom_server_ai_step(t: &mut Tick<'_, '_>) {
     if t.mob_ref().baby {
         super::ai::tick(t);
     }
-    let leashed = t.ents.leashes.contains_key(&t.id);
-    let ridden = !t.ents.riding.passengers_of(t.id).is_empty();
+    let leashed = t.ents.is_leashed(t.id);
+    let ridden = !t.ents.passengers_of(t.id).is_empty();
     if !leashed && !ridden {
         let m = t.mob_ref();
         let radius = if !m.baby && !harnessed(m) { 64 } else { 32 };

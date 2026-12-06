@@ -868,12 +868,17 @@ fn entities(data: &Path) -> Result<String> {
         attrs.len()
     );
     for a in &attrs {
+        let name = a["name"].as_str().unwrap_or_default();
+        let sentiment = a["sentiment"]
+            .as_str()
+            .ok_or_else(|| format!("attributes.json: {name} has no sentiment"))?;
         let _ = writeln!(
             o,
-            "    AttributeInfo {{ name: {:?}, default: {}, syncable: {} }},",
-            a["name"].as_str().unwrap_or_default(),
+            "    AttributeInfo {{ name: {:?}, default: {}, syncable: {}, sentiment: {:?} }},",
+            name,
             f64_of(&a["default"]),
-            a["syncable"].as_bool().unwrap_or(false)
+            a["syncable"].as_bool().unwrap_or(false),
+            sentiment
         );
     }
     let _ = writeln!(

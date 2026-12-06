@@ -91,7 +91,6 @@ pub fn is_saddled(m: &MobData) -> bool {
 fn mob_controlled(t: &Tick<'_, '_>) -> bool {
     t.mob_ref().kind == Kind::ZombieHorse
         && t.ents
-            .riding
             .passengers_of(t.id)
             .first()
             .is_some_and(|&p| t.ents.mob(p).is_some())
@@ -857,7 +856,7 @@ pub fn interact(ix: &mut Interact<'_, '_>) -> Interaction {
             m.persistent = true;
         }
     }
-    let vehicle = !ix.ents.riding.passengers_of(ix.target).is_empty();
+    let vehicle = !ix.ents.passengers_of(ix.target).is_empty();
     let open_inventory = !baby && tame && ix.sneaking;
     let dandelion = item_name(ix.stack) == "minecraft:golden_dandelion";
     if kind != Kind::SkeletonHorse
@@ -1301,7 +1300,7 @@ pub fn tick(t: &mut Tick<'_, '_>, g: &mut Goal) {
             if t.mob().random.next_int_bounded(interval.max(1)) != 0 {
                 return;
             }
-            let Some(&passenger) = t.ents.riding.passengers_of(t.id).first() else {
+            let Some(&passenger) = t.ents.passengers_of(t.id).first() else {
                 return;
             };
             if t.ents.player(passenger).is_some() {

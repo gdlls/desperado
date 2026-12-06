@@ -7,7 +7,7 @@
   "exported_at": "2026-11-24T00:00:00+00:00",
   "name": "Desperado (Simple)",
   "author": "soulshale@hthoene.de",
-  "description": "Desperado: a Minecraft Java Edition server that plays exactly like the official one, but is faster and needs less memory. A fork of Soulshale (https://github.com/hthoene/soulshale). This egg shows only the basic settings; everything else uses the defaults of the chosen server type. For every setting use the egg \"Desperado\" (servers can switch between the two). The image (Startup page) picks the Minecraft version; the default \"Latest Minecraft\" always runs the newest release (the newest beta while no release exists) and follows new versions on the next restart, other new versions appear after re-importing this egg. https://github.com/gdlls/desperado",
+  "description": "Desperado: a Minecraft Java Edition server that plays exactly like the official one, but is faster and needs less memory. A fork of Soulshale (https://github.com/hthoene/soulshale). This egg shows only the basic settings; everything else uses the defaults of the chosen server type. A value entered here wins over server.properties at every start; empty or \"default\" lets the file decide. For every setting use the egg \"Desperado\" (servers can switch between the two). The image (Startup page) picks the Minecraft version; the default \"Latest Minecraft\" always runs the newest release (the newest beta while no release exists) and follows new versions on the next restart, other new versions appear after re-importing this egg. https://github.com/gdlls/desperado",
   "features": [
     "eula"
   ],
@@ -44,19 +44,19 @@
     },
     {
       "name": "Server Type (Profile)",
-      "description": "How the server plays. paper (default): behaves like a default Paper server. vanilla: as close to the official Minecraft server as possible; choose it for exact Vanilla behaviour. performance: faster with many players, a few small differences to Vanilla. spigot: behaves like a Spigot server. technical: like Vanilla, with extras for technical players.",
+      "description": "How the server plays. default: the type saved on the server (paper on a new server). paper: behaves like a default Paper server. vanilla: as close to the official Minecraft server as possible; choose it for exact Vanilla behaviour. performance: faster with many players, a few small differences to Vanilla. spigot: behaves like a Spigot server. technical: like Vanilla, with extras for technical players.",
       "env_variable": "SOULSHALE_PROFILE",
-      "default_value": "paper",
+      "default_value": "default",
       "user_viewable": true,
       "user_editable": true,
-      "rules": "required|string|in:vanilla,technical,paper,spigot,performance",
+      "rules": "required|string|in:default,vanilla,technical,paper,spigot,performance",
       "field_type": "text"
     },
     {
       "name": "Server Name (MOTD)",
       "description": "The text players see below your server in their multiplayer list.",
       "env_variable": "SOULSHALE_MOTD",
-      "default_value": "A Minecraft Server",
+      "default_value": "",
       "user_viewable": true,
       "user_editable": true,
       "rules": "nullable|string",
@@ -66,60 +66,60 @@
       "name": "Max Players",
       "description": "How many players can play at the same time.",
       "env_variable": "SOULSHALE_MAX_PLAYERS",
-      "default_value": "20",
+      "default_value": "",
       "user_viewable": true,
       "user_editable": true,
-      "rules": "required|integer",
+      "rules": "nullable|integer",
       "field_type": "text"
     },
     {
       "name": "Game Mode",
       "description": "The game mode of new players: survival, creative, adventure or spectator.",
       "env_variable": "SOULSHALE_GAMEMODE",
-      "default_value": "survival",
+      "default_value": "default",
       "user_viewable": true,
       "user_editable": true,
-      "rules": "required|string|in:survival,creative,adventure,spectator",
+      "rules": "nullable|string|in:default,survival,creative,adventure,spectator",
       "field_type": "text"
     },
     {
       "name": "Difficulty",
       "description": "How hard the game is: peaceful (no monsters), easy, normal or hard.",
       "env_variable": "SOULSHALE_DIFFICULTY",
-      "default_value": "easy",
+      "default_value": "default",
       "user_viewable": true,
       "user_editable": true,
-      "rules": "required|string|in:peaceful,easy,normal,hard",
+      "rules": "nullable|string|in:default,peaceful,easy,normal,hard",
       "field_type": "text"
     },
     {
       "name": "Hardcore",
       "description": "Switch on for hardcore: always hard, and players have only one life.",
       "env_variable": "SOULSHALE_HARDCORE",
-      "default_value": "false",
+      "default_value": "default",
       "user_viewable": true,
       "user_editable": true,
-      "rules": "required|string|in:true,false",
+      "rules": "nullable|string|in:default,true,false",
       "field_type": "text"
     },
     {
       "name": "Whitelist",
       "description": "Switch on so that only players you add with /whitelist add <name> in the console can join.",
       "env_variable": "SOULSHALE_WHITE_LIST",
-      "default_value": "false",
+      "default_value": "default",
       "user_viewable": true,
       "user_editable": true,
-      "rules": "required|string|in:true,false",
+      "rules": "nullable|string|in:default,true,false",
       "field_type": "text"
     },
     {
       "name": "Online Mode",
       "description": "Keep on: only players with a real Minecraft account can join. Switch off only if your server runs behind a proxy such as Velocity.",
       "env_variable": "SOULSHALE_ONLINE_MODE",
-      "default_value": "true",
+      "default_value": "default",
       "user_viewable": true,
       "user_editable": true,
-      "rules": "required|string|in:true,false",
+      "rules": "nullable|string|in:default,true,false",
       "field_type": "text"
     },
     {
@@ -136,30 +136,60 @@
       "name": "View Distance",
       "description": "How far players can see, in chunks (2 to 32). 10 is the Minecraft default; lower values save memory and CPU.",
       "env_variable": "SOULSHALE_VIEW_DISTANCE",
-      "default_value": "10",
+      "default_value": "",
       "user_viewable": true,
       "user_editable": true,
-      "rules": "required|integer|between:2,32",
+      "rules": "nullable|integer|between:2,32",
       "field_type": "text"
     },
     {
       "name": "World Format",
       "description": "How the world is saved for new worlds. soulshale: smaller and faster (recommended). anvil: the files of the official Minecraft server. An existing world keeps its format.",
       "env_variable": "SOULSHALE_STORAGE__WORLD_FORMAT",
-      "default_value": "soulshale",
+      "default_value": "default",
       "user_viewable": true,
       "user_editable": true,
-      "rules": "required|string|in:soulshale,anvil",
+      "rules": "nullable|string|in:default,soulshale,anvil",
       "field_type": "text"
     },
     {
       "name": "Bedrock Players",
-      "description": "Switch on to let players of Minecraft Bedrock Edition (phones, consoles, Windows) join on the same port.",
+      "description": "Switch on to let players of Minecraft Bedrock Edition (phones, consoles, Windows) join. They use the same port number as Java, over UDP (unless Bedrock Port is set). Bedrock players enter this port in their client (the default there is 19132); your host must let UDP through on it.",
       "env_variable": "SOULSHALE_BEDROCK__ENABLED",
-      "default_value": "false",
+      "default_value": "default",
       "user_viewable": true,
       "user_editable": true,
-      "rules": "required|string|in:true,false",
+      "rules": "nullable|string|in:default,true,false",
+      "field_type": "text"
+    },
+    {
+      "name": "Bedrock Port",
+      "description": "Leave empty to use the same port number as Java. Or enter the port of a second allocation of this server (Network tab), e.g. 19132 so Bedrock players need not type a port; Bedrock uses UDP and TCP on it.",
+      "env_variable": "SOULSHALE_BEDROCK__PORT",
+      "default_value": "",
+      "user_viewable": true,
+      "user_editable": true,
+      "rules": "nullable|integer|between:1,65535",
+      "field_type": "text"
+    },
+    {
+      "name": "Voice Chat",
+      "description": "Switch on for proximity voice chat for players with the Simple Voice Chat mod. It needs a UDP port of its own: see Voice Chat Port.",
+      "env_variable": "SOULSHALE_VOICE__ENABLED",
+      "default_value": "default",
+      "user_viewable": true,
+      "user_editable": true,
+      "rules": "nullable|string|in:default,true,false",
+      "field_type": "text"
+    },
+    {
+      "name": "Voice Chat Port",
+      "description": "The UDP port of the voice chat. -1 uses the server's port (no extra allocation), but not together with Bedrock players on that port: then enter the port of a second allocation (Network tab). Empty: 24454, which also needs an allocation with that port.",
+      "env_variable": "SOULSHALE_VOICE__PORT",
+      "default_value": "",
+      "user_viewable": true,
+      "user_editable": true,
+      "rules": "nullable|integer|between:-1,65535",
       "field_type": "text"
     }
   ]

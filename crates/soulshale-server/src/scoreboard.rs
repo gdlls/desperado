@@ -295,7 +295,7 @@ pub fn swap_scoreboard(global: &Global, board: &mut soulshale_game::scoreboard::
 /// food, air, armour, experience, level) of this world's players.
 pub(crate) fn update_criteria(global: &Global, entities: &mut Entities) {
     let mut changed = Vec::new();
-    for (id, data) in entities.players.iter_mut() {
+    for (id, data) in entities.all_players_mut() {
         let criteria = data.survival.changed_criteria();
         if !criteria.is_empty() {
             changed.push((id, criteria));
@@ -415,7 +415,7 @@ pub(crate) fn died(
     let Some((killer, killer_uuid, true)) = killer.and_then(|k| holder_name(entities, k)) else {
         return;
     };
-    let killer_id = entities.players.iter().map(|(id, _)| id).find(|&id| {
+    let killer_id = entities.all_players().map(|(id, _)| id).find(|&id| {
         entities
             .store
             .get(id)

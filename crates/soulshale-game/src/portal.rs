@@ -248,15 +248,15 @@ pub fn can_use_portal(ents: &Entities, id: EntityId) -> bool {
         return false;
     };
     let kind = e.kind();
-    if kind == entity_ids::ENDER_DRAGON
-        || kind == entity_ids::WITHER
-        || kind == entity_ids::FISHING_BOBBER
-    {
+    // Paper's `canPortal` lets a wither through.
+    let wither_stays =
+        kind == entity_ids::WITHER && ents.paper(id).is_none_or(|p| !p.more.wither_portals);
+    if kind == entity_ids::ENDER_DRAGON || wither_stays || kind == entity_ids::FISHING_BOBBER {
         return false;
     }
     // `ThrowableProjectile.canUsePortal` ignores riding.
     let throwable = ents.missile(id).is_some_and(|d| d.kind.is_throwable());
-    if !throwable && ents.riding.vehicle_of(id).is_some() {
+    if !throwable && ents.vehicle_of(id).is_some() {
         return false;
     }
     if let Some(m) = ents.mob(id) {
@@ -406,8 +406,9 @@ pub fn enter_portals(level: &Level, ents: &mut Entities, id: EntityId, taken: &m
                 kind,
                 pos,
             )
+            && let Some(part) = ents.part_of_mut(id)
         {
-            ents.portals
+            part.portals
                 .entry(id)
                 .or_default()
                 .set_inside_with(kind, pos, ENTITY_PORTAL_COOLDOWN);
@@ -435,11 +436,13 @@ pub fn enter_portals(level: &Level, ents: &mut Entities, id: EntityId, taken: &m
         return;
     }
     taken.push(pos);
-    ents.portals.entry(id).or_default().set_inside_with(
-        PortalKind::Gateway,
-        pos,
-        ENTITY_PORTAL_COOLDOWN,
-    );
+    if let Some(part) = ents.part_of_mut(id) {
+        part.portals.entry(id).or_default().set_inside_with(
+            PortalKind::Gateway,
+            pos,
+            ENTITY_PORTAL_COOLDOWN,
+        );
+    }
 }
 
 /// The nether and end portal part of `applyEffectsFromBlocks(from, to)` after a piston moved
@@ -460,10 +463,9 @@ pub fn enter_pushed(level: &mut Level, id: EntityId, swept: soulshale_base::Aabb
     ] {
         if let Some(pos) = pos
             && can_use_portal(&level.entities, id)
+            && let Some(part) = level.entities.part_of_mut(id)
         {
-            level
-                .entities
-                .portals
+            part.portals
                 .entry(id)
                 .or_default()
                 .set_inside_with(kind, pos, ENTITY_PORTAL_COOLDOWN);
@@ -474,14 +476,17 @@ pub fn enter_pushed(level: &mut Level, id: EntityId, swept: soulshale_base::Aabb
 /// `handlePortal` of an entity besides players: the portal it goes through now, if any (every
 /// portal takes it at once: `getPortalTransitionTime` is 0 for entities besides players).
 pub fn handle_portal(ents: &mut Entities, id: EntityId) -> Option<(PortalKind, BlockPos)> {
-    if !ents.portals.contains_key(&id) {
+    if !ents
+        .part_of(id)
+        .is_some_and(|p| p.portals.contains_key(&id))
+    {
         return None;
     }
     let can_use = can_use_portal(ents, id);
-    let state = ents.portals.get_mut(&id)?;
+    let state = ents.part_of_mut(id).and_then(|p| p.portals.get_mut(&id))?;
     let teleport = state.handle_with(can_use, |_| 0, ENTITY_PORTAL_COOLDOWN);
     if state.is_idle() {
-        ents.portals.remove(&id);
+        ents.part_of_mut(id).and_then(|p| p.portals.remove(&id));
     }
     teleport
 }

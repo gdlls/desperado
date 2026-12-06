@@ -45,8 +45,7 @@ pub(crate) fn find_player(
     uuid: u128,
 ) -> Option<soulshale_world::entity::EntityId> {
     entities
-        .players
-        .iter()
+        .all_players()
         .find_map(|(id, _)| (entities.store.get(id)?.uuid() == uuid).then_some(id))
 }
 

@@ -44,6 +44,38 @@ fn connection_error(e: soulshale_net::ConnectionError) -> Error {
     }
 }
 
+/// A profile name of `set_login_profile`: 1 to 16 characters.
+fn login_name(name: &str) -> Result<String> {
+    let count = name.chars().count();
+    if count == 0 || count > 16 {
+        return Err(Error::invalid("a profile name has 1 to 16 characters"));
+    }
+    Ok(name.to_owned())
+}
+
+/// The properties of `set_login_profile`: a JSON array of `{name, value, signature?}`; empty
+/// for none.
+fn login_properties(json: &str) -> Result<Vec<soulshale_protocol::types::Property>> {
+    if json.trim().is_empty() {
+        return Ok(Vec::new());
+    }
+    let bad = || Error::invalid("properties are a JSON array of {name, value, signature}");
+    let list: Vec<serde_json::Value> = serde_json::from_str(json).map_err(|_| bad())?;
+    list.iter()
+        .map(|p| {
+            let text = |key: &str| p.get(key).and_then(serde_json::Value::as_str);
+            Ok(soulshale_protocol::types::Property {
+                name: text("name").ok_or_else(bad)?.to_owned(),
+                value: text("value").ok_or_else(bad)?.to_owned(),
+                signature: match p.get("signature") {
+                    None | Some(serde_json::Value::Null) => None,
+                    Some(v) => Some(v.as_str().ok_or_else(bad)?.to_owned()),
+                },
+            })
+        })
+        .collect()
+}
+
 impl Services {
     /// The open connections, once the network runs.
     fn connections(&self) -> Result<soulshale_net::Connections> {
@@ -159,5 +191,34 @@ impl NetworkGlobal for Services {
             },
         );
         Ok(())
+    }
+
+    fn set_login_profile(
+        &self,
+        _caller: &Caller<'_>,
+        connection: u64,
+        uuid: Uuid,
+        name: &str,
+        properties: &str,
+    ) -> Result<()> {
+        let profile = soulshale_protocol::types::GameProfile {
+            id: soulshale_protocol::types::Uuid(uuid.to_u128()),
+            name: login_name(name)?,
+            properties: login_properties(properties)?,
+        };
+        self.connections()?
+            .set_login_profile(connection, profile)
+            .map_err(|e| match e {
+                soulshale_net::ConnectionError::WrongPhase => Error::new(
+                    status::WRONG_PHASE,
+                    "the login hello is handled, or proxy forwarding gives the identities",
+                ),
+                other => connection_error(other),
+            })
+    }
+
+    /// Not yet: the play connection cannot go back to configuration without closing.
+    fn reconfigure(&self, _caller: &Caller<'_>, _player: Uuid) -> Result<()> {
+        Err(Error::unsupported())
     }
 }

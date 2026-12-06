@@ -435,6 +435,19 @@ pub fn tick_fireball(t: &mut SpecialTick<'_, '_>) {
     }
 }
 
+/// Paper's `Projectile.hitEntity` of a dragon fireball: its `onHit` on `target` at `at`
+/// (never on its owner); false for another entity.
+pub(crate) fn forced_hit(t: &mut SpecialTick<'_, '_>, target: EntityId, at: Vec3) -> bool {
+    let Some(owner) = fireball_mut(t.ents, t.id).map(|f| f.owner) else {
+        return false;
+    };
+    crate::mob::attack::aim_deflect(t.ents, target, owner, owner);
+    if Some(target) != owner {
+        fireball_hit(t, at);
+    }
+    true
+}
+
 /// `Projectile.lerpRotation(0.2)`.
 fn lerp_rotation(old: f32, new: f32) -> f32 {
     let mut old = old;

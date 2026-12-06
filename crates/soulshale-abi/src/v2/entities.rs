@@ -61,7 +61,8 @@ decl! {
             WIDTH = 23,
             /// The height of its bounding box in blocks (read only).
             HEIGHT = 24,
-            /// Its yaw (`yRot`) in degrees; setting it turns it in place without a teleport.
+            /// Its yaw (`yRot`) in degrees; setting it turns it in place without a teleport (a
+            /// player's only on the server: its client keeps its own).
             YAW = 25,
             /// Its pitch (`xRot`) in degrees, -90 to 90.
             PITCH = 26,
@@ -586,6 +587,88 @@ decl! {
             DRAGON_DEATH_TICKS = 266,
             /// Since 2.12. The mob a vex serves (`owner`), a [`value_tag::UUID`] (nil: none).
             VEX_OWNER = 267,
+            /// Since 2.13. How far a fishing hook may be from its owner before it goes, in
+            /// blocks (Paper's `maxFishHookDistance`, 32 by default as Vanilla's
+            /// `shouldStopFishing`). Not saved.
+            HOOK_MAX_DISTANCE = 268,
+            /// Since 2.13. Rain shortens a fishing hook's wait (Paper's `rainInfluenced`, on
+            /// by default). Not saved.
+            HOOK_RAIN_INFLUENCED = 269,
+            /// Since 2.13. A covered sky lengthens a fishing hook's wait (Paper's
+            /// `skyInfluenced`, on by default). Not saved.
+            HOOK_SKY_INFLUENCED = 270,
+            /// Since 2.13. The ticks a guardian's laser attack has run (its attack goal's
+            /// `attackTime`); at the laser duration it hits. 0 while it has no attack.
+            GUARDIAN_LASER_TICKS = 271,
+            /// Since 2.13. The player whose insomnia spawned a phantom (Paper's
+            /// `spawningEntity`, saved as `Paper.SpawningEntity`), a [`value_tag::UUID`]; read
+            /// only.
+            PHANTOM_SPAWNER = 272,
+            /// Since 2.13. The ticks a skeleton has been in powder snow (`inPowderSnowTime`,
+            /// -1 outside); read only.
+            SKELETON_POWDER_SNOW_TICKS = 273,
+            /// Since 2.13. The ticks until a sulfur cube explodes (`fuse`), -1 when it is not
+            /// lit.
+            SULFUR_CUBE_FUSE = 274,
+            /// Since 2.13. A wandering trader drinks milk at daybreak (Paper's
+            /// `canDrinkMilk`, on by default). Saved as `Paper.CanDrinkMilk`.
+            TRADER_DRINKS_MILK = 275,
+            /// Since 2.13. A wandering trader drinks invisibility at night (Paper's
+            /// `canDrinkPotion`, on by default). Saved as `Paper.CanDrinkPotion`.
+            TRADER_DRINKS_POTION = 276,
+            /// Since 2.13. A wither may travel through portals (Paper's `canPortal`; Vanilla's
+            /// withers do not). Not saved.
+            WITHER_PORTALS = 277,
+            /// Since 2.13. A plugin's override of a bee's rolling (Paper's `rollingOverride`):
+            /// -1 none (Vanilla's), 0 never rolls, 1 always rolls. Not saved.
+            BEE_ROLLING_OVERRIDE = 278,
+            /// Since 2.13. A slime, magma cube or sulfur cube wanders and jumps around on its
+            /// own (Paper's `canWander`, on by default). Saved as `Paper.canWander`.
+            CUBE_WANDER = 279,
+            /// Since 2.13. A falling block goes after 30 seconds, or 5 seconds out of the
+            /// world (Paper's `autoExpire`, on by default). Not saved.
+            FALLING_BLOCK_AUTO_EXPIRE = 280,
+            /// Since 2.13. Why an experience orb was added ([`xp_orb_reason`]); read only.
+            XP_ORB_REASON = 281,
+            /// Since 2.13. The entity an experience orb comes from (the dead entity, the new
+            /// baby), a [`value_tag::UUID`], nil for none; read only.
+            XP_ORB_SOURCE = 282,
+            /// Since 2.13. The entity that made an experience orb drop (the killer, the
+            /// breeder, the player who smelted, broke, traded or fished), a
+            /// [`value_tag::UUID`], nil for none; read only.
+            XP_ORB_TRIGGER = 283,
+            /// Since 2.13. Reserved: `canDig` searches a path, which a property read cannot;
+            /// [`status::UNSUPPORTED`]. [`entity_action::SNIFFER_DIG_POSITION`] with `arg` 1
+            /// answers it.
+            SNIFFER_CAN_DIG = 284,
+            /// Since 2.14. Where a player's camera last tilted from a hit (`Player.hurtDir`,
+            /// degrees relative to its yaw, set by `ServerPlayer.indicateDamage`); 0 for other
+            /// entities. Players: settable (Paper's `setHurtDirection`). Not saved.
+            HURT_DIRECTION = 285,
+        }
+        /// Since 2.13. Why an experience orb was added ([`prop::XP_ORB_REASON`]; Paper's
+        /// `ExperienceOrb.SpawnReason`).
+        pub mod xp_orb_reason: u32 {
+            /// Not known (another way, or added by a command or plugin).
+            UNKNOWN = 0,
+            /// A player died.
+            PLAYER_DEATH = 1,
+            /// Another living entity died.
+            ENTITY_DEATH = 2,
+            /// Taken from a furnace, smoker or blast furnace.
+            FURNACE = 3,
+            /// Animals bred.
+            BREED = 4,
+            /// A trade with a villager or wandering trader.
+            VILLAGER_TRADE = 5,
+            /// A catch on a fishing rod.
+            FISHING = 6,
+            /// A block broken.
+            BLOCK_BREAK = 7,
+            /// A bottle o' enchanting broke.
+            EXP_BOTTLE = 8,
+            /// An item taken from a grindstone.
+            GRINDSTONE = 9,
         }
         /// How [`prop::ITEM_USE_END`] ends an item use.
         pub mod item_use_end: u32 {
@@ -753,6 +836,63 @@ decl! {
             CREAKING_ACTIVATE = 67,
             /// Since 2.12. A creaking turns inactive (`deactivate`). Writes true.
             CREAKING_DEACTIVATE = 68,
+            /// Since 2.13, for `act_text`. The items a piglin barters with (`arg` 0) or picks
+            /// up (`arg` 1) besides Vanilla's (Paper's `allowedBarterItems`,
+            /// `interestItems`): their keys, separated by spaces.
+            PIGLIN_ITEMS = 84,
+            /// Since 2.13. Replaces those items of a piglin (`arg` 0 barter, 1 interest) by
+            /// the item keys in `data`, separated by spaces (unknown keys are skipped). Saved
+            /// as Paper's `Bukkit.BarterList` and `Bukkit.InterestList`. Writes true.
+            PIGLIN_SET_ITEMS = 85,
+            /// Since 2.13, for `act_text`. The positions a sniffer has explored
+            /// (`SNIFFER_EXPLORED_POSITIONS`), one per line: the dimension key, x, y and z,
+            /// separated by spaces.
+            SNIFFER_EXPLORED = 86,
+            /// Since 2.13. Adds `pos` of the sniffer's world to its explored positions (`arg`
+            /// 1, `storeExploredPosition`) or removes it (`arg` 0). Writes whether it changed.
+            SNIFFER_EXPLORE = 87,
+            /// Since 2.13. With `arg` 0: where a sniffer could dig (`calculateDigPosition`), a
+            /// [`value_tag::VEC3`] block position, none when nowhere. With `arg` 1: whether it
+            /// can dig where its head is (`canDig`: a diggable block below, reachable, not in
+            /// water, on the ground, not dug there yet), a [`value_tag::BOOL`]. Writes it.
+            SNIFFER_DIG_POSITION = 88,
+            /// Since 2.13. A sulfur cube that can explode lights its fuse as `primeTime`
+            /// (`arg` 1 imminent: a short random fuse). Writes whether it was lit (false while
+            /// it burns or when it cannot explode).
+            SULFUR_CUBE_IGNITE = 89,
+            /// Since 2.13. A sulfur cube swallows the item in `data` (SNBT of an item stack)
+            /// as one handed to it (`equipItem`: it drops what it held, plays the sound).
+            /// Writes false for a baby, an item it cannot swallow or the same item.
+            SULFUR_CUBE_SWALLOW = 90,
+            /// Since 2.13. A thrown splash or lingering potion breaks where it is
+            /// (`onHit` without a hit entity, events included). Writes true.
+            POTION_SPLASH = 91,
+            /// Since 2.13. A witch drinks the potion in `data` (SNBT of an item stack) as when
+            /// it starts drinking (its main hand, `usingTime` the item's use duration); empty
+            /// `data` stops it drinking. Writes true.
+            WITCH_DRINK = 92,
+            /// Since 2.13. A TNT minecart explodes at once with the power `arg` in thousandths
+            /// (`explode(source, power)`: the squared speed Vanilla passes). Writes true.
+            EXPLODE_POWER = 93,
+            /// Since 2.13. A projectile hits the entity `target` of its world now with its
+            /// own entity hit (`onHit`, the hit event included). `data` may hold the hit
+            /// location as three numbers `x y z` (a hit from that point); empty = where the
+            /// projectile is. Writes whether it hit (false when the hit event was cancelled);
+            /// [`status::INVALID_ARGUMENT`] for an entity that is no projectile or a target
+            /// in another world.
+            PROJECTILE_HIT = 94,
+            /// Since 2.13. Whether a projectile could hit the entity `target`
+            /// (`Projectile.canHitEntity`: alive, not a spectator, past its owner's box, not
+            /// its owner's vehicle or passenger). Writes it.
+            PROJECTILE_CAN_HIT = 95,
+            /// Since 2.13. A fishing hook starts waiting anew (its `timeUntilLured`,
+            /// `timeUntilHooked` and `nibble` reset, the next wait rolled with its lure).
+            /// Writes true.
+            HOOK_RESET = 96,
+            /// Since 2.13. A fishing hook is reeled in by its owner with the rod in hand `arg`
+            /// (0 main, 1 off hand) as `retrieve` (the fish event included). Writes the rod
+            /// damage as an INT; [`status::INVALID_ARGUMENT`] when the owner holds no rod there.
+            HOOK_RETRIEVE = 97,
             /// Since 2.11, for `act_text`. The entries of a living entity's combat tracker as
             /// an SNBT list of compounds: `type` (the damage type), `causing` and `direct`
             /// (UUIDs as int arrays, missing for none), `pos` (the source position as a double
@@ -891,7 +1031,7 @@ output_by_pointer!(AttributeValue);
 
 interface! {
     /// Entities on their owner.
-    pub interface Entities = "soulshale.entities" (2, 12), export soulshale_entities {
+    pub interface Entities = "soulshale.entities" (2, 14), export soulshale_entities {
         /// Where the entity is.
         fn location(ctx: Ctx, entity: Uuid) -> Location [read(entity)];
         /// Its type.
@@ -924,7 +1064,8 @@ interface! {
         fn passengers(ctx: Ctx, entity: Uuid) -> Each<Uuid> [read(entity)];
         /// The vehicle; [`status::NOT_FOUND`] when it rides nothing.
         fn vehicle(ctx: Ctx, entity: Uuid) -> Uuid [read(entity)];
-        /// Mounts the entity on a vehicle as `/ride mount` (it leaves its old vehicle).
+        /// Mounts the entity on a vehicle as `/ride mount` (it leaves its old vehicle); a
+        /// player may be the vehicle too.
         fn mount(ctx: Ctx, entity: Uuid, vehicle: Uuid) [write(entity)];
         /// Dismounts the entity as `/ride dismount`.
         fn dismount(ctx: Ctx, entity: Uuid) [write(entity)];

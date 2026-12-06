@@ -344,6 +344,47 @@ impl<C: Copy> Dispatcher<C> {
         }
     }
 
+    /// Registers `alias` as a top-level literal that runs and parses like the command `name`
+    /// (the namespaced and Bukkit aliases of a Paper server): the same requirement and command,
+    /// its arguments through a redirect to it. False when there is no `name` or `alias` exists.
+    pub fn alias(&mut self, name: &str, alias: &str) -> bool {
+        if self.child(Self::ROOT, alias).is_some() {
+            return false;
+        }
+        let Some(id) = self.child(Self::ROOT, name) else {
+            return false;
+        };
+        let Some(node) = self.node(id) else {
+            return false;
+        };
+        let copy = Node {
+            kind: NodeKind::Literal(alias.to_owned()),
+            children: Vec::new(),
+            requirement: node.requirement,
+            command: node.command,
+            redirect: Some(node.redirect.unwrap_or(id)),
+            modifier: node.redirect.and(node.modifier),
+            forks: node.redirect.is_some() && node.forks,
+            suggests: None,
+        };
+        let new = NodeId(self.nodes.len());
+        self.nodes.push(copy);
+        if let Some(root) = self.nodes.get_mut(Self::ROOT.0) {
+            root.children.push(new);
+        }
+        true
+    }
+
+    /// The names of the top-level commands, in registration order.
+    pub fn command_names(&self) -> Vec<String> {
+        self.node(Self::ROOT).map_or_else(Vec::new, |r| {
+            r.children
+                .iter()
+                .filter_map(|c| self.node(*c).map(|n| n.name().to_owned()))
+                .collect()
+        })
+    }
+
     /// Follows literal names from the root, e.g. `["time", "query"]`.
     pub fn find(&self, path: &[&str]) -> Option<NodeId> {
         path.iter()

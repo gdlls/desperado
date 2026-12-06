@@ -121,6 +121,16 @@ impl NamedColor {
         }
     }
 
+    /// The legacy code after `§` (`0` to `f`).
+    pub fn legacy_code(self) -> char {
+        Self::ALL
+            .iter()
+            .position(|c| *c == self)
+            .and_then(|i| u32::try_from(i).ok())
+            .and_then(|i| char::from_digit(i, 16))
+            .unwrap_or('f')
+    }
+
     /// The colour of a Vanilla name.
     pub fn from_name(name: &str) -> Option<Self> {
         Self::ALL.into_iter().find(|c| c.name() == name)

@@ -77,12 +77,25 @@ final class Entities {
       o.addProperty("name", BuiltInRegistries.ATTRIBUTE.getKey(a).toString());
       o.addProperty("default", a.getDefaultValue());
       o.addProperty("syncable", a.isClientSyncable());
+      o.addProperty("sentiment", sentiment(a));
       attributes.add(o);
     }
     JsonObject root = new JsonObject();
     root.add("entity_types", types);
     root.add("attributes", attributes);
     return root;
+  }
+
+  /**
+   * The attribute's `Sentiment` in lower case, read from the style of an increase (`getStyle`):
+   * blue for a positive, red for a negative, grey for a neutral one.
+   */
+  private static String sentiment(Attribute a) {
+    return switch (a.getStyle(true)) {
+      case BLUE -> "positive";
+      case RED -> "negative";
+      default -> "neutral";
+    };
   }
 
   /** The passenger points and the vehicle point of a type's (or its baby's) dimensions. */

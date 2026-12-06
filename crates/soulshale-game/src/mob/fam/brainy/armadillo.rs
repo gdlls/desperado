@@ -180,7 +180,7 @@ fn is_scared_by(t: &Tick<'_, '_>, id: EntityId) -> bool {
         let sprinting = e
             .flags()
             .contains(soulshale_world::entity::EntityFlags::SPRINTING);
-        return sprinting || t.ents.riding.vehicle_of(id).is_some();
+        return sprinting || t.ents.vehicle_of(id).is_some();
     }
     false
 }
@@ -191,8 +191,8 @@ fn can_stay_rolled_up(t: &Tick<'_, '_>) -> bool {
     !brain_ref(t).has(M::IsPanicking)
         && !(f.in_water() || f.in_lava())
         && crate::mob::tame::leash_holder(t.ents, t.id).is_none()
-        && t.ents.riding.vehicle_of(t.id).is_none()
-        && t.ents.riding.passengers_of(t.id).is_empty()
+        && t.ents.vehicle_of(t.id).is_none()
+        && t.ents.passengers_of(t.id).is_empty()
 }
 
 /// `rollUp`.

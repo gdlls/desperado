@@ -18,7 +18,8 @@ impl GameWorld {
     /// The network id and UUID of a packet target: a scenario entity, `uuid:<hex>` or `none`
     /// (-1 and the nil UUID when there is no such entity).
     pub(super) fn target(&self, name: &str) -> Result<(i32, u128), String> {
-        let core = self.level.entities.store.columns();
+        let mut scratch = soulshale_world::entity::FlatScratch::default();
+        let core = self.level.entities.store.flat_rows(&mut scratch).core;
         let by_uuid = |uuid: u128| {
             core.uuid
                 .iter()
@@ -73,9 +74,12 @@ impl GameWorld {
     /// (`placeNewPlayer`); the client accepts and reports the world loaded at the start of its
     /// first tick ([`ScenarioWorld::client_begin`]).
     pub(super) fn join_client(&mut self, id: EntityId) -> Result<(), String> {
-        let Entities { store, players, .. } = &mut self.level.entities;
-        let entity = store.get(id).ok_or("the player is gone")?;
-        let player = players.get_mut(entity.kind_row()).ok_or("no player data")?;
+        let (entity, player) = self
+            .level
+            .entities
+            .player_entity_mut(id)
+            .ok_or("no player data")?;
+        let entity = entity.as_ref();
         let rot = entity.rot();
         let mut body = soulshale_game::player::movement::Body {
             pos: entity.pos(),
@@ -125,16 +129,23 @@ impl GameWorld {
             may_fly: false,
             chunks: None,
             sleeping: false,
+            fail_move: None,
+            solids: None,
         };
         let ids: Vec<EntityId> = self.clients.iter().map(|c| c.id).collect();
-        let mut players = std::mem::take(&mut self.level.entities.players);
+        let mut players = self.level.entities.lend_players();
         let spectators = soulshale_base::hash::FxHashSet::default();
         let mut kicked = None;
         for &id in &ids {
             let Some(entity) = self.level.entities.store.get(id) else {
                 continue;
             };
-            let Some(player) = players.get_mut(entity.kind_row()) else {
+            let Some(player) = self
+                .level
+                .entities
+                .player_slot(id)
+                .and_then(|slot| players.get_mut(slot))
+            else {
                 continue;
             };
             let flags = entity.flags();
@@ -269,18 +280,14 @@ impl GameWorld {
                 ));
             }
         }
-        self.level.entities.players = players;
+        self.level.entities.restore_players(players);
         if let Some(reason) = kicked {
             return Err(format!("a client player left: {reason}"));
         }
         // `WorldSurvival::moves`: fall damage and exhaustion of the accepted moves.
         self.with_env(|_, ents, env, _| {
-            let Entities { store, players, .. } = ents;
             for &id in &ids {
-                let Some(mut entity) = store.get_mut(id) else {
-                    continue;
-                };
-                let Some(data) = players.get_mut(entity.as_ref().kind_row()) else {
+                let Some((mut entity, data)) = ents.player_entity_mut(id) else {
                     continue;
                 };
                 survival_player::apply_moves(&mut entity, data, env);
@@ -290,7 +297,7 @@ impl GameWorld {
         // `WorldMobs::player_actions`.
         let mut pending = Vec::new();
         let mut inputs = Vec::new();
-        let riding = !self.level.entities.riding.is_empty();
+        let riding = !self.level.entities.riding_is_empty();
         for &id in &ids {
             let Some(p) = self.level.entities.player_mut(id) else {
                 continue;
@@ -334,7 +341,7 @@ impl GameWorld {
     fn post_player_game_events(&mut self) {
         let mut pending = Vec::new();
         let mut actions = Vec::new();
-        for (id, p) in self.level.entities.players.iter_mut() {
+        for (id, p) in self.level.entities.all_players_mut() {
             pending.extend(
                 p.survival
                     .game_events
@@ -376,7 +383,7 @@ impl GameWorld {
             return;
         };
         let ids: Vec<EntityId> = self.clients.iter().map(|c| c.id).collect();
-        let mut players = std::mem::take(&mut self.level.entities.players);
+        let mut players = self.level.entities.lend_players();
         let spectators = soulshale_base::hash::FxHashSet::default();
         let mut taken = Vec::new();
         let mut thrown = Vec::new();
@@ -384,7 +391,12 @@ impl GameWorld {
             let Some(entity) = self.level.entities.store.get(id) else {
                 continue;
             };
-            let Some(player) = players.get_mut(entity.kind_row()) else {
+            let Some(player) = self
+                .level
+                .entities
+                .player_slot(id)
+                .and_then(|slot| players.get_mut(slot))
+            else {
                 continue;
             };
             player.connection.movement.tick_client_load_timeout();
@@ -433,21 +445,16 @@ impl GameWorld {
             // `Player.aiStep` → `touch`: item entities in the box grown by (1, 0.5, 1), where
             // the player's server-side travel took it (like `WorldPlayers::tick_connections`).
             if player.game_mode != soulshale_config::GameMode::Spectator {
-                let Entities { store, items, .. } = &mut self.level.entities;
+                let entities = &mut self.level.entities;
                 let step = player.survival.server_step;
                 let reach = aabb.offset(step.x, step.y, step.z).inflate(1.0, 0.5, 1.0);
                 let mut near = Vec::new();
-                store.for_each_non_player_in(&reach, |e| near.push(e));
+                entities
+                    .store
+                    .for_each_non_player_in(&reach, |e| near.push(e));
                 let infinite = player.game_mode == soulshale_config::GameMode::Creative;
                 for item_id in near {
-                    let Some(row) = store
-                        .get(item_id)
-                        .filter(|e| e.kind() == ids::ITEM)
-                        .map(|e| e.kind_row())
-                    else {
-                        continue;
-                    };
-                    let Some(item) = items.get_mut(row) else {
+                    let Some(item) = entities.item_mut(item_id) else {
                         continue;
                     };
                     let target_ok = item.target.is_none_or(|t| t == uuid);
@@ -467,7 +474,7 @@ impl GameWorld {
                 }
             }
         }
-        self.level.entities.players = players;
+        self.level.entities.restore_players(players);
         let entities = &mut self.level.entities;
         for (picker, thrower, stack) in thrown {
             mob::animal::item_picked_up(entities, picker, thrower, &stack);
@@ -478,14 +485,11 @@ impl GameWorld {
             }
         }
         // `resetPosition` for the moves of the next tick.
-        let Entities { store, players, .. } = &mut self.level.entities;
         for &id in &ids {
-            let Some(entity) = store.get(id) else {
+            let Some((entity, player)) = self.level.entities.player_entity_mut(id) else {
                 continue;
             };
-            let Some(player) = players.get_mut(entity.kind_row()) else {
-                continue;
-            };
+            let entity = entity.as_ref();
             let rot = entity.rot();
             let body = soulshale_game::player::movement::Body {
                 pos: entity.pos(),

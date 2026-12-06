@@ -53,7 +53,7 @@ pub fn regain(
     entity: u128,
     entity_type: &str,
     amount: f32,
-    reason: u32,
+    (reason, fast): (u32, bool),
 ) -> Option<f32> {
     if !wants_regain(hooks) {
         return Some(amount);
@@ -63,6 +63,7 @@ pub fn regain(
         entity_type: entity_type.to_owned(),
         amount: f64::from(amount),
         cause: reason,
+        value: i64::from(fast),
         ..Event::new(v2::ENTITY_REGAIN_HEALTH)
     };
     hooks.event(world, &mut ev);
@@ -90,7 +91,7 @@ pub fn regain_of(
         uuid,
         kind,
         amount,
-        reason,
+        (reason, false),
     )
 }
 

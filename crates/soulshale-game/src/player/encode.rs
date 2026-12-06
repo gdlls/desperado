@@ -244,6 +244,11 @@ fn entity_data(entity: &EntityRef<'_>, entities: &Entities, all: bool) -> Option
             entities
                 .cloud(entity.id())
                 .and_then(|c| c.custom_name.as_deref())
+        })
+        .or_else(|| {
+            entities
+                .item(entity.id())
+                .and_then(|i| i.custom_name.as_deref())
         });
     if all || name.is_some() {
         item(
@@ -371,8 +376,8 @@ fn entity_data(entity: &EntityRef<'_>, entities: &Entities, all: bool) -> Option
     }
     if let Some(mob) = entities.mob(entity.id()) {
         let arrows = entities
-            .stuck_arrows
-            .get(&entity.id())
+            .part_of(entity.id())
+            .and_then(|p| p.stuck_arrows.get(&entity.id()))
             .copied()
             .unwrap_or_default();
         let as_player = entities.npc_player(entity.id()).is_some();

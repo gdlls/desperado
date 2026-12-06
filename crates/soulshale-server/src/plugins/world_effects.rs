@@ -60,7 +60,7 @@ pub(super) fn set_border(w: &mut PluginWorld<'_>, b: &abi::BorderInfo) -> Result
     }
     let level = w.0.level_mut();
     let game_time = level.game_time();
-    let players = &level.entities.players;
+    let players = &level.entities;
     let border = &mut level.border;
     if border.center_x() != b.center_x || border.center_z() != b.center_z {
         border.set_center(b.center_x, b.center_z);
@@ -133,10 +133,10 @@ pub(super) fn set_border(w: &mut PluginWorld<'_>, b: &abi::BorderInfo) -> Result
 
 /// `broadcastAll(packet, dimension)`: a border packet to the players of one world.
 fn broadcast(
-    players: &soulshale_world::entity::Dense<soulshale_game::player::PlayerData>,
+    players: &soulshale_game::entities::Entities,
     packet: &impl soulshale_protocol::Packet,
 ) {
-    crate::border::broadcast_world(players.iter(), packet);
+    crate::border::broadcast_world(players.all_players(), packet);
 }
 
 // --- Explosions ---------------------------------------------------------------------------

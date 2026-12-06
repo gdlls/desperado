@@ -31,6 +31,40 @@ pub(crate) struct Adopted {
     info: ClientInfo,
     protocol: i32,
     brand: Option<String>,
+    virtual_host: Option<String>,
+    /// Unix milliseconds at which the old server stopped serving the player.
+    started: u64,
+    /// Counts the player in [`Shared::adopting`] until it joined or left.
+    adopting: Adopting,
+}
+
+/// One player in [`Shared::adopting`].
+struct Adopting(Arc<Shared>);
+
+impl std::fmt::Debug for Adopting {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Adopting")
+    }
+}
+
+impl Adopting {
+    fn new(shared: &Arc<Shared>) -> Self {
+        shared.adopting.fetch_add(1, Ordering::AcqRel);
+        Adopting(Arc::clone(shared))
+    }
+}
+
+impl Drop for Adopting {
+    fn drop(&mut self) {
+        self.0.adopting.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
+/// Unix milliseconds now.
+pub(crate) fn unix_millis() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
 }
 
 /// Resolves once the server hands its connections over.
@@ -48,7 +82,7 @@ pub(super) async fn detaching(detach: &mut watch::Receiver<Option<Component>>) {
 /// Takes over a connection the previous server process handed over: its writer continues the
 /// stream, its reader the bytes and cipher where the old one stopped. Runs in the network's
 /// runtime.
-pub(crate) fn adopt(shared: &Arc<Shared>, handed: Handed) {
+pub(crate) fn adopt(shared: &Arc<Shared>, handed: Handed, started: u64) {
     let Handed {
         stream,
         profile,
@@ -61,6 +95,7 @@ pub(crate) fn adopt(shared: &Arc<Shared>, handed: Handed) {
         read_cipher,
         write_cipher,
         pending,
+        virtual_host,
     } = handed;
     let socket = stream
         .set_nonblocking(true)
@@ -88,6 +123,9 @@ pub(crate) fn adopt(shared: &Arc<Shared>, handed: Handed) {
         info,
         protocol,
         brand,
+        virtual_host,
+        started,
+        adopting: Adopting::new(shared),
     }));
     tokio::spawn(conn.run());
 }
@@ -158,6 +196,7 @@ impl Conn {
             read_cipher: decoder.cipher_state(),
             write_cipher: written.cipher,
             pending: decoder.pending().to_vec(),
+            virtual_host: self.details.virtual_host().map(str::to_owned),
         };
         self.shared
             .handed
@@ -176,10 +215,20 @@ impl Conn {
             info,
             protocol,
             brand,
+            virtual_host,
+            started,
+            adopting,
         } = adopted;
         self.details.set_protocol(protocol);
         if let Some(brand) = &brand {
             self.details.set_brand(brand);
+        }
+        if let Some((host, port)) = virtual_host
+            .as_deref()
+            .and_then(|h| h.rsplit_once(':'))
+            .and_then(|(host, port)| Some((host, port.parse().ok()?)))
+        {
+            self.details.set_virtual_host(host, port);
         }
         self.peer.player = profile.id.0;
         self.peer.address = Some(self.addr);
@@ -225,6 +274,9 @@ impl Conn {
         }
         // The client does not send its information again.
         let info = self.configure(info).await?;
+        self.details
+            .set_resumed(Duration::from_millis(unix_millis().saturating_sub(started)));
+        drop(adopting);
         self.play(profile, info, overridden, false).await
     }
 

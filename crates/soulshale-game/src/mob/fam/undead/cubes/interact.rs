@@ -2,7 +2,7 @@
 
 use super::super::sound;
 use super::{
-    ARCHETYPES, Archetype, Traits, can_explode, cs, cs_mut, has_body_item, is_primed, prime,
+    ArchetypeItems, Traits, can_explode, cs, cs_mut, has_body_item, is_primed, prime,
     register_goals, set_speed, sulfur_is_food, swallowable,
 };
 use crate::item::{EquipmentSlot, ItemStack};
@@ -334,18 +334,19 @@ pub fn pick_up_items(t: &mut Tick<'_, '_>) {
 
 // --- Sulfur cube archetypes ---------------------------------------------------------------
 
-/// `matchingArchetypes`: the archetypes whose item tag holds the stack.
-fn archetypes_of(stack: &ItemStack) -> impl Iterator<Item = (usize, &'static Archetype)> + '_ {
-    let data = crate::player::play::game_data();
-    ARCHETYPES.iter().enumerate().filter(move |(_, a)| {
-        !stack.is_empty()
-            && data.as_ref().is_some_and(|d| {
-                d.item_in_tag(
-                    stack.item,
-                    &format!("minecraft:sulfur_cube_archetype/{}", a.name),
-                )
-            })
-    })
+/// `matchingArchetypes`: the archetypes (of the game data) whose items hold the stack.
+fn archetypes_of(data: &crate::player::play::GameData, stack: &ItemStack) -> Vec<usize> {
+    if stack.is_empty() {
+        return Vec::new();
+    }
+    data.sulfur_archetypes
+        .iter()
+        .filter(|(_, a)| match &a.items {
+            ArchetypeItems::Tag(tag) => data.item_in_tag(stack.item, tag),
+            ArchetypeItems::Ids(ids) => ids.contains(&stack.item),
+        })
+        .map(|(i, _)| i)
+        .collect()
 }
 
 /// The traits and the attribute modifiers of the archetypes of `body`, applied to the base
@@ -356,27 +357,40 @@ fn apply_archetypes(m: &mut MobData, body: &ItemStack) {
         bounciness: crate::mob::living::entity_bounciness(m.kind),
         ..Traits::default()
     };
-    let (mut kb, mut bounce, mut friction, mut drag) =
-        (Vec::new(), Vec::new(), Vec::new(), Vec::new());
-    for (i, a) in archetypes_of(body) {
-        traits.floats |= a.buoyant;
-        if a.explosion.is_some() {
-            traits.explosion = a.explosion;
+    let (mut kb, mut ekb, mut bounce, mut friction, mut drag) =
+        (Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new());
+    if let Some(data) = crate::player::play::game_data() {
+        for i in archetypes_of(&data, body) {
+            let Some(a) = data.sulfur_archetypes.get(i) else {
+                continue;
+            };
+            traits.floats |= a.buoyant;
+            if a.explosion.is_some() {
+                traits.explosion = a.explosion;
+            }
+            if a.contact_damage.is_some() {
+                traits.contact.push(i);
+            }
+            traits.knockback = a.knockback;
+            traits.sounds = Some(i);
+            for (attribute, op, amount) in &a.modifiers {
+                let list = match attribute.as_str() {
+                    "knockback_resistance" => &mut kb,
+                    "explosion_knockback_resistance" => &mut ekb,
+                    "bounciness" => &mut bounce,
+                    "friction_modifier" => &mut friction,
+                    "air_drag_modifier" => &mut drag,
+                    // The attributes a cube's archetype can change in this server.
+                    _ => continue,
+                };
+                list.push((*op, *amount));
+            }
         }
-        traits.hot |= a.hot;
-        traits.knockback = a.knockback;
-        traits.sounds = i;
-        // `add(KNOCKBACK_RESISTANCE, -speed)`, `add(BOUNCINESS, bounce)`,
-        // `multiply(FRICTION_MODIFIER, friction)`, `multiply(AIR_DRAG_MODIFIER, drag)`.
-        kb.push((0, -f64::from(a.speed)));
-        bounce.push((0, f64::from(a.bounce)));
-        friction.push((2, f64::from(a.friction) - 1.0));
-        drag.push((2, f64::from(a.drag) - 1.0));
     }
     let value = crate::item::attribute_value;
     m.attrs.knockback_resistance = value(base.knockback_resistance, &kb, -2.0, 1.0);
     m.attrs.explosion_knockback_resistance =
-        value(base.explosion_knockback_resistance, &kb, 0.0, 1.0);
+        value(base.explosion_knockback_resistance, &ekb, 0.0, 1.0);
     m.attrs.friction_modifier = value(base.friction_modifier, &friction, 0.0, 2048.0);
     m.attrs.air_drag_modifier = value(base.air_drag_modifier, &drag, 0.0, 2048.0);
     traits.bounciness = value(traits.bounciness, &bounce, 0.0, 1.0);

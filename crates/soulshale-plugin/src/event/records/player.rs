@@ -127,6 +127,13 @@ impl<'a> LoginEvent<'a> {
     pub fn set_message(&mut self, text: &crate::Text) {
         crate::event::set_text(self.raw.message_out, text);
     }
+
+    ///  Since 2.18. The address and port the client connected to, from its handshake
+    ///  (e.g. `mc.example.org:25565`); empty when unknown.
+    pub fn hostname(&self) -> &'a str {
+        // SAFETY: the host's strings are valid during the handler.
+        unsafe { crate::text::str(self.raw.hostname) }
+    }
 }
 
 ///  `PLAYER_CHAT` and `PLAYER_COMMAND`.
@@ -1241,6 +1248,19 @@ impl<'a> AdvancementEvent<'a> {
     pub fn advancement(&self) -> &'a str {
         // SAFETY: the host's strings are valid during the handler.
         unsafe { crate::text::str(self.raw.advancement) }
+    }
+
+    ///  Since 2.18. `PLAYER_ADVANCEMENT_DONE`: the chat announcement as a JSON text
+    ///  component; empty when none is shown.
+    pub fn message(&self) -> &'a str {
+        // SAFETY: the host's strings are valid during the handler.
+        unsafe { crate::text::str(self.raw.message) }
+    }
+
+    ///  Since 2.18. `PLAYER_ADVANCEMENT_DONE`: replaces the announcement; an empty text
+    ///  shows none (null for the other kinds).
+    pub fn set_message(&mut self, text: &crate::Text) {
+        crate::event::set_text(self.raw.message_out, text);
     }
 }
 

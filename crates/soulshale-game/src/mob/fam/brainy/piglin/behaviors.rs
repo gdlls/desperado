@@ -4,7 +4,7 @@ use super::super::hoglin::with_other;
 use super::super::{state, state_mut};
 use super::{
     Behavior, broadcast_anger_target, crossbow_use_tick, dont_hunt_for_a_while, has_crossbow,
-    is_loved, set_anger_target, spear_able, spear_target, stop_holding_off_hand,
+    loved_by, set_anger_target, spear_able, spear_target, stop_holding_off_hand,
 };
 use crate::item::EquipmentSlot;
 use crate::mob::brain::behavior::{self as bh, Shape};
@@ -120,7 +120,7 @@ pub fn check(b: &mut Behavior, t: &mut Tick<'_, '_>) -> bool {
             let Some(tp) = bh::entity_pos(t, target) else {
                 return false;
             };
-            let mount = if t.ents.riding.vehicle_of(t.id).is_some() {
+            let mount = if t.ents.vehicle_of(t.id).is_some() {
                 2.0
             } else {
                 0.0
@@ -262,7 +262,7 @@ pub fn tick(b: &mut Behavior, t: &mut Tick<'_, '_>, _now: i64) {
                 return;
             };
             let d_sqr = bh::dist_sqr(t, target);
-            let mount = if t.ents.riding.vehicle_of(t.id).is_some() {
+            let mount = if t.ents.vehicle_of(t.id).is_some() {
                 2.0
             } else {
                 0.0
@@ -360,7 +360,11 @@ pub fn trigger(b: &mut Behavior, t: &mut Tick<'_, '_>, _now: i64) -> bool {
             let Some(item) = brain_ref(t).entity(M::NearestVisibleWantedItem) else {
                 return false;
             };
-            if !t.ents.item(item).is_some_and(|d| is_loved(&d.stack)) {
+            if !t
+                .ents
+                .item(item)
+                .is_some_and(|d| loved_by(t.mob_ref(), &d.stack))
+            {
                 return false;
             }
             brain::brain(t).set_with_expiry(

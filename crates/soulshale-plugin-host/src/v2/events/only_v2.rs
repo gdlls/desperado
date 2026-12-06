@@ -20,7 +20,7 @@
 use std::fmt::Write as _;
 
 use soulshale_abi::v2::events::{self as e2, event};
-use soulshale_abi::v2::{BlockPos, Items, ItemsMut, Uuid};
+use soulshale_abi::v2::{BlockPos, Bool, Items, ItemsMut, Uuid};
 
 use super::convert::Conv;
 use crate::events::bus::{Handlers, record};
@@ -76,7 +76,8 @@ pub(crate) fn fire(
                     entity,
                     kind: Conv::key(e.entity_type),
                     amount: f32_of(e.amount),
-                    reason: e.cause
+                    reason: e.cause,
+                    fast: Bool::from(e.value != 0)
                 }
             );
             e.amount = f64::from(r.amount);

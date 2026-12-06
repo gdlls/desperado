@@ -158,6 +158,9 @@ decl! {
             pub command: Str,
             /// Replaces the command line that runs (plain).
             pub command_out: *const TextOut,
+            /// Since 2.15. The address of the RCON client (`host:port`), empty for the console;
+            /// read it only when the header's size covers it.
+            pub address: Str,
         }
         /// `UNKNOWN_COMMAND`. Since 2.3.
         pub struct UnknownCommandEvent {

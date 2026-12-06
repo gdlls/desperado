@@ -12,9 +12,27 @@ use soulshale_data::block::{BlockState, ids};
 use soulshale_protocol::packets::play::clientbound::SoundSource;
 use soulshale_world::entity::EntityId;
 
-/// `EnderMan.isBeingStaredBy`: the player looks at the enderman's eyes and wears no
-/// `#gaze_disguise_equipment` (a carved pumpkin) on its head.
+/// `EnderMan.isBeingStaredBy` behind Paper's `EndermanAttackPlayerEvent`, which starts
+/// cancelled where Vanilla says no: a plugin may turn the answer either way.
 pub fn is_stared_at_by(t: &Tick<'_, '_>, player: EntityId) -> bool {
+    let stared = stared_at_by(t, player);
+    let ents: &Entities = t.ents;
+    crate::gameplay_actions::fire(
+        ents,
+        crate::gameplay_actions::action::ENDERMAN_ATTACK_PLAYER,
+        t.id,
+        |a| {
+            a.other_of(ents, Some(player))
+                .flags(u32::from(stared))
+                .cancelled(!stared)
+        },
+    )
+    .map_or(stared, |f| !f.cancelled)
+}
+
+/// Vanilla's `isBeingStaredBy`: the player looks at the enderman's eyes and wears no
+/// `#gaze_disguise_equipment` (a carved pumpkin) on its head.
+fn stared_at_by(t: &Tick<'_, '_>, player: EntityId) -> bool {
     let disguised = t.ents.player(player).is_some_and(|p| {
         let head = p.inventory.equipment(crate::item::EquipmentSlot::Head);
         !head.is_empty()

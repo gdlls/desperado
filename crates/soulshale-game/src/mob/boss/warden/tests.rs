@@ -173,7 +173,7 @@ fn a_summoned_warden_emerges_on_a_block_top() {
         5,
         6
     ));
-    let (id, _) = level.entities.mobs.iter().next().expect("a warden");
+    let (id, _) = level.entities.all_mobs().next().expect("a warden");
     let e = level.entities.store.get(id).unwrap();
     assert_eq!(e.pose(), Pose::Emerging);
     assert_eq!(e.dims().height, 1.0);

@@ -186,7 +186,7 @@ pub fn after_tick(t: &mut Tick<'_, '_>) {
     t.set_velocity(Vec3::ZERO);
     let pos = t.block_pos();
     let face = st(t.mob_ref()).attach_face;
-    let passenger = t.ents.riding.vehicle_of(t.id).is_some();
+    let passenger = t.ents.vehicle_of(t.id).is_some();
     let mut scratch = std::mem::take(&mut t.cx.boxes);
     if !passenger && !can_stay_at(t.level, &mut scratch, pos, face, pos) {
         match find_attachable(t.level, &mut scratch, pos, pos) {
@@ -530,7 +530,7 @@ pub fn teleport_somewhere(
         if crate::gameplay_actions::teleport(ents, id, to).is_none() {
             break;
         }
-        if ents.riding.remove(id).is_some() {
+        if ents.remove_passenger(id).is_some() {
             crate::riding::passenger_removed(ents, id);
         }
         if let Some(m) = ents.mob_mut(id) {

@@ -143,8 +143,16 @@ pub fn is_loved(stack: &ItemStack) -> bool {
     !stack.is_empty() && super::item_in_tag(stack.item, "minecraft:piglin_loved")
 }
 
-fn is_barter_currency(stack: &ItemStack) -> bool {
+/// [`is_loved`] with the piglin's own interest items (Paper's `interestItems`).
+pub fn loved_by(m: &MobData, stack: &ItemStack) -> bool {
+    is_loved(stack) || (!stack.is_empty() && super::state(m).interest_items.contains(&stack.item))
+}
+
+/// `PiglinAi.isBarterCurrency` with the piglin's own barter items (Paper's
+/// `allowedBarterItems`).
+fn is_barter_currency(m: &MobData, stack: &ItemStack) -> bool {
     super::is_item(stack, "minecraft:gold_ingot")
+        || (!stack.is_empty() && super::state(m).barter_items.contains(&stack.item))
 }
 
 pub fn init(m: &mut MobData) {
@@ -245,7 +253,7 @@ fn not_dancing(t: &mut Tick<'_, '_>) -> bool {
 }
 
 fn is_passenger(t: &mut Tick<'_, '_>) -> bool {
-    t.ents.riding.vehicle_of(t.id).is_some()
+    t.ents.vehicle_of(t.id).is_some()
 }
 
 fn has_crossbow(t: &mut Tick<'_, '_>) -> bool {
@@ -259,8 +267,9 @@ fn doesnt_see_loved_holder(t: &mut Tick<'_, '_>) -> bool {
 }
 
 fn not_holding_loved_in_off_hand(t: &mut Tick<'_, '_>) -> bool {
-    let off = t.mob_ref().equipment.get(EquipmentSlot::OffHand);
-    off.is_empty() || !is_loved(off)
+    let m = t.mob_ref();
+    let off = m.equipment.get(EquipmentSlot::OffHand);
+    off.is_empty() || !loved_by(m, off)
 }
 
 /// `isNearZombified`: a visible zombified piglin or zoglin within 6 blocks.
@@ -352,7 +361,7 @@ fn wants_to_stop_riding(t: &mut Tick<'_, '_>, vehicle: EntityId) -> bool {
         || !v.is_alive()
         || hurt(t.mob_ref().brain.as_deref())
         || hurt(v.brain.as_deref())
-        || (v.kind == Kind::Piglin && t.ents.riding.vehicle_of(vehicle).is_none())
+        || (v.kind == Kind::Piglin && t.ents.vehicle_of(vehicle).is_none())
 }
 
 /// `PiglinAi.isWearingSafeArmor` of a player: `#piglin_safe_armor` in an armour slot.
@@ -592,7 +601,6 @@ fn is_baby_riding_baby(t: &Tick<'_, '_>) -> bool {
         return false;
     }
     t.ents
-        .riding
         .vehicle_of(t.id)
         .and_then(|v| t.ents.mob(v))
         .is_some_and(|v| v.baby && matches!(v.kind, Kind::Piglin | Kind::Hoglin))
@@ -920,8 +928,8 @@ fn wants_item(m: &MobData, stack: &ItemStack) -> bool {
         return false;
     }
     let off = m.equipment.get(EquipmentSlot::OffHand);
-    let not_holding_loved = off.is_empty() || !is_loved(off);
-    if is_barter_currency(stack) {
+    let not_holding_loved = off.is_empty() || !loved_by(m, off);
+    if is_barter_currency(m, stack) {
         return not_holding_loved;
     }
     let space = can_add_to_inventory(m, stack);
@@ -931,7 +939,7 @@ fn wants_item(m: &MobData, stack: &ItemStack) -> bool {
     if super::item_in_tag(stack.item, "minecraft:piglin_food") {
         return !b.is_some_and(|b| b.has(M::AteRecently)) && space;
     }
-    if !is_loved(stack) {
+    if !loved_by(m, stack) {
         let slot = crate::item::mob_equipment_slot(stack);
         return can_replace(m, stack, m.equipment.get(slot), slot);
     }
@@ -942,7 +950,8 @@ fn wants_item(m: &MobData, stack: &ItemStack) -> bool {
 fn can_replace(m: &MobData, new: &ItemStack, current: &ItemStack, slot: EquipmentSlot) -> bool {
     let preferred = (!m.baby).then_some("minecraft:piglin_preferred_weapons");
     let wanted = |s: &ItemStack| {
-        is_loved(s) || preferred.is_some_and(|tag| !s.is_empty() && super::item_in_tag(s.item, tag))
+        loved_by(m, s)
+            || preferred.is_some_and(|tag| !s.is_empty() && super::item_in_tag(s.item, tag))
     };
     let (n, c) = (wanted(new), wanted(current));
     if n && !c {
@@ -981,7 +990,7 @@ fn pick_up_item(t: &mut Tick<'_, '_>, item: EntityId) -> bool {
         equipment::take(t, item, 1);
         stack.with_count(1)
     };
-    if is_loved(&taken) {
+    if loved_by(t.mob_ref(), &taken) {
         brain::brain(t).erase(M::TimeTryingToReachAdmireItem);
         hold_in_off_hand(t, taken);
         admire(t);
@@ -1012,7 +1021,7 @@ fn hold_in_off_hand(t: &mut Tick<'_, '_>, stack: ItemStack) {
     if !off.is_empty() {
         equipment::spawn_at_location(t, off, 0.0);
     }
-    let currency = is_barter_currency(&stack);
+    let currency = is_barter_currency(t.mob_ref(), &stack);
     let m = t.mob();
     m.equipment.set(EquipmentSlot::OffHand, stack);
     m.equipment.set_guaranteed_drop(EquipmentSlot::OffHand);
@@ -1131,7 +1140,7 @@ fn stop_holding_off_hand(t: &mut Tick<'_, '_>, bartering: bool) {
         preferred_weapon: None,
     };
     if !t.mob_ref().baby {
-        let currency = is_barter_currency(&stack);
+        let currency = is_barter_currency(t.mob_ref(), &stack);
         if bartering && currency {
             let items = barter_items(t);
             throw_items_to_player_or_random(t, items);
@@ -1145,7 +1154,7 @@ fn stop_holding_off_hand(t: &mut Tick<'_, '_>, bartering: bool) {
         let equipped = equipment::equip_item_if_possible(t, &stack, &rules);
         if equipped.is_empty() {
             let main = t.mob_ref().equipment.get(EquipmentSlot::MainHand).clone();
-            if is_loved(&main) {
+            if loved_by(t.mob_ref(), &main) {
                 put_in_inventory(t, main);
             } else {
                 throw_items_to_player_or_random(t, vec![main]);
@@ -1191,7 +1200,7 @@ pub fn interact(ix: &mut Interact<'_, '_>) -> Interaction {
     let b = m.brain.as_deref();
     let can_admire = !b.is_some_and(|b| b.has(M::AdmiringDisabled) || b.has(M::AdmiringItem))
         && !m.baby
-        && is_barter_currency(ix.stack);
+        && is_barter_currency(m, ix.stack);
     if !can_admire {
         return Interaction::Pass;
     }

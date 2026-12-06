@@ -72,8 +72,7 @@ use soulshale_base::{BlockPos, ChunkPos};
 use soulshale_chunk::light::{ChunkLight, LightNibbles};
 use soulshale_chunk::slots::{
     ChunkCodec, ChunkGenerator, ChunkStore, Completion, CompletionTarget, DimensionId, LightEngine,
-    Neighbours, Priority, RADIUS_AROUND_FULL, RecordKey, RecordMeta, StoreOp, StoreResult, Token,
-    WorldInfo,
+    Neighbours, Priority, RecordKey, RecordMeta, StoreOp, StoreResult, Token, WorldInfo,
 };
 use soulshale_chunk::{
     BlockStateId, ChunkStatus, ColdCodec, ColdPacking, ProtoChunk, SectionSummary,
@@ -1490,23 +1489,6 @@ impl Chunks {
         self.urgent
             .iter()
             .any(|&(center, reach)| pos.chessboard_distance(center) <= i32::from(reach))
-    }
-
-    /// Sets the areas whose work goes before all other chunk work (at most [`MAX_FOCUS`]): the
-    /// centres and radii of full chunks a joining player waits for (`PrepareSpawnTask`). The
-    /// chunks their generation needs (up to the structure starts [`RADIUS_AROUND_FULL`]
-    /// further) are loaded and generated first, in their usual order among themselves, so a
-    /// join into new terrain does not wait behind the views of players already online. Work
-    /// queued before keeps its order until its next step. Only the order of the work
-    /// changes, never its result.
-    pub fn set_urgent(&mut self, areas: &[(ChunkPos, u8)]) {
-        self.urgent.clear();
-        self.urgent.extend(
-            areas
-                .iter()
-                .take(MAX_FOCUS)
-                .map(|&(center, radius)| (center, radius.saturating_add(RADIUS_AROUND_FULL as u8))),
-        );
     }
 
     /// Sets the points the players' views move towards (a flying player's view centre ahead in

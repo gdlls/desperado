@@ -389,7 +389,7 @@ pub fn spawn_extras(
     let mut spawned = Vec::with_capacity(extra.len());
     for e in extra {
         if let Relation::Existing(vehicle) = e.relation {
-            ents.riding.add(id, vehicle, false);
+            ents.add_passenger(id, vehicle, false);
             spawned.push(vehicle);
             continue;
         }
@@ -399,11 +399,11 @@ pub fn spawn_extras(
         let other = crate::mob::spawn(ents, level.network_ids(), uuid, pos + e.offset, rot, mob);
         spawned.push(other);
         match e.relation {
-            Relation::RidesIt => ents.riding.add(other, id, false),
-            Relation::CarriesIt => ents.riding.add(id, other, false),
+            Relation::RidesIt => ents.add_passenger(other, id, false),
+            Relation::CarriesIt => ents.add_passenger(id, other, false),
             Relation::RidesExtra(i) => {
                 if let Some(&v) = spawned.get(i) {
-                    ents.riding.add(other, v, false);
+                    ents.add_passenger(other, v, false);
                 }
             }
             Relation::Beside | Relation::Existing(_) => {}

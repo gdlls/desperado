@@ -115,21 +115,26 @@ pub fn finish_in(
         e.set_flags(flags, true);
         e.mark_data_dirty();
     }
-    if let Some(&root) = ents.riding.passengers_of(old).first() {
+    if let Some(&root) = ents.passengers_of(old).first() {
         crate::riding::stop_riding(ents, env, root);
         crate::riding::start_riding(ents, env, root, new, false);
     }
     if let Some(v) = ents.vehicle_of(old) {
-        ents.riding.remove(old);
-        ents.riding.add(new, v, false);
+        ents.remove_passenger(old);
+        ents.add_passenger(new, v, false);
     }
     if let Some(holder) = crate::mob::tame::leash_holder(ents, old) {
-        ents.leashes.remove(&old);
+        ents.remove_leash(old);
         crate::mob::tame::set_leashed_to(ents, env, new, holder);
     }
-    let cooldown = ents.portals.get(&old).map_or(0, |p| p.cooldown);
-    if cooldown > 0 {
-        ents.portals.entry(new).or_default().cooldown = cooldown;
+    let cooldown = ents
+        .part_of(old)
+        .and_then(|p| p.portals.get(&old))
+        .map_or(0, |p| p.cooldown);
+    if cooldown > 0
+        && let Some(part) = ents.part_of_mut(new)
+    {
+        part.portals.entry(new).or_default().cooldown = cooldown;
     }
     let tags = ents.tags_of(old).to_vec();
     if !tags.is_empty() {

@@ -39,20 +39,31 @@ pub(super) fn mob_totem(
     let Some(m) = ents.mob(target) else {
         return false;
     };
-    let Some((slot, effects)) = crate::totem::protecting_hand(
+    let hand = crate::totem::protecting_hand(
         m.equipment.get(EquipmentSlot::MainHand),
         m.equipment.get(EquipmentSlot::OffHand),
-    ) else {
-        return false;
-    };
+    );
     let kind_name = m.kind.type_id().name();
-    if let Some(uuid) = ents.store.get(target).map(|e| e.uuid())
-        && !env
-            .hooks
-            .entity_resurrect(crate::hooks::HookWorld::split(level, ents), uuid, kind_name)
-    {
+    // Plugins hear of every death a totem could prevent, refused beforehand without one.
+    let saved = match ents.store.get(target).map(|e| e.uuid()) {
+        Some(uuid) => env.hooks.entity_resurrect(
+            crate::hooks::HookWorld::split(level, ents),
+            uuid,
+            kind_name,
+            hand.is_none(),
+        ),
+        None => hand.is_some(),
+    };
+    if !saved {
         return false;
     }
+    let Some((slot, effects)) = hand else {
+        // allowed by a plugin without a totem: one health point, nothing used up
+        if let Some(m) = ents.mob_mut(target) {
+            m.health = 1.0;
+        }
+        return true;
+    };
     if let Some(m) = ents.mob_mut(target) {
         let mut stack = m.equipment.get(slot).clone();
         stack.shrink(1);
@@ -426,7 +437,18 @@ pub(super) fn die(
         });
     }
     if experience > 0 {
-        award_experience(env, pos, experience);
+        let uuid =
+            |id: Option<EntityId>| id.and_then(|i| ents.store.get(i)).map_or(0, |e| e.uuid());
+        let cause = crate::paper_more::orb_cause(
+            soulshale_abi::v2::entities::xp_orb_reason::ENTITY_DEATH,
+            uuid(Some(target)),
+            uuid(credit.or(source.cause)),
+        );
+        env.out.push(Effect::Experience {
+            pos,
+            amount: experience,
+            cause,
+        });
     }
     create_wither_rose(level, ents, env, cx, pos, credit);
     env.out.push(Effect::Died {
@@ -446,7 +468,7 @@ pub(super) fn die(
     if let Some(mut e) = ents.store.get_mut(target) {
         e.set_pose(Pose::Dying);
     }
-    crate::gameplay_actions::pose_changed(ents, target, Pose::Dying);
+    env.out.push(Effect::DyingPose(target));
 }
 
 /// `LivingEntity.createWitherRose`: a victim of the wither leaves a wither rose, planted
@@ -497,5 +519,6 @@ pub fn create_wither_rose(
 
 /// `ExperienceOrb.award`: the world splits `amount` into orbs from the [`Effect::Experience`].
 pub fn award_experience(env: &mut Env<'_>, pos: Vec3, amount: i32) {
-    env.out.push(Effect::Experience { pos, amount });
+    let cause = crate::paper_more::OrbCause::default();
+    env.out.push(Effect::Experience { pos, amount, cause });
 }

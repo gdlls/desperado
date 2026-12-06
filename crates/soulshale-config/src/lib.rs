@@ -16,11 +16,13 @@
 mod catalogue;
 pub mod edit;
 pub mod migrate;
+mod overrides;
 pub mod properties;
 mod rule;
 pub mod schedule;
 
 pub use catalogue::*;
+pub use overrides::{KEEP, Override, property_override};
 pub use properties::{
     Difficulty, GameMode, PropertyInfo, PropertyKind, RegionFileCompression, ServerProperties,
 };
@@ -323,15 +325,36 @@ impl Config {
     }
 
     /// Builds the configuration from parsed parts. Unknown keys are logged as warnings;
-    /// invalid values are errors.
+    /// invalid values are errors. Variables that replace a different value of the file are
+    /// logged (see [`Override`]).
     pub fn from_parts(
+        properties: ServerProperties,
+        table: toml::Table,
+        env: &EnvOverrides,
+    ) -> Result<Config, String> {
+        let (config, overrides) = Self::build(properties, table, env)?;
+        for o in &overrides {
+            o.log();
+        }
+        Ok(config)
+    }
+
+    /// [`Config::from_parts`] without logging: the configuration and the file values that
+    /// variables replace.
+    fn build(
         properties: ServerProperties,
         mut table: toml::Table,
         env: &EnvOverrides,
-    ) -> Result<Config, String> {
+    ) -> Result<(Config, Vec<Override>), String> {
         // The file's `profile` is always taken out of the table, so it is never reported as an
         // unknown key; `SOULSHALE_PROFILE` wins over it.
         let file_profile = table.remove("profile");
+        let mut overrides: Vec<Override> = overrides::profile_override(
+            env.profile.as_deref(),
+            file_profile.as_ref().and_then(toml::Value::as_str),
+        )
+        .into_iter()
+        .collect();
         let profile_name = match env.profile.as_deref() {
             Some(name) => Some(name.to_owned()),
             None => match file_profile {
@@ -379,7 +402,6 @@ impl Config {
                 log::warn!("{SOULSHALE_FILE}: unknown key {key:?} is ignored");
             }
         }
-        explicit.extend(env.values.keys().cloned());
 
         let mut worlds = BTreeMap::new();
         let mut explicit_worlds = BTreeMap::new();
@@ -409,11 +431,21 @@ impl Config {
             worlds.insert(dimension, rules);
         }
 
+        let shadowed = overrides::Shadowed::capture(
+            env.values.keys(),
+            &explicit,
+            &explicit_worlds,
+            &server,
+            &world_defaults,
+            &worlds,
+        );
+        explicit.extend(env.values.keys().cloned());
         env.apply(&mut server)?;
         env.apply(&mut world_defaults)?;
         for rules in worlds.values_mut() {
             env.apply(rules)?;
         }
+        overrides.extend(shadowed.report(profile, &server, &world_defaults, &worlds));
         for (place, rules) in std::iter::once(("", &world_defaults))
             .chain(worlds.iter().map(|(d, r)| (d.as_str(), r)))
         {
@@ -436,7 +468,7 @@ impl Config {
             }
         }
 
-        Ok(Config {
+        let config = Config {
             properties,
             profile,
             server,
@@ -446,7 +478,8 @@ impl Config {
             schedule,
             explicit,
             explicit_worlds,
-        })
+        };
+        Ok((config, overrides))
     }
 
     /// Whether the operator set `key` at the top level of `soulshale.toml` or in an
@@ -574,19 +607,22 @@ impl EnvOverrides {
     }
 
     /// Reads the overrides from `(name, value)` pairs. Empty values are ignored, and so is
-    /// `default` for rules with a fixed set of values (booleans and enumerations): panels offer
-    /// it to keep the profile's value.
+    /// [`KEEP`] for the profile and for rules with a fixed set of values (booleans and
+    /// enumerations): panels offer it to keep the file's or the profile's value.
     pub fn from_vars(vars: impl IntoIterator<Item = (String, String)>) -> EnvOverrides {
         let vars: BTreeMap<String, String> =
             vars.into_iter().filter(|(_, v)| !v.is_empty()).collect();
         let mut overrides = EnvOverrides {
-            profile: vars.get("SOULSHALE_PROFILE").cloned(),
+            profile: vars
+                .get("SOULSHALE_PROFILE")
+                .filter(|p| *p != KEEP)
+                .cloned(),
             values: BTreeMap::new(),
         };
         for rule in ServerRules::RULES.iter().chain(WorldRules::RULES) {
             let fixed = rule.value.ty == ValueType::Bool || !rule.value.choices.is_empty();
             if let Some(value) = vars.get(&env_name(rule.key))
-                && !(fixed && value == "default")
+                && !(fixed && value == KEEP)
             {
                 overrides.values.insert(rule.key.to_owned(), value.clone());
             }
@@ -679,21 +715,14 @@ fn load_properties(path: &Path, write: bool) -> Result<ServerProperties, ConfigE
         }
     }
     // `SOULSHALE_<KEY>` (e.g. `SOULSHALE_SERVER_PORT`) overrides a key for this run only; the
-    // file keeps its own value. An empty variable is ignored.
-    let mut overridden = false;
-    for key in ServerProperties::KEYS {
-        if let Ok(value) = std::env::var(env_name(key))
-            && !value.is_empty()
-        {
-            map.insert((*key).to_owned(), value);
-            overridden = true;
-        }
+    // file keeps its own value. An empty variable is ignored, so is `default` for keys with a
+    // fixed set of values. A replaced value of the file is logged.
+    let vars = overrides::property_vars(|name| std::env::var(name).ok());
+    let (properties, report) = overrides::apply_properties(&typed, &vars);
+    for o in &report {
+        o.log();
     }
-    Ok(if overridden {
-        ServerProperties::from_map(&map)
-    } else {
-        typed
-    })
+    Ok(properties)
 }
 
 /// Before `server.properties` is written back: when it was damaged (not text, garbage keys)

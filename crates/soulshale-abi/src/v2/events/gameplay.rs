@@ -110,6 +110,8 @@ decl! {
             NAUTILUS = 23,
             /// A raid captain's omen.
             PATROL_CAPTAIN = 24,
+            /// Since 2.16. A plugin's call.
+            PLUGIN = 25,
         }
         /// Since 2.4. What an [`ActionEvent`] is; each names the fields it fills. The kind is
         /// `GAMEPLAY_ACTION` but for `AIR_CHANGE` (`ENTITY_AIR_CHANGE`) and `ADD_TO_WORLD` /
@@ -146,7 +148,8 @@ decl! {
             /// `FireworkExplodeEvent`: the firework `entity` is about to explode. Cancellable.
             FIREWORK_EXPLODE = 9,
             /// Paper's `PlayerPickupExperienceEvent`: the player `entity` is about to pick up
-            /// the orb `other`. Cancellable.
+            /// the orb `other`. Cancellable. Since 2.19: `value` is the pickup cooldown it gets
+            /// then, in ticks (Bukkit's `PlayerExpCooldownChangeEvent`; changeable).
             PICKUP_EXPERIENCE = 10,
             /// Paper's `PlayerArmorChangeEvent`: the armour of the player `entity` in slot
             /// `cause` (`players::equipment_slot`) changed from `other_item` to `item`.
@@ -156,7 +159,9 @@ decl! {
             ITEM_COOLDOWN = 12,
             /// Paper's `EntityKnockbackEvent` family: `entity` is about to be pushed by `to`'s
             /// position as a vector (changeable) for `cause` ([`knockback_cause`]) by `other`
-            /// (nil for none); `amount` the strength. Cancellable.
+            /// (nil for none); `amount` the strength. Cancellable. Since 2.20: `amount` is the
+            /// strength after the knockback resistance and `from`'s position the velocity the
+            /// push starts from.
             KNOCKBACK = 13,
             /// `EntityAirChangeEvent`: the air of `entity` is about to become `value`
             /// (changeable). Cancellable.
@@ -250,6 +255,55 @@ decl! {
             /// `value`, Vanilla's `Pose` id (0 standing, 5 crouching, 7 dying, ...). Players and
             /// dying mobs.
             POSE_CHANGE = 38,
+            /// Since 2.16. Paper's `ClientTickEndEvent` (`CLIENT_TICK_END`): the client of the
+            /// player `entity` ended a tick.
+            CLIENT_TICK_END = 39,
+            /// Since 2.16. Paper's `EntityMoveEvent` (`ENTITY_MOVE`): the mob `entity` moved or
+            /// turned in its tick from `from` to `to` (changeable: where it ends up).
+            /// Cancellable: it goes back to `from`.
+            ENTITY_MOVE = 40,
+            /// Since 2.16. Paper's `PlayerChunkLoadEvent` (`PLAYER_CHUNK_SEND`): the chunk at
+            /// `pos` (chunk coordinates in `x` and `z`) was sent to the player `entity`.
+            PLAYER_CHUNK_LOAD = 41,
+            /// Since 2.16. Paper's `PlayerChunkUnloadEvent` (`PLAYER_CHUNK_SEND`): the player
+            /// `entity` was told to forget the chunk at `pos` (chunk coordinates in `x` and `z`).
+            PLAYER_CHUNK_UNLOAD = 42,
+            /// Since 2.16. Paper's `EntityCollideWithEntityEvent` (`ENTITY_COLLIDE`): the mob
+            /// `entity` is about to push and be pushed by `other`. Cancellable: neither moves.
+            ENTITY_COLLIDE = 43,
+            /// Since 2.16. Paper's `EntityEffectTickEvent` (`ENTITY_EFFECT_TICK`): the effect
+            /// `key` with amplifier `value` is about to apply its tick to `entity` (healing,
+            /// poison damage, ...). Cancellable: this tick does nothing, the effect stays.
+            EFFECT_TICK = 44,
+            /// Since 2.16. Paper's `EntityJumpEvent` (`ENTITY_JUMP`): the mob `entity` is about
+            /// to jump from the ground. Cancellable: it does not jump.
+            ENTITY_JUMP = 45,
+            /// Since 2.16. Paper's `EntityPathfindEvent` (`ENTITY_PATHFIND`): the mob `entity`
+            /// is about to search a path to the block `pos` (`other`: the entity it follows,
+            /// nil for none). Cancellable: it finds no path.
+            ENTITY_PATHFIND = 46,
+            /// Since 2.16. Bukkit's `PlayerVelocityEvent`: the velocity `to` (its position as a
+            /// vector, changeable) is about to be sent to the player `entity` after it was hurt
+            /// or pushed. Cancellable: the client keeps its own.
+            PLAYER_VELOCITY = 47,
+            /// Since 2.16. Paper's `PlayerFailMoveEvent`: the move of the player `entity` from
+            /// `from` to `to` failed a check, `cause` 0 moved too quickly, 1 moved wrongly;
+            /// `flags` bit 0 lets it through, bit 1 logs the warning (both changeable).
+            FAIL_MOVE = 48,
+            /// Since 2.22. Paper's `EndermanAttackPlayerEvent` (`ENDERMAN_ATTACK_PLAYER`): the
+            /// enderman `entity` checks whether the player `other` stares at it
+            /// (`isBeingStaredBy`); `flags` bit 0 is set when Vanilla says it does.
+            /// Cancellable: the enderman takes it as not staring (a handler starts from a
+            /// cancelled event where bit 0 is clear).
+            ENDERMAN_ATTACK_PLAYER = 49,
+            /// Since 2.22. Paper's `EntityAttemptSpinAttackEvent`: the riptide spin of the
+            /// player `entity` is about to hit `other`. Cancellable: no attack, the spin goes
+            /// on.
+            SPIN_ATTACK = 50,
+            /// Since 2.22. Paper's `EntityInsideBlockEvent` (`ENTITY_INSIDE_BLOCK`): the block at
+            /// `pos` is about to act on `entity` inside it (`entityInside`). Cancellable: it
+            /// does nothing to the entity this time.
+            INSIDE_BLOCK = 51,
         }
         /// Since 2.10. Why a hanging entity breaks ([`gameplay_action::HANGING_BREAK`]),
         /// Bukkit's `HangingBreakEvent.RemoveCause`.

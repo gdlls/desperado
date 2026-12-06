@@ -204,9 +204,33 @@ pub(crate) fn resolve(
 }
 
 /// The generator of the world `name` with the choice `record`: the named plugin generator, or
-/// `built_in` (the `chunk-generator` slot) with the record's engine. An error when the plugin
-/// generator is missing or creates none: the world is never generated with another one.
+/// `built_in` (the `chunk-generator` slot) with the record's engine. The world is never
+/// generated with another one: when the plugin generator is missing or creates none, an error,
+/// or with `keep` (an existing world loading at the start) a generator that generates nothing
+/// ([`PluginHost::missing_generator`]), so the server starts and the world loads its saved
+/// chunks (#763).
 pub(crate) fn create(
+    plugins: &PluginHost,
+    built_in: &dyn ChunkGeneratorProvider,
+    info: &WorldInfo,
+    name: &str,
+    record: &GeneratorRecord,
+    keep: bool,
+) -> Result<Arc<dyn ChunkGenerator>, String> {
+    match create_strict(plugins, built_in, info, name, record) {
+        Err(e) if keep && plugin_generator(&record.generator).is_some_and(|g| g.is_ok()) => {
+            log::error!(
+                "World {}: {e}. It loads its saved chunks but generates no new ones until the \
+                 generator is there again (restart once its plugin loads)",
+                info.dimension
+            );
+            Ok(plugins.missing_generator(info, &record.generator, format!("missing: {e}")))
+        }
+        other => other,
+    }
+}
+
+fn create_strict(
     plugins: &PluginHost,
     built_in: &dyn ChunkGeneratorProvider,
     info: &WorldInfo,

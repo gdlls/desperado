@@ -139,5 +139,9 @@ pub fn source_names(ents: &Entities, env: &Env<'_>, source: &DamageSource) -> So
         responsible: name(source.responsible_player).map(|a| a.name),
         cause_id: network_id(source.cause),
         direct_id: network_id(source.direct),
+        cause_uuid: source
+            .cause
+            .and_then(|id| ents.store.get(id))
+            .map(|e| e.uuid()),
     }
 }

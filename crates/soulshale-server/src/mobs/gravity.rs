@@ -13,26 +13,26 @@ use crate::survival::WorldSurvival;
 
 impl WorldMobs {
     /// `FallingBlockEntity.tick` or `PrimedTnt.tick` of `id` with the level's entities taken
-    /// out as `ents`; returns them. TNT handles the portal before it moves, a falling block
+    /// out as `ents`. TNT handles the portal before it moves, a falling block
     /// right after (inside [`falling::resume_tick`]).
     pub(super) fn tick_gravity_entity(
         &mut self,
         level: &mut Level,
-        mut ents: Entities,
+        ents: &mut Entities,
         survival: &mut WorldSurvival,
         global: &Global,
         dimension: &str,
         id: EntityId,
-    ) -> Entities {
+    ) {
         let in_end = dimension == END_DIMENSION;
         let falling = ents
             .store
             .get(id)
             .is_some_and(|e| e.kind() == ids::FALLING_BLOCK);
-        if !falling && portal::tick_portal(level, &mut ents, id, in_end, &mut self.cx.travel) {
-            return ents;
+        if !falling && portal::tick_portal(level, &mut *ents, id, in_end, &mut self.cx.travel) {
+            return;
         }
-        level.entities = ents;
+        std::mem::swap(&mut level.entities, ents);
         if falling {
             // The entities a landing block hurts take the damage before it lands.
             if let Some(resume) = falling::tick_until_hurt(level, id, in_end, &mut self.cx) {
@@ -44,10 +44,9 @@ impl WorldMobs {
         }
         self.apply_explosion_hurts(level, survival, global, dimension);
         self.apply_actions(level, survival, global, dimension);
-        let mut ents = std::mem::take(&mut level.entities);
+        std::mem::swap(&mut level.entities, ents);
         if !falling {
-            portal::enter_portals(level, &mut ents, id, &mut self.cx.gateways);
+            portal::enter_portals(level, &mut *ents, id, &mut self.cx.gateways);
         }
-        ents
     }
 }

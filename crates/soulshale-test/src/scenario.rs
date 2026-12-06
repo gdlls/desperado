@@ -278,6 +278,9 @@ pub struct WorldSpec {
     pub rules: BTreeMap<String, String>,
     /// Configuration profile (`vanilla` unless the scenario says otherwise).
     pub profile: String,
+    /// More `soulshale.toml` after the profile (`"config"`), for checks of rules the
+    /// profile has off.
+    pub config: String,
     /// Day time set before the entities come.
     pub time: Option<i64>,
     /// The observed region (inclusive): its chunks and their neighbours are forced.
@@ -907,6 +910,11 @@ impl Scenario {
                     .get("profile")
                     .and_then(Value::as_str)
                     .unwrap_or("vanilla")
+                    .to_owned(),
+                config: v
+                    .get("config")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
                     .to_owned(),
                 time: v.get("time").and_then(Value::as_i64),
                 region: (pos(region.get(0))?, pos(region.get(1))?),

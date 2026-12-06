@@ -62,26 +62,11 @@ impl WorldUpdates {
         let later = std::mem::replace(&mut output.changed, std::mem::take(&mut self.ready));
         self.encode_chunks(level, &mut output);
         let entities = &level.entities;
-        if !output.global_level_events.is_empty() {
-            let global_sounds = global
-                .level
-                .rules()
-                .bool(soulshale_game::survival::rules::Rule::GLOBAL_SOUND_EVENTS);
-            for (event, pos, data) in output.global_level_events.drain(..) {
-                global_level_event(entities, global, world, global_sounds, (event, pos, data));
-            }
-        }
         // Vanilla sends level events when they happen, before the chunk holders broadcast the
         // block changes of the tick.
-        for event in output.level_events.drain(..) {
-            let packet = level_event(event.event, event.pos, event.data);
-            send_near(entities, event.pos, event.source, &packet);
-        }
-        for particles in output.particles.drain(..) {
-            send_particles(entities, &particles);
-        }
+        send_level_events(&mut output, entities, global, world);
         if !self.per_chunk.is_empty() {
-            for (_, player) in entities.players.iter() {
+            for (_, player) in entities.all_players() {
                 let chunks = &player.connection.chunks;
                 let Some(view) = chunks.view() else {
                     continue;
@@ -139,7 +124,7 @@ impl WorldUpdates {
                 },
             );
             let chunk = pos.chunk();
-            for (_, player) in entities.players.iter() {
+            for (_, player) in entities.all_players() {
                 let chunks = &player.connection.chunks;
                 if chunks
                     .view()
@@ -153,28 +138,7 @@ impl WorldUpdates {
             let packet = block_event(event.pos, event.block.0, event.a, event.b);
             send_near(entities, event.pos, None, &packet);
         }
-        for explosion in output.explosions.drain(..) {
-            send_explosion(entities, &explosion);
-        }
-        for sound in output.sounds.drain(..) {
-            let packet = sound_packet(&sound);
-            // `SoundEvent.getRange(volume)`.
-            let range = if sound.volume > 1.0 {
-                16.0 * f64::from(sound.volume)
-            } else {
-                16.0
-            };
-            send_within(
-                entities,
-                (sound.x, sound.y, sound.z),
-                range,
-                sound.except,
-                &packet,
-            );
-        }
-        for (pos, range, packet) in output.nearby_packets.drain(..) {
-            send_within(entities, (pos.x, pos.y, pos.z), range, None, &packet);
-        }
+        send_sounds(&mut output, entities);
         // Hand the emptied buffers back to the level.
         let reuse = level.output();
         if reuse.changed.is_empty()
@@ -189,9 +153,40 @@ impl WorldUpdates {
             *reuse = output;
         }
         merge_changes(&mut level.output().changed, later);
-        for (_, player) in level.entities.players.iter_mut() {
+        for (_, player) in level.entities.all_players_mut() {
             player.connection.chunks.clear_sent_light();
         }
+    }
+
+    /// The level events, particles, explosions and sounds of the players' ticks, which run
+    /// after [`Self::broadcast`]: Vanilla sends them when they happen, in the connection tick
+    /// (block changes and block events still wait for the next broadcast).
+    pub(crate) fn send_events(
+        level: &mut Level,
+        global: &crate::global::Global,
+        world: crate::world::WorldId,
+    ) {
+        let out = level.output();
+        if out.global_level_events.is_empty()
+            && out.level_events.is_empty()
+            && out.particles.is_empty()
+            && out.explosions.is_empty()
+            && out.sounds.is_empty()
+            && out.nearby_packets.is_empty()
+        {
+            return;
+        }
+        let mut output = LevelOutput {
+            global_level_events: std::mem::take(&mut out.global_level_events),
+            level_events: std::mem::take(&mut out.level_events),
+            particles: std::mem::take(&mut out.particles),
+            explosions: std::mem::take(&mut out.explosions),
+            sounds: std::mem::take(&mut out.sounds),
+            nearby_packets: std::mem::take(&mut out.nearby_packets),
+            ..LevelOutput::default()
+        };
+        send_level_events(&mut output, &level.entities, global, world);
+        send_sounds(&mut output, &level.entities);
     }
 
     /// Light updates first, then the changed blocks of each section, per chunk.
@@ -291,7 +286,7 @@ fn global_level_event(
         f64::from(pos.y) + 0.5,
         f64::from(pos.z) + 0.5,
     );
-    for (id, player) in entities.players.iter() {
+    for (id, player) in entities.all_players() {
         let Some(p) = entities.store.get(id).map(|e| e.pos()) else {
             continue;
         };
@@ -313,7 +308,7 @@ fn global_level_event(
         }
         global.run_in_world(other, move |w| {
             let entities = w.entities();
-            for (id, player) in entities.players.iter() {
+            for (id, player) in entities.all_players() {
                 if let Some(p) = entities.store.get(id).map(|e| e.pos()) {
                     let at = BlockPos::containing(p.x, p.y, p.z);
                     player
@@ -338,7 +333,7 @@ fn send_particles(
     } else {
         32.0
     };
-    for (id, player) in entities.players.iter() {
+    for (id, player) in entities.all_players() {
         let Some(entity) = entities.store.get(id) else {
             continue;
         };
@@ -367,7 +362,7 @@ fn send_within(
     let hidden = except
         .and_then(|e| entities.player(e))
         .is_some_and(soulshale_game::player::PlayerData::vanished);
-    for (id, player) in entities.players.iter() {
+    for (id, player) in entities.all_players() {
         if Some(id) == except || hidden && !player.connection.chunks.vanish.sees {
             continue;
         }
@@ -447,7 +442,7 @@ fn send_explosion(
     explosion: &soulshale_game::level::explosion::ExplosionEvent,
 ) {
     let center = explosion.center;
-    for (id, player) in entities.players.iter() {
+    for (id, player) in entities.all_players() {
         let Some(entity) = entities.store.get(id) else {
             continue;
         };
@@ -589,4 +584,55 @@ pub(crate) fn level_event_packet(
     body.extend_from_slice(&data.to_be_bytes());
     body.push(u8::from(global));
     SharedPacket::new(body)
+}
+
+/// The global level events, level events and particles of `output`.
+fn send_level_events(
+    output: &mut LevelOutput,
+    entities: &Entities,
+    global: &crate::global::Global,
+    world: crate::world::WorldId,
+) {
+    if !output.global_level_events.is_empty() {
+        let global_sounds = global
+            .level
+            .rules()
+            .bool(soulshale_game::survival::rules::Rule::GLOBAL_SOUND_EVENTS);
+        for (event, pos, data) in output.global_level_events.drain(..) {
+            global_level_event(entities, global, world, global_sounds, (event, pos, data));
+        }
+    }
+    for event in output.level_events.drain(..) {
+        let packet = level_event(event.event, event.pos, event.data);
+        send_near(entities, event.pos, event.source, &packet);
+    }
+    for particles in output.particles.drain(..) {
+        send_particles(entities, &particles);
+    }
+}
+
+/// The explosions, sounds and nearby packets of `output`.
+fn send_sounds(output: &mut LevelOutput, entities: &Entities) {
+    for explosion in output.explosions.drain(..) {
+        send_explosion(entities, &explosion);
+    }
+    for sound in output.sounds.drain(..) {
+        let packet = sound_packet(&sound);
+        // `SoundEvent.getRange(volume)`.
+        let range = if sound.volume > 1.0 {
+            16.0 * f64::from(sound.volume)
+        } else {
+            16.0
+        };
+        send_within(
+            entities,
+            (sound.x, sound.y, sound.z),
+            range,
+            sound.except,
+            &packet,
+        );
+    }
+    for (pos, range, packet) in output.nearby_packets.drain(..) {
+        send_within(entities, (pos.x, pos.y, pos.z), range, None, &packet);
+    }
 }

@@ -9,7 +9,7 @@ use std::path::Path;
 const GNU_BINARY: &str = "desperado-gnu";
 
 /// Set for `desperado-gnu` when the static build started it: the dispatch never repeats.
-const DISPATCHED: &str = "SOULSHALE_RUNTIME_DISPATCHED";
+pub const DISPATCHED: &str = "SOULSHALE_RUNTIME_DISPATCHED";
 
 /// What to log about the runtime once the logger runs.
 #[derive(Debug)]

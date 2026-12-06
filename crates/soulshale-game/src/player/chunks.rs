@@ -39,6 +39,10 @@ const MAX_SPLIT_BATCHES: usize = 5;
 /// Fast view fill: the smallest split batch.
 const MIN_SPLIT_BATCH: usize = 2;
 
+/// The most sent and forgotten chunks [`PlayerChunks::take_reported`] keeps between two
+/// player ticks.
+const MAX_REPORTED: usize = 4096;
+
 /// Where chunk packets come from: the world runtime, or a placeholder generator until it
 /// exists. Packets are encoded once per chunk and shared by all players that receive it.
 pub trait ChunkSource {
@@ -168,6 +172,9 @@ pub struct PlayerChunks {
     /// Chunks sent since the last light broadcast whose packet held a light change not
     /// broadcast yet, with its [`ChunkSource::light_stamp`].
     sent_light: Vec<(ChunkPos, u64)>,
+    /// The chunks sent (true) and forgotten (false) since [`PlayerChunks::take_reported`],
+    /// for the plugin events of the player's tick; at most [`MAX_REPORTED`].
+    reported: Vec<(ChunkPos, bool)>,
     /// The entities (by UUID) plugins told this player to see (true) or not to see (false)
     /// otherwise than by their default (`Player.showEntity` / `hideEntity`); empty for nearly
     /// every player, and then the entity tracker never asks.
@@ -206,6 +213,7 @@ impl PlayerChunks {
             min_rate: 0.0,
             max_moving_rate: 0.0,
             sent_light: Vec::new(),
+            reported: Vec::new(),
             entity_overrides: soulshale_base::hash::FxHashMap::default(),
             vanish: Vanish::default(),
         }
@@ -394,7 +402,20 @@ impl PlayerChunks {
         let refreshing = !self.refreshing.is_empty() && self.refreshing.remove(&pos);
         if !self.pending.remove(&pos) || refreshing {
             sink.send(&ForgetLevelChunk { pos: pos.as_long() });
+            self.report(pos, false);
         }
+    }
+
+    fn report(&mut self, pos: ChunkPos, sent: bool) {
+        if self.reported.len() < MAX_REPORTED {
+            self.reported.push((pos, sent));
+        }
+    }
+
+    /// The chunks sent (true) and forgotten (false) since the last call, in that order
+    /// (Paper's `PlayerChunkLoadEvent` and `PlayerChunkUnloadEvent`).
+    pub fn take_reported(&mut self) -> Vec<(ChunkPos, bool)> {
+        std::mem::take(&mut self.reported)
     }
 
     /// `sendNextChunks`: one batch per tick, sized by the client's feedback. The batch takes
@@ -499,6 +520,9 @@ impl PlayerChunks {
                 }
                 self.sent_radius = None;
                 packets.push(packet);
+                if self.reported.len() < MAX_REPORTED {
+                    self.reported.push((pos, true));
+                }
                 let stamp = source.light_stamp(pos);
                 if stamp != 0 {
                     self.sent_light.push((pos, stamp));

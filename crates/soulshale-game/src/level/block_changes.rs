@@ -389,10 +389,18 @@ impl Level {
         self.behaviours.get(state.block()).entity_inside.is_some()
     }
 
-    /// `state.entityInside(level, pos, entity, ...)` of the block at `pos`.
+    /// `state.entityInside(level, pos, entity, ...)` of the block at `pos`, behind Paper's
+    /// `EntityInsideBlockEvent`.
     pub fn entity_inside(&mut self, pos: BlockPos, entity: EntityId) {
         let state = self.block(pos);
-        if let Some(f) = self.behaviours.get(state.block()).entity_inside {
+        if let Some(f) = self.behaviours.get(state.block()).entity_inside
+            && crate::gameplay_actions::allowed(
+                &self.entities,
+                crate::gameplay_actions::action::INSIDE_BLOCK,
+                entity,
+                |a| a.pos(pos),
+            )
+        {
             f(self, state, pos, entity);
         }
     }

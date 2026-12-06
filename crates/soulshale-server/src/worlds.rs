@@ -228,6 +228,9 @@ pub(crate) struct WorldPlace<'a> {
     pub(crate) name: &'a str,
     /// The generator it is generated with ([`crate::generator_choice`]).
     pub(crate) generator: soulshale_storage::level_dat::GeneratorRecord,
+    /// Whether it loads without its plugin generator when that is missing (an existing plugin
+    /// world at the start, #763) instead of failing.
+    pub(crate) keep_without_generator: bool,
 }
 
 /// The slots and shared parts every world is built from, kept for worlds that load later.
@@ -324,6 +327,7 @@ impl WorldFactory {
                 &info,
                 place.name,
                 &place.generator,
+                place.keep_without_generator,
             )
             .map_err(|e| StartError::Io(format!("chunk generator of {dimension}: {e}")))?,
             light: self.light.create(&info),

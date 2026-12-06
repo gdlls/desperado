@@ -636,8 +636,7 @@ pub fn phantom_spawner_tick(
     }
     let players: Vec<(EntityId, Vec3)> = level
         .entities
-        .players
-        .iter()
+        .all_players()
         .filter(|(_, p)| !p.unseen())
         .filter_map(|(id, _)| level.entities.store.get(id).map(|e| (id, e.pos())))
         .collect();
@@ -681,7 +680,11 @@ pub fn phantom_spawner_tick(
                 )
             });
             let p = Vec3::new(f64::from(at.x), f64::from(at.y), f64::from(at.z));
-            crate::mob::spawn::add_mob_with(level, mob, p, 0.0, extra, SpawnReason::Event);
+            let id = crate::mob::spawn::add_mob_with(level, mob, p, 0.0, extra, SpawnReason::Event);
+            // Paper's `spawningEntity`: the player whose insomnia brought it.
+            if let Some(uuid) = level.entities.store.get(player).map(|e| e.uuid()) {
+                level.entities.set_phantom_spawner(id, uuid);
+            }
             spawned += 1;
         }
     }

@@ -163,6 +163,7 @@ pub struct ClientDetails {
     protocol: AtomicI32,
     brand: OnceLock<String>,
     virtual_host: OnceLock<String>,
+    resumed: OnceLock<std::time::Duration>,
     received: AtomicU64,
     sent: Arc<crate::sent_log::SentLog>,
 }
@@ -173,6 +174,7 @@ impl ClientDetails {
             protocol: AtomicI32::new(soulshale_protocol::PROTOCOL_VERSION),
             brand: OnceLock::new(),
             virtual_host: OnceLock::new(),
+            resumed: OnceLock::new(),
             received: AtomicU64::new(0),
             sent,
         }
@@ -212,6 +214,16 @@ impl ClientDetails {
     /// The `host:port` the client connected to, from its handshake.
     pub fn virtual_host(&self) -> Option<&str> {
         self.virtual_host.get().map(String::as_str)
+    }
+
+    pub(crate) fn set_resumed(&self, pause: std::time::Duration) {
+        let _ = self.resumed.set(pause);
+    }
+
+    /// A player a previous server process handed over (`restart.keep-players`): how long it
+    /// waited from the old server's stop until this one took it back into the game.
+    pub fn resumed(&self) -> Option<std::time::Duration> {
+        self.resumed.get().copied()
     }
 
     /// Packets received from the client so far.

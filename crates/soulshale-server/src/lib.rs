@@ -55,6 +55,7 @@ mod test_bot;
 mod tick_rate;
 mod trim_tool;
 mod tunnel;
+mod updates;
 mod voice;
 mod watchdog;
 mod waypoints;

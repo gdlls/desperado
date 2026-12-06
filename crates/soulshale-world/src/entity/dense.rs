@@ -67,6 +67,11 @@ impl<T> Dense<T> {
         Some((value, self.ids.get(row).copied()))
     }
 
+    /// The rows as (entity, value), taking them out.
+    pub fn into_entries(self) -> impl Iterator<Item = (EntityId, T)> {
+        self.ids.into_iter().zip(self.values)
+    }
+
     /// The value in `row`.
     #[inline]
     pub fn get(&self, row: u32) -> Option<&T> {

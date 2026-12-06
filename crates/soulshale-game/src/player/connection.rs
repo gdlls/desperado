@@ -595,18 +595,26 @@ impl Connection {
         chat: ChatContext<'_>,
         play: &mut PlayContext<'_>,
     ) -> Result<(), Kick> {
-        // Bukkit's `PlayerMoveEvent`: where the player was before a movement packet.
+        // Bukkit's `PlayerMoveEvent`: where the player was before a movement packet, or before
+        // an accepted teleport whose reported rotation turns the player (as on Paper).
         let move_before = matches!(
             packet,
             ServerboundPlay::MovePlayerPos(_)
                 | ServerboundPlay::MovePlayerPosRot(_)
                 | ServerboundPlay::MovePlayerRot(_)
                 | ServerboundPlay::MovePlayerStatusOnly(_)
+                | ServerboundPlay::AcceptTeleportation(_)
         )
-        .then(|| (state.body, self.movement.moves.len()));
+        .then(|| {
+            (
+                state.body,
+                self.movement.moves.len(),
+                self.movement.floating,
+            )
+        });
         self.handle_packet_inner(packet, state, ctx, chat, play)?;
-        if let Some((before, moves)) = move_before {
-            self.player_move(before, moves, &mut state.body, play);
+        if let Some((before, moves, floating)) = move_before {
+            self.player_move(before, moves, floating, &mut state.body, play);
         }
         Ok(())
     }
@@ -620,7 +628,19 @@ impl Connection {
         play: &mut PlayContext<'_>,
     ) -> Result<(), Kick> {
         let sink = self.sink.as_ref();
+        let (hooks, uuid) = (play.hooks, play.actor.uuid);
+        let fail_move = move |cause: u32, from: Vec3, to: Vec3| {
+            crate::gameplay_actions::fail_move(hooks, uuid, cause, from, to)
+        };
+        let (level, me) = (play.level.level(), play.actor.entity);
+        let solids = move |area: &soulshale_base::Aabb, out: &mut Vec<soulshale_base::Aabb>| {
+            if let (Some(level), Some(me)) = (level, me) {
+                crate::block::piston::solid_entity_boxes(&level.entities, me, *area, out);
+            }
+        };
         let ctx = MoveContext {
+            fail_move: Some(&fail_move),
+            solids: Some(&solids),
             blocks: play
                 .level
                 .level()
@@ -661,7 +681,14 @@ impl Connection {
                 self.movement
                     .accept_teleport(&p, &mut state.body, ctx, sink)?;
             }
-            ServerboundPlay::ClientTickEnd(_) => self.movement.client_tick_end(),
+            ServerboundPlay::ClientTickEnd(_) => {
+                self.movement.client_tick_end();
+                crate::gameplay_actions::client_tick_end(
+                    play.hooks,
+                    play.hook_world(),
+                    play.actor.uuid,
+                );
+            }
             ServerboundPlay::ClientCommand(p) => match p.action {
                 ClientCommandAction::PerformRespawn => state.respawn = true,
                 // `sendStats`.
@@ -744,17 +771,21 @@ impl Connection {
             }
             ServerboundPlay::PlayerInput(p) => {
                 if self.movement.has_client_loaded() {
-                    if p.0.shift != state.shift_key_down {
-                        super::player_event(
+                    // Paper: `PlayerInputEvent` first, then the sneak it toggles.
+                    Self::input_event(play, p.0);
+                    // Against the last input; a cancelled toggle leaves the shift key as it was.
+                    let cancelled = p.0.shift != self.vehicle.input.shift
+                        && super::player_event(
                             play.hooks,
                             play.hook_world(),
                             soulshale_abi::event::PLAYER_TOGGLE_SNEAK,
                             play.actor.uuid,
                             |e| e.flags = u32::from(p.0.shift),
-                        );
+                        )
+                        .is_some_and(|e| e.cancelled);
+                    if !cancelled {
+                        state.shift_key_down = p.0.shift;
                     }
-                    state.shift_key_down = p.0.shift;
-                    Self::input_event(play, p.0);
                     self.vehicle.input = p.0;
                     if let Some(lent) = play.attributes.as_mut() {
                         lent.input = p.0;
@@ -997,19 +1028,21 @@ impl Connection {
             }
             ServerboundPlay::SetCarriedItem(p) => match usize::try_from(p.slot) {
                 Ok(slot) if slot < crate::inventory::HOTBAR => {
-                    // Bukkit's `PlayerItemHeldEvent`: cancelled, the client goes back.
+                    // Bukkit's `PlayerItemHeldEvent` (as Paper, not for the same slot):
+                    // cancelled, the client goes back.
                     let old = play.inventory.selected;
-                    let cancelled = super::player_event(
-                        play.hooks,
-                        play.hook_world(),
-                        soulshale_abi::event::PLAYER_ITEM_HELD,
-                        play.actor.uuid,
-                        |e| {
-                            e.value = i64::try_from(slot).unwrap_or(0);
-                            e.extra = i64::try_from(old).unwrap_or(0);
-                        },
-                    )
-                    .is_some_and(|e| e.cancelled);
+                    let cancelled = slot != old
+                        && super::player_event(
+                            play.hooks,
+                            play.hook_world(),
+                            soulshale_abi::event::PLAYER_ITEM_HELD,
+                            play.actor.uuid,
+                            |e| {
+                                e.value = i64::try_from(slot).unwrap_or(0);
+                                e.extra = i64::try_from(old).unwrap_or(0);
+                            },
+                        )
+                        .is_some_and(|e| e.cancelled);
                     if cancelled {
                         sink.send(&SetHeldSlot {
                             slot: i32::try_from(old).unwrap_or(0),
@@ -1081,6 +1114,7 @@ impl Connection {
                     }
                     play.inventory.close(infinite, play.drops);
                 }
+                play.slot_changes();
             }
             ServerboundPlay::PickItemFromBlock(p) => {
                 self.pick_item_from_block(p.pos, p.include_data, play);

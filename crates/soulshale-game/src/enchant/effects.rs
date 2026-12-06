@@ -241,6 +241,21 @@ impl<R: RandomSource> FloatRandom for R {
     }
 }
 
+/// A random that meets every chance condition (0 is below any chance) and draws nothing from
+/// the game's randoms: for values reported ahead of time, as the protection in the plugins'
+/// damage event.
+#[derive(Debug, Clone, Copy)]
+pub struct MetChances;
+
+impl FloatRandom for MetChances {
+    fn next_float(&mut self) -> f32 {
+        0.0
+    }
+    fn next_gaussian(&mut self) -> f64 {
+        0.0
+    }
+}
+
 /// Which entity of the context a requirement looks at (`LootContext.EntityTarget`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Target {

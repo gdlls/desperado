@@ -598,7 +598,7 @@ impl<'a> PotionEffectEvent<'a> {
 ///  `GAMEPLAY_ACTION`, `ENTITY_AIR_CHANGE`, `ENTITY_WORLD_CHANGE`. Since 2.4. One record for the smaller actions of entities;
 ///  `Self::action` says which and which fields it fills (the others are empty).
 ///
-/// The record of [`GameplayAction`](super::super::GameplayAction), [`EntityAirChange`](super::super::EntityAirChange), [`EntityWorldChange`](super::super::EntityWorldChange).
+/// The record of [`GameplayAction`](super::super::GameplayAction), [`EntityAirChange`](super::super::EntityAirChange), [`EntityWorldChange`](super::super::EntityWorldChange), [`ClientTickEnd`](super::super::ClientTickEnd), [`EntityMove`](super::super::EntityMove), [`PlayerChunkSend`](super::super::PlayerChunkSend), [`EntityCollide`](super::super::EntityCollide), [`EntityEffectTick`](super::super::EntityEffectTick), [`EntityJump`](super::super::EntityJump), [`EntityPathfind`](super::super::EntityPathfind), [`EndermanAttackPlayer`](super::super::EndermanAttackPlayer), [`EntityInsideBlock`](super::super::EntityInsideBlock).
 #[derive(Debug)]
 pub struct ActionEvent<'a> {
     raw: &'a mut abi::events::ActionEvent,

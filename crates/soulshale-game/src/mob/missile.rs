@@ -55,6 +55,24 @@ pub enum MissileKind {
 }
 
 impl MissileKind {
+    /// Whether its tick moves before `Projectile.tick` (`ThrowableProjectile`,
+    /// `AbstractHurtingProjectile`), so [`shoot_after_move`] posts `PROJECTILE_SHOOT`.
+    pub fn moves_before_shot(self) -> bool {
+        matches!(
+            self,
+            MissileKind::SmallFireball
+                | MissileKind::Fireball
+                | MissileKind::SplashPotion
+                | MissileKind::LingeringPotion
+                | MissileKind::Snowball
+                | MissileKind::EnderPearl
+                | MissileKind::Egg
+                | MissileKind::ExperienceBottle
+                | MissileKind::WindCharge
+                | MissileKind::BreezeWindCharge
+        )
+    }
+
     pub const ALL: [MissileKind; 17] = [
         MissileKind::SmallFireball,
         MissileKind::Fireball,
@@ -458,10 +476,13 @@ pub fn tick(
             .ents
             .missile(id)
             // Evoker fangs and eyes of ender are no projectile.
+            // Thrown projectiles and fireballs move first and post it in `super.tick()`
+            // ([`shoot_after_move`]).
             .filter(|d| {
                 !d.has_been_shot
                     && d.kind != MissileKind::EvokerFangs
                     && d.kind != MissileKind::EyeOfEnder
+                    && !d.kind.moves_before_shot()
             })
             .map(|d| d.owner);
         if let Some(owner) = unshot {
@@ -679,6 +700,22 @@ pub fn land_event(
         pos,
         context,
     });
+}
+
+/// `Projectile.tick` as `super.tick()` of `ThrowableProjectile` and
+/// `AbstractHurtingProjectile`: after the move, the first tick posts `PROJECTILE_SHOOT` from
+/// the owner at the new position.
+pub fn shoot_after_move(t: &mut MissileTick<'_, '_>) {
+    let Some(d) = t.ents.missile_mut(t.id) else {
+        return;
+    };
+    if std::mem::replace(&mut d.has_been_shot, true) {
+        return;
+    }
+    let owner = d.owner;
+    if let Some(pos) = t.ents.store.get(t.id).map(|e| e.pos()) {
+        shoot_event(t.env.out, pos, owner);
+    }
 }
 
 /// `Projectile.tick`'s first `PROJECTILE_SHOOT` (`hasBeenShot`), from the projectile with its

@@ -85,6 +85,12 @@ pub struct State {
     pub tongue_net_id: i32,
     /// The air supply before `baseTick` (axolotls drying out).
     pub pre_air: i32,
+    /// A piglin's own barter currency besides gold ingots (Paper's `allowedBarterItems`,
+    /// saved as `Bukkit.BarterList` with the foreign keys).
+    pub barter_items: Vec<u16>,
+    /// A piglin's own loved items besides `#piglin_loved` (Paper's `interestItems`, saved as
+    /// `Bukkit.InterestList`).
+    pub interest_items: Vec<u16>,
 }
 
 /// `LongJumpToRandomPos.jumpCandidates`: positions with weights, drawn without replacement by
@@ -94,8 +100,16 @@ pub struct State {
 /// still in the draw are kept in a Fenwick tree instead: the total is kept up to date and a
 /// roll finds its slot in O(log n), and a drawn slot keeps its place with weight 0 rather than
 /// shifting the slots behind it. Same draws, same slots, same order.
+///
+/// The tree is boxed: [`State`] sits inline in [`super::Ext::Brainy`], which every mob of the
+/// world carries, and only goats and frogs ever fill candidates. A plain `Vec` of them cost
+/// every mob 24 bytes; the tree's five fields cost 72.
 #[derive(Clone, Debug, Default)]
-pub struct JumpCandidates {
+pub struct JumpCandidates(Option<Box<Tree>>);
+
+/// The slots and the Fenwick tree over the weights still in the draw.
+#[derive(Clone, Debug, Default)]
+struct Tree {
     /// Every candidate in the order of `BlockPos.betweenClosedStream`; a drawn one keeps its
     /// slot (its weight is 0 in [`Self::tree`]).
     slots: Vec<(BlockPos, i32)>,
@@ -111,21 +125,65 @@ pub struct JumpCandidates {
 }
 
 impl JumpCandidates {
+    fn tree(&mut self) -> &mut Tree {
+        self.0.get_or_insert_with(|| Box::new(Tree::default()))
+    }
+
     /// Whether no candidate is left to draw (`jumpCandidates.isEmpty()`).
     #[inline]
     pub fn is_empty(&self) -> bool {
-        self.remaining == 0
+        self.0.as_ref().is_none_or(|t| t.remaining == 0)
     }
 
     /// The number of candidates ever pushed (the slots, drawn or not).
     #[inline]
     pub fn len(&self) -> usize {
-        self.slots.len()
+        self.0.as_ref().map_or(0, |t| t.slots.len())
     }
 
     /// The weights still in the draw.
     #[inline]
     pub fn total(&self) -> i64 {
+        self.0.as_ref().map_or(0, |t| t.total())
+    }
+
+    pub fn clear(&mut self) {
+        if let Some(t) = &mut self.0 {
+            t.clear();
+        }
+    }
+
+    /// Leaves nothing to draw, as `jumpCandidates.clear()` did when the total ran out. The
+    /// tree keeps its shape, so the next [`Self::pick`] does not rebuild it and bring the
+    /// drawn candidates back.
+    pub fn drain(&mut self) {
+        if let Some(t) = &mut self.0 {
+            t.drain();
+        }
+    }
+
+    pub fn push(&mut self, pos: BlockPos, weight: i32) {
+        self.tree().push(pos, weight);
+    }
+
+    /// Builds the tree once the slots are filled; [`Self::pick`] does it if it was not called.
+    pub fn seal(&mut self) {
+        if let Some(t) = &mut self.0 {
+            t.seal();
+        }
+    }
+
+    /// `WeightedRandom.getRandomItem` with a `roll` in `[0, total)`: the picked position, out
+    /// of the draw from now on.
+    pub fn pick(&mut self, roll: i64) -> Option<BlockPos> {
+        self.tree().pick(roll)
+    }
+}
+
+impl Tree {
+    /// The weights still in the draw.
+    #[inline]
+    fn total(&self) -> i64 {
         if self.sealed != self.slots.len() {
             self.slots.iter().map(|&(_, w)| i64::from(w)).sum()
         } else {
@@ -133,7 +191,7 @@ impl JumpCandidates {
         }
     }
 
-    pub fn clear(&mut self) {
+    fn clear(&mut self) {
         self.slots.clear();
         self.tree.clear();
         self.sealed = usize::MAX;
@@ -141,23 +199,20 @@ impl JumpCandidates {
         self.remaining = 0;
     }
 
-    /// Leaves nothing to draw, as `jumpCandidates.clear()` did when the total ran out. The
-    /// tree keeps its shape, so the next [`Self::pick`] does not rebuild it and bring the
-    /// drawn candidates back.
-    pub fn drain(&mut self) {
+    fn drain(&mut self) {
         self.tree.clear();
         self.tree.resize(self.slots.len() + 1, 0);
         self.total = 0;
         self.remaining = 0;
     }
 
-    pub fn push(&mut self, pos: BlockPos, weight: i32) {
+    fn push(&mut self, pos: BlockPos, weight: i32) {
         self.slots.push((pos, weight));
         self.sealed = usize::MAX;
     }
 
     /// Builds the tree once the slots are filled; [`Self::pick`] does it if it was not called.
-    pub fn seal(&mut self) {
+    fn seal(&mut self) {
         let n = self.slots.len();
         self.tree.clear();
         self.tree.resize(n + 1, 0);
@@ -210,7 +265,7 @@ impl JumpCandidates {
 
     /// `WeightedRandom.getRandomItem` with a `roll` in `[0, total)`: the picked position, out
     /// of the draw from now on.
-    pub fn pick(&mut self, roll: i64) -> Option<BlockPos> {
+    fn pick(&mut self, roll: i64) -> Option<BlockPos> {
         if self.sealed != self.slots.len() {
             self.seal();
         }

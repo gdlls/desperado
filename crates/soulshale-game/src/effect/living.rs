@@ -33,11 +33,13 @@ pub use add::add_detached;
 pub use add::add_detached_by;
 pub use add::add_detached_from;
 pub use add::add_queued;
+pub use add::add_queued_by_plugin;
 pub use add::add_queued_from;
 pub use add::add_to_entity;
 pub use add::add_to_entity_by;
 pub use add::add_to_entity_from;
 pub use add::add_to_player;
+pub use add::remove_queued;
 
 /// The damage source of an effect's damage.
 fn source_of(env: &Env<'_>, kind: HurtKind) -> DamageSource {
@@ -80,6 +82,17 @@ impl EffectHost for PlayerHost<'_, '_, '_> {
             .hooks
             .wants(soulshale_abi::v2::events::event::ENTITY_POTION_EFFECT)
     }
+    fn effect_tick(&mut self, effect: MobEffect, amplifier: i32) -> bool {
+        let uuid = self.entity.as_ref().uuid();
+        crate::gameplay_actions::effect_tick(
+            self.env.hooks,
+            self.env.hook_world,
+            uuid,
+            "minecraft:player",
+            effect,
+            amplifier,
+        )
+    }
     fn effect_change(
         &mut self,
         change: active::EffectChange<'_>,
@@ -102,7 +115,8 @@ impl EffectHost for PlayerHost<'_, '_, '_> {
     }
     fn heal(&mut self, amount: f32, reason: u32) {
         if self.player.survival.health > 0.0
-            && let Some(amount) = player::regain(self.entity, self.player, self.env, amount, reason)
+            && let Some(amount) =
+                player::regain(self.entity, self.player, self.env, amount, (reason, false))
         {
             player::heal(self.entity, self.player, amount);
         }
@@ -272,6 +286,24 @@ impl EffectHost for MobHost<'_, '_, '_> {
             .hooks_for(soulshale_abi::v2::events::event::ENTITY_POTION_EFFECT)
             .is_some()
     }
+    fn effect_tick(&mut self, effect: MobEffect, amplifier: i32) -> bool {
+        let ents = &*self.t.ents;
+        let Some(hooks) = ents.hooks_for(soulshale_abi::v2::events::event::ENTITY_EFFECT_TICK)
+        else {
+            return true;
+        };
+        let Some(e) = ents.store.get(self.t.id) else {
+            return true;
+        };
+        crate::gameplay_actions::effect_tick(
+            &*hooks,
+            crate::hooks::HookWorld::split(self.t.level, ents),
+            e.uuid(),
+            e.kind().name(),
+            effect,
+            amplifier,
+        )
+    }
     fn effect_change(
         &mut self,
         mut change: active::EffectChange<'_>,
@@ -390,7 +422,6 @@ pub fn tick_mob(t: &mut Tick<'_, '_>) {
 /// the players riding it.
 fn send_to_passengers(ents: &mut Entities, out: &mut Vec<Effect>, id: EntityId) {
     let riders: Vec<EntityId> = ents
-        .riding
         .passengers_of(id)
         .iter()
         .copied()
@@ -675,6 +706,17 @@ pub fn player_equipment_update(
             changed.push(m.attribute);
         }
     }
+    // `AttributeMap.getInstance` keeps every instance an equipment modifier touched: they stay
+    // in the saved `attributes` after the item is gone.
+    for m in new.iter() {
+        let base = player
+            .survival
+            .effects
+            .modifiers
+            .base(m.attribute)
+            .unwrap_or_else(|| m.attribute.base_of(ids::PLAYER));
+        player.survival.attributes.entry(m.attribute, base);
+    }
     player.survival.equipment_modifiers = new;
     player.survival.equipment_dirty = false;
     let own = &player.survival.effects.modifiers;
@@ -761,11 +803,18 @@ pub fn sync_mob(ents: &mut Entities, out: &mut Vec<Effect>, id: EntityId) {
     }
     let Entities {
         store,
-        mobs,
+        parts,
         waypoint_mobs,
         waypoint_retrack,
         ..
     } = ents;
+    let Some(mobs) = store
+        .loc(id)
+        .and_then(|loc| parts.get_mut(loc.part as usize))
+        .map(|p| &mut p.mobs)
+    else {
+        return;
+    };
     let Some(mut entity) = store.get_mut(id) else {
         return;
     };
@@ -970,15 +1019,15 @@ pub fn with_host_from<R>(
             }
         }
     }
-    let Entities {
+    let crate::entities::SplitWorld {
         store,
-        players,
+        part,
         players_by_uuid,
         ..
-    } = ents;
+    } = ents.split_world(target)?;
     let mut entity = store.get_mut(target)?;
     let row = entity.as_ref().kind_row();
-    let data = players.get_mut(row)?;
+    let data = part.players.get_mut(row)?;
     let r = {
         let mut host = PlayerHost {
             entity: &mut entity,

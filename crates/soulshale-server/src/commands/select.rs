@@ -174,8 +174,7 @@ pub(crate) fn local(entities: &Entities, world: WorldId, id: EntityId) -> Option
 /// All online players in player list order; those in this world with their entity.
 pub(crate) fn online_players(entities: &Entities, global: &Global, world: WorldId) -> Vec<Target> {
     let local: Vec<(u128, EntityId, Vec3, f32, f32)> = entities
-        .players
-        .iter()
+        .all_players()
         .filter_map(|(id, _)| {
             let e = entities.store.get(id)?;
             Some((e.uuid(), id, e.pos(), e.rot().y_rot, e.rot().x_rot))
@@ -467,7 +466,7 @@ pub(crate) fn select(
         // A player of this world outside the player list (a level run without a server's
         // connections, as the parity scenarios do).
         return crate::access::unique_name(
-            || entities.players.iter(),
+            || entities.all_players(),
             name,
             |(_, p)| p.profile.name.as_str(),
             |(id, _)| entities.store.get(*id).map_or(0, |e| e.uuid()),
@@ -545,12 +544,12 @@ pub(crate) fn select(
             .as_deref()
             .and_then(EntityTypeId::by_name);
         // The source's world first, then the players of the other worlds.
-        let columns = entities.store.columns();
-        for (row, &id) in columns.id.iter().enumerate() {
+        for id in entities.store.ids() {
+            let kind = entities.store.loc(id).map(|l| l.kind);
             if found.len() >= limit {
                 break;
             }
-            if type_id.is_some_and(|t| columns.kind.get(row) != Some(&t)) {
+            if type_id.is_some_and(|t| kind != Some(t)) {
                 continue;
             }
             if let Some(t) = local(entities, here, id)
@@ -569,12 +568,12 @@ pub(crate) fn select(
                     origin,
                     aabb: ctx.aabb,
                 };
-                let columns = level.entities.store.columns();
-                for (row, &id) in columns.id.iter().enumerate() {
+                for id in level.entities.store.ids() {
+                    let kind = level.entities.store.loc(id).map(|l| l.kind);
                     if found.len() >= limit {
                         break;
                     }
-                    if type_id.is_some_and(|t| columns.kind.get(row) != Some(&t)) {
+                    if type_id.is_some_and(|t| kind != Some(t)) {
                         continue;
                     }
                     if let Some(t) = local(&level.entities, world, id)

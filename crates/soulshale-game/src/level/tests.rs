@@ -191,10 +191,8 @@ fn generation_entities_come_alive_when_their_chunk_is_full() {
     let crystals: Vec<_> = level
         .entities
         .store
-        .columns()
-        .id
-        .iter()
-        .filter_map(|&id| level.entities.store.get(id))
+        .ids()
+        .filter_map(|id| level.entities.store.get(id))
         .filter(|e| e.kind() == soulshale_data::entity::ids::END_CRYSTAL)
         .map(|e| e.uuid())
         .collect();
@@ -270,10 +268,8 @@ fn chunks_going_live_between_ticks_end_as_in_the_next_tick() {
         level
             .entities
             .store
-            .columns()
-            .id
-            .iter()
-            .filter_map(|&id| level.entities.store.get(id))
+            .ids()
+            .filter_map(|id| level.entities.store.get(id))
             .filter(|e| e.kind() == soulshale_data::entity::ids::END_CRYSTAL)
             .count()
     };
@@ -541,8 +537,7 @@ mod pistons {
                 .count();
             let dropped: i32 = level
                 .entities
-                .items
-                .iter()
+                .all_items()
                 .filter(|(_, d)| d.stack.item == items::RAIL.0)
                 .map(|(_, d)| d.stack.count)
                 .sum();
@@ -761,7 +756,7 @@ fn signal_primes_tnt_and_it_explodes_after_80_ticks() {
     assert!(level.output().explosions[0].block_count > 0);
     assert!(level.block(other).is_air());
     assert_eq!(level.entities.store.len(), 1);
-    let id = level.entities.store.columns().id[0];
+    let id = level.entities.store.ids().next().unwrap();
     let fuse = level.entities.primed_tnt(id).unwrap().fuse;
     assert!((10..30).contains(&fuse), "short fuse {fuse}");
     // The ground below the TNT is gone.
@@ -803,8 +798,7 @@ fn entity_custom_data_round_trips() {
     assert!(level.load_entity(nbt));
     let pig = level
         .entities
-        .mobs
-        .iter()
+        .all_mobs()
         .map(|(id, _)| id)
         .next()
         .expect("pig");
@@ -825,8 +819,7 @@ fn slime_size_round_trips() {
         assert!(level.load_entity(nbt));
         let slime = level
             .entities
-            .mobs
-            .iter()
+            .all_mobs()
             .map(|(id, _)| id)
             .next()
             .expect("slime");
@@ -844,7 +837,7 @@ fn entity_with_a_live_uuid_is_not_loaded_twice() {
     for _ in 0..2 {
         level.load_entity(soulshale_nbt::snbt::parse_compound(pig).expect("snbt"));
     }
-    assert_eq!(level.entities.mobs.iter().count(), 1);
+    assert_eq!(level.entities.all_mobs().count(), 1);
 }
 
 /// A chunk that unloads takes its root vehicles with all their passengers, also one sitting
@@ -863,7 +856,7 @@ fn unloading_a_chunk_takes_the_passengers_of_its_vehicles() {
             assert!(level.load_entity(soulshale_nbt::snbt::parse_compound(&nbt).expect("snbt")));
         }
         let find = |level: &Level, kind| {
-            level.entities.mobs.iter().map(|(id, _)| id).find(|&id| {
+            level.entities.all_mobs().map(|(id, _)| id).find(|&id| {
                 level
                     .entities
                     .store
@@ -873,7 +866,7 @@ fn unloading_a_chunk_takes_the_passengers_of_its_vehicles() {
         };
         let pig = find(&level, soulshale_data::entity::ids::PIG).expect("pig");
         let chicken = find(&level, soulshale_data::entity::ids::CHICKEN).expect("chicken");
-        level.entities.riding.add(chicken, pig, false);
+        level.entities.add_passenger(chicken, pig, false);
         // The rider sits across the chunk line.
         let rider_x = if vehicle_in_unloaded { 16.2 } else { 15.8 };
         if let Some(mut e) = level.entities.store.get_mut(chicken) {
@@ -900,8 +893,7 @@ fn entity_moved_into_a_hidden_chunk_is_saved_with_it() {
     assert!(level.load_entity(soulshale_nbt::snbt::parse_compound(pig).expect("snbt")));
     let id = level
         .entities
-        .mobs
-        .iter()
+        .all_mobs()
         .map(|(id, _)| id)
         .next()
         .expect("pig");
@@ -911,7 +903,7 @@ fn entity_moved_into_a_hidden_chunk_is_saved_with_it() {
         e.set_pos(soulshale_base::Vec3::new(640.5, -60.0, 4.5));
     }
     level.save(false);
-    assert_eq!(level.entities.mobs.iter().count(), 0);
+    assert_eq!(level.entities.all_mobs().count(), 0);
     assert_eq!(level.chunks.stored_entities(far).len(), 1);
 }
 
@@ -951,8 +943,7 @@ fn foreign_entity_keys_round_trip() {
     assert!(level.load_entity(nbt.clone()));
     let zombie = level
         .entities
-        .mobs
-        .iter()
+        .all_mobs()
         .map(|(id, _)| id)
         .next()
         .expect("zombie");
@@ -1238,7 +1229,13 @@ fn tnt_cannon_bench() {
         tick(&mut level);
         times.push(started.elapsed().as_secs_f64() * 1000.0);
     }
-    for v in &level.entities.store.columns().velocity {
+    for v in level
+        .entities
+        .store
+        .parts()
+        .iter()
+        .flat_map(|p| &p.columns().velocity)
+    {
         moved += v.length_sqr();
     }
     println!("tnt cannon: tick times {times:.2?} ms, velocity² sum {moved:.3}");

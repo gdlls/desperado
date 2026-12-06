@@ -164,6 +164,9 @@ pub struct LentAttributes<'a> {
     pub equipment: &'a crate::effect::attribute::Modifiers,
     /// Its movement keys (`getCurrentInput`), kept current as its input packets come.
     pub input: soulshale_protocol::packets::play::serverbound::Input,
+    /// Its fall distance as its last handled moves left it (`getFallDistance` in its move
+    /// events: Paper's handler runs before the move's own `doCheckFallDamage`).
+    pub fall_distance: f64,
 }
 
 impl<'a> HookWorld<'a> {
@@ -525,8 +528,9 @@ pub trait GameHooks: Sync {
     }
 
     /// An entity is about to take `amount` damage of `damage_type` (e.g. `minecraft:fall`)
-    /// from `attacker` (the responsible entity) and `direct` (e.g. its projectile). Returns
-    /// the damage to apply, or `None` to cancel it.
+    /// from `attacker` (the responsible entity) and `direct` (e.g. its projectile);
+    /// `protection` is its enchantments' damage protection against it. Returns the damage to
+    /// apply, or `None` to cancel it.
     #[allow(clippy::too_many_arguments, reason = "one parameter per field")]
     fn entity_damage(
         &self,
@@ -535,6 +539,7 @@ pub trait GameHooks: Sync {
         _entity_type: &str,
         _damage_type: &str,
         amount: f32,
+        _protection: f32,
         _attacker: Option<u128>,
         _direct: Option<u128>,
     ) -> Option<f32> {
@@ -584,17 +589,27 @@ pub trait GameHooks: Sync {
         )
     }
 
-    /// A totem of undying (`death_protection`) is about to save `entity` from death (Paper's
-    /// `EntityResurrectEvent`). `false` lets it die.
-    fn entity_resurrect(&self, world: HookWorld<'_>, entity: u128, entity_type: &str) -> bool {
-        self.cancellable(
-            world,
-            Event {
-                entity,
-                entity_type: entity_type.to_owned(),
-                ..Event::new(soulshale_abi::event::ENTITY_RESURRECT)
-            },
-        )
+    /// `entity` is about to die of damage a totem of undying (`death_protection`) can save
+    /// from (Paper's `EntityResurrectEvent`); `cancelled` (no totem in a hand) when nothing
+    /// saves it unless a plugin allows it. `false` lets it die.
+    fn entity_resurrect(
+        &self,
+        world: HookWorld<'_>,
+        entity: u128,
+        entity_type: &str,
+        cancelled: bool,
+    ) -> bool {
+        if !self.wants(soulshale_abi::event::ENTITY_RESURRECT) {
+            return !cancelled;
+        }
+        let mut event = Event {
+            entity,
+            entity_type: entity_type.to_owned(),
+            cancelled,
+            ..Event::new(soulshale_abi::event::ENTITY_RESURRECT)
+        };
+        self.event(world, &mut event);
+        !event.cancelled
     }
 
     /// A fishing rod action of `player` (Paper's `PlayerFishEvent`): `state` is `fishing`

@@ -334,7 +334,7 @@ pub fn can_spread_fire_around(level: &Level, pos: BlockPos) -> bool {
         return true;
     }
     let (x, y, z) = (f64::from(pos.x), f64::from(pos.y), f64::from(pos.z));
-    level.entities.players.iter().any(|(id, player)| {
+    level.entities.all_players().any(|(id, player)| {
         player.game_mode != GameMode::Spectator
             && level.entities.store.get(id).is_some_and(|e| {
                 let p = e.pos();

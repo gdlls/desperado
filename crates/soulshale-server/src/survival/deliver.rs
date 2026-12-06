@@ -26,7 +26,7 @@ impl WorldSurvival {
             list.clear();
         }
         self.receivers.clear();
-        for ((id, player), row) in entities.players.iter().zip(0u32..) {
+        for ((id, player), row) in entities.all_players().zip(0u32..) {
             let pos = entities.store.get(id).map(|e| e.pos());
             if let Some(pos) = pos {
                 self.grid.entry(chunk_of(pos)).or_default().push(row);
@@ -93,23 +93,26 @@ impl WorldSurvival {
         out.arena.clear();
         for effect in effects {
             let (reach, packet) = match effect {
-                Effect::Tracking {
-                    entity,
-                    with_self,
-                    packet,
-                } => {
-                    let Some(source) = entities.store.get(*entity) else {
+                Effect::Tracking { packet, .. } | Effect::TrackingAt { packet, .. } => {
+                    let Some((entity, pos, hidden, with_self)) = tracking(entities, effect) else {
                         continue;
                     };
-                    let pos = source.pos();
-                    let own_row =
-                        (*with_self && source.kind() == ids::PLAYER).then(|| source.kind_row());
+                    let own_row = if with_self
+                        && entities
+                            .store
+                            .get(entity)
+                            .is_some_and(|s| s.kind() == ids::PLAYER)
+                    {
+                        entities.player_index(entity)
+                    } else {
+                        None
+                    };
                     let reach = Reach::Tracking {
-                        entity: *entity,
+                        entity,
                         pos,
                         chunk: chunk_of(pos),
                         own_row,
-                        hidden: hidden_player(entities, Some(*entity)),
+                        hidden,
                     };
                     (reach, packet)
                 }
@@ -128,9 +131,9 @@ impl WorldSurvival {
                     (reach, packet)
                 }
                 Effect::To { player, packet } if entities.player(*player).is_some() => {
-                    match entities.store.get(*player) {
-                        Some(e) if e.kind() == ids::PLAYER => (Reach::Row(e.kind_row()), packet),
-                        _ => continue,
+                    match entities.player_index(*player) {
+                        Some(row) => (Reach::Row(row), packet),
+                        None => continue,
                     }
                 }
                 Effect::To { player, packet } => {
@@ -180,8 +183,7 @@ impl WorldSurvival {
             return;
         }
         let sinks: Vec<&Arc<dyn PacketSink>> = entities
-            .players
-            .iter()
+            .all_players()
             .map(|(_, player)| &player.connection.sink)
             .collect();
         let n = sinks.len().min(out.batches.len());
@@ -296,18 +298,12 @@ impl WorldSurvival {
         let mut receivers = Vec::new();
         for effect in effects {
             match effect {
-                Effect::Tracking {
-                    entity,
-                    with_self,
-                    packet,
-                } => {
-                    let Some(source) = entities.store.get(*entity) else {
+                Effect::Tracking { packet, .. } | Effect::TrackingAt { packet, .. } => {
+                    let Some((entity, pos, hidden, with_self)) = tracking(entities, effect) else {
                         continue;
                     };
-                    let pos = source.pos();
                     let chunk = chunk_of(pos);
                     let range = f64::from(self.player_range);
-                    let hidden = hidden_player(entities, Some(*entity));
                     near_rows(&self.grid, self.receivers.len(), pos, range, &mut receivers);
                     out.packet(packet);
                     for &row in &receivers {
@@ -319,7 +315,7 @@ impl WorldSurvival {
                         else {
                             continue;
                         };
-                        if view.entity == *entity || hidden && !sees {
+                        if view.entity == entity || hidden && !sees {
                             continue;
                         }
                         let d = at - pos;
@@ -327,8 +323,8 @@ impl WorldSurvival {
                             out.send_row(entities, row, packet);
                         }
                     }
-                    if *with_self {
-                        out.send(entities, *entity, packet);
+                    if with_self {
+                        out.send(entities, entity, packet);
                     }
                 }
                 Effect::Nearby {
@@ -407,7 +403,10 @@ impl WorldSurvival {
                 | Effect::SpawnMob { .. }
                 | Effect::GameEvent { .. }
                 | Effect::PearlsVanish(_)
-                | Effect::RespawnShoulder { .. } => {}
+                | Effect::RespawnShoulder { .. }
+                | Effect::DyingPose(_)
+                | Effect::DeathStats(_)
+                | Effect::DyingVelocity { .. } => {}
             }
         }
     }
@@ -439,6 +438,21 @@ fn near_rows(
     }
 }
 
+/// The source of a tracking effect: the entity, where it is, whether it is a hidden player and
+/// whether it gets the packet itself; `None` for an entity gone before the delivery.
+fn tracking(entities: &Entities, effect: &Effect) -> Option<(EntityId, Vec3, bool, bool)> {
+    match effect {
+        Effect::Tracking {
+            entity, with_self, ..
+        } => entities.store.get(*entity).map(|source| {
+            let hidden = hidden_player(entities, Some(*entity));
+            (*entity, source.pos(), hidden, *with_self)
+        }),
+        Effect::TrackingAt { entity, pos, .. } => Some((*entity, *pos, false, false)),
+        _ => None,
+    }
+}
+
 /// Whether `entity` is a vanished player: what it causes reaches only the players that see
 /// vanished players.
 fn hidden_player(entities: &Entities, entity: Option<EntityId>) -> bool {
@@ -459,18 +473,13 @@ pub(super) fn deliver_simple(
 ) {
     for effect in effects {
         match effect {
-            Effect::Tracking {
-                entity,
-                with_self,
-                packet,
-            } => {
-                let Some(source) = entities.store.get(*entity) else {
+            Effect::Tracking { packet, .. } | Effect::TrackingAt { packet, .. } => {
+                let Some((entity, pos, hidden, with_self)) = tracking(entities, effect) else {
                     continue;
                 };
-                let chunk = chunk_of(source.pos());
-                let hidden = hidden_player(entities, Some(*entity));
-                for (id, p) in entities.players.iter() {
-                    if id != *entity && hidden && !p.connection.chunks.vanish.sees {
+                let chunk = chunk_of(pos);
+                for (id, p) in entities.all_players() {
+                    if id != entity && hidden && !p.connection.chunks.vanish.sees {
                         continue;
                     }
                     let sees = soulshale_world::tracking::Viewer {
@@ -480,7 +489,7 @@ pub(super) fn deliver_simple(
                         sent_radius: 0,
                     }
                     .sees_chunk(chunk);
-                    if (id == *entity && *with_self) || (id != *entity && sees) {
+                    if (id == entity && with_self) || (id != entity && sees) {
                         p.connection.sink.send_shared(packet);
                     }
                 }
@@ -492,7 +501,7 @@ pub(super) fn deliver_simple(
                 packet,
             } => {
                 let hidden = hidden_player(entities, *except);
-                for (id, p) in entities.players.iter() {
+                for (id, p) in entities.all_players() {
                     if Some(id) == *except || hidden && !p.connection.chunks.vanish.sees {
                         continue;
                     }
@@ -542,7 +551,10 @@ pub(super) fn deliver_simple(
             | Effect::SpawnMob { .. }
             | Effect::GameEvent { .. }
             | Effect::PearlsVanish(_)
-            | Effect::RespawnShoulder { .. } => {}
+            | Effect::RespawnShoulder { .. }
+            | Effect::DyingPose(_)
+            | Effect::DeathStats(_)
+            | Effect::DyingVelocity { .. } => {}
         }
     }
     spawn_drops(effects, entities, level, network_ids, random, global);

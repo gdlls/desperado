@@ -740,6 +740,26 @@ impl Digging {
                 return false;
             }
         }
+        // Bukkit's `BlockPlaceEvent` of the fire (Paper's placement capture of `useOn`):
+        // cancelled, no fire.
+        if !lightable {
+            let fire = place::fire_state(&LevelReader(&*ctx.level), target);
+            let item = match hand {
+                Hand::MainHand => ctx.inventory.selected_item().clone(),
+                Hand::OffHand => ctx.inventory.offhand.clone(),
+            };
+            let placed = crate::hooks::BlockPlaced {
+                against: pos,
+                hand: hand_index(hand),
+                item: &item,
+            };
+            if !ctx
+                .hooks
+                .block_place(ctx.hook_world(), ctx.actor.uuid, target, fire, &placed)
+            {
+                return false;
+            }
+        }
         let pitch = ctx.level.random_float() * 0.4 + 0.8;
         let sound = soulshale_data::registry::SOUND_EVENT
             .id("minecraft:item.flintandsteel.use")

@@ -1,4 +1,4 @@
-abi 2.0
+abi 2.1
 type EntryFn = unsafeextern"C"fn()->*constPluginInfo
 type LoadFn = unsafeextern"C"fn(root:*constHostRoot,plugin:PluginId)->Status
 type LifecycleFn = unsafeextern"C"fn(ctx:Ctx)->Status
@@ -27,6 +27,7 @@ const status::DENIED: Status = 12
 const panic_strategy::UNWIND: u32 = 0
 const panic_strategy::ABORT: u32 = 1
 const plugin_flag::EXCLUSIVE_LIFECYCLE: u32 = 1
+const plugin_flag::REGION_SAFE: u32 = 2
 const log_level::ERROR: u32 = 1
 const log_level::WARN: u32 = 2
 const log_level::INFO: u32 = 3

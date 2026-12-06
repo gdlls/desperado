@@ -52,6 +52,8 @@ pub struct AttributeInfo {
     pub name: &'static str,
     pub default: f64,
     pub syncable: bool,
+    /// `Attribute.Sentiment` in lower case: `positive`, `neutral` or `negative`.
+    pub sentiment: &'static str,
 }
 
 impl EntityTypeId {

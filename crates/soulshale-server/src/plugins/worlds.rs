@@ -6,10 +6,11 @@ use std::path::Path;
 use std::sync::Arc;
 
 use soulshale_abi::v2::worlds::{
-    BiomeHit, BiomeSearch, BorderInfo, DragonFightInfo, ExplosionSpec, FeatureBlock, FeatureSpec,
-    MoveQuery, MoveResult, RayHit, RaySpec, StructureHit, WeatherInfo, WorldCreate, WorldInfo,
-    collide_flag, distance_limits, environment, explode_flag, feature_flag, lightning_flag,
-    move_flag, query_limits, raytrace_flag, weather, world_create_flag, world_flag,
+    BiomeHit, BiomeSearch, BorderInfo, ClockInfo, DragonFightInfo, ExplosionSpec, FeatureBlock,
+    FeatureSpec, MoveQuery, MoveResult, PoiHit, RayHit, RaySpec, StructureHit, WeatherInfo,
+    WorldCreate, WorldInfo, collide_flag, distance_limits, environment, explode_flag, feature_flag,
+    lightning_flag, move_flag, query_limits, raytrace_flag, weather, world_create_flag, world_flag,
+    world_prop,
 };
 use soulshale_abi::v2::{
     Aabb, BlockPos as AbiPos, Key, Location, Str, Uuid, Value, Vec3, WorldHandle, status,
@@ -162,8 +163,10 @@ impl WorldsGlobal for Services {
             flags |= world_flag::EXTRA;
         }
         let (min_y, height) = bounds(&global, kind);
-        let key_dir = folder
-            .and_then(|_| dims.name(id))
+        // A plugin's dimension (not `minecraft:`) lives in the default world's dimension folder,
+        // also when it belongs to the default world: Paper's World.getWorldFolder (#763).
+        let key_dir = dims
+            .name(id)
             .and_then(|key| crate::worlds::plugin_key_dir(Path::new(&self.level_name), key))
             .map(|dir| dir.to_string_lossy().into_owned());
         out(&WorldInfo {
@@ -257,6 +260,8 @@ impl WorldsGlobal for Services {
             rain_time: data.rain_time,
             thunder_time: data.thunder_time,
             clear_time: data.clear_weather_time,
+            raining: u32::from(data.raining),
+            thundering: u32::from(data.thundering),
         })
     }
 
@@ -554,11 +559,37 @@ impl WorldsRead for PluginWorld<'_> {
     }
 
     fn prop(&self, _world: WorldHandle, prop: u32) -> Result<Value> {
+        if prop == world_prop::HARDCORE {
+            return Ok(super::world_queries::hardcore(self));
+        }
+        if prop == world_prop::DIFFICULTY {
+            return Ok(super::entity_gaps::int(i64::from(
+                self.1.level.difficulty().id(),
+            )));
+        }
+        if let Some(flag) = super::world_props::weather_flag(&self.1.level.weather(), prop) {
+            return Ok(flag);
+        }
         super::world_props::get(self, prop)
     }
 
     fn plugin_data(&self, _world: WorldHandle, scope: u32, x: i32, z: i32) -> Result<Vec<u8>> {
         super::world_props::plugin_data(self.0.level(), Some(self.1), scope, x, z)
+    }
+
+    fn poi(
+        &self,
+        _world: WorldHandle,
+        center: AbiPos,
+        radius: i32,
+        occupancy: u32,
+        out: &mut dyn FnMut(&PoiHit),
+    ) -> Result<()> {
+        super::world_queries::poi(self.0.level(), center, radius, occupancy, out)
+    }
+
+    fn clock(&self, _world: WorldHandle, clock: Key) -> Result<ClockInfo> {
+        super::world_queries::clock(self.1, clock)
     }
 }
 
@@ -634,6 +665,22 @@ impl WorldsRead for LevelView<'_> {
         super::world_props::get(self, prop)
     }
 
+    fn poi(
+        &self,
+        _world: WorldHandle,
+        center: AbiPos,
+        radius: i32,
+        occupancy: u32,
+        out: &mut dyn FnMut(&PoiHit),
+    ) -> Result<()> {
+        super::world_queries::poi(self.level()?, center, radius, occupancy, out)
+    }
+
+    /// The clocks are the server's, which a view while the world ticks does not reach.
+    fn clock(&self, _world: WorldHandle, _clock: Key) -> Result<ClockInfo> {
+        Err(Error::wrong_owner())
+    }
+
     /// The world's data is kept beside the level, which a view while the world ticks does not
     /// reach; a chunk's is there.
     fn plugin_data(&self, _world: WorldHandle, scope: u32, x: i32, z: i32) -> Result<Vec<u8>> {
@@ -676,7 +723,11 @@ impl WorldsWrite for PluginWorld<'_> {
     }
 
     fn set_spawn(&mut self, _world: WorldHandle, to: &Location) -> Result<()> {
-        if !valid_pos(to.pos) || !to.yaw.is_finite() || !to.pitch.is_finite() {
+        // Any block position, as Paper's `setSpawnLocation` takes it (`BlockPos` of ints).
+        let block = [to.pos.x, to.pos.y, to.pos.z].iter().all(|c| {
+            c.is_finite() && c.floor() >= f64::from(i32::MIN) && c.floor() <= f64::from(i32::MAX)
+        });
+        if !block || !to.yaw.is_finite() || !to.pitch.is_finite() {
             return Err(Error::invalid(
                 "the spawn is not finite or outside the world",
             ));
@@ -839,6 +890,14 @@ impl WorldsWrite for PluginWorld<'_> {
 
     fn dragon_fight_act(&mut self, _world: WorldHandle, action: u32, arg: i64) -> Result<bool> {
         world_extras::dragon_fight_act(self, action, arg)
+    }
+
+    fn set_clock(&mut self, _world: WorldHandle, clock: Key, info: &ClockInfo) -> Result<()> {
+        super::world_queries::set_clock(self.1, clock, info)
+    }
+
+    fn structure_at(&mut self, _world: WorldHandle, pos: AbiPos, structure: &str) -> Result<bool> {
+        super::world_queries::structure_at(self, pos, structure)
     }
 }
 

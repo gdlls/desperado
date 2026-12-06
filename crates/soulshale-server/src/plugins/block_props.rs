@@ -1,12 +1,16 @@
-//! The block position properties of blocks 2.6: the height adjusted temperature, a sign's
-//! editor, a container lid a plugin keeps open and whether a chest is blocked.
+//! The block position properties of blocks 2.6 and 2.7: the height adjusted temperature, a
+//! sign's editor, a container lid a plugin keeps open, whether a chest or ender chest is
+//! blocked, and the Paper state of furnaces, campfires, brewing stands, sculk sensors and
+//! creaking hearts.
 
 use soulshale_abi::v2::blocks::block_prop;
 use soulshale_abi::v2::{BlockPos, Uuid, Value, value_tag};
-use soulshale_game::level::BlockEntity;
+use soulshale_game::block::{brewing, campfire, creaking_heart, furnace};
+use soulshale_game::level::{BlockEntity, Level};
+use soulshale_nbt::Tag;
 use soulshale_plugin_host::v2::{Error, Result};
 
-use super::entity_gaps::{boolean, flag, float};
+use super::entity_gaps::{boolean, flag, float, int, uuid, whole};
 use super::{PluginWorld, ReadWorld};
 
 fn at(pos: BlockPos) -> soulshale_base::BlockPos {
@@ -50,6 +54,31 @@ pub(super) fn get(w: &impl ReadWorld, pos: BlockPos, prop: u32) -> Result<Value>
                 level, pos,
             )))
         }
+        _ => paper_state(level, pos, prop),
+    }
+}
+
+/// The Paper state of block entities (blocks 2.7).
+fn paper_state(level: &Level, pos: soulshale_base::BlockPos, prop: u32) -> Result<Value> {
+    let entity = level.block_entity(pos);
+    match (prop, entity) {
+        (block_prop::FURNACE_COOK_SPEED, Some(BlockEntity::Furnace(f))) => Ok(float(f.cook_speed)),
+        (block_prop::CAMPFIRE_STOPPED, Some(BlockEntity::Campfire(c))) => {
+            Ok(int(i64::from(c.stopped_mask())))
+        }
+        (block_prop::BREWING_RECIPE_TIME, Some(BlockEntity::BrewingStand(b))) => {
+            Ok(int(i64::from(b.recipe_time)))
+        }
+        (block_prop::SCULK_LISTENER_RANGE, Some(BlockEntity::SculkSensor(s))) => {
+            Ok(int(i64::from(s.listener_radius())))
+        }
+        (block_prop::CREAKING_HEART_CREAKING, _) => creaking_heart::creaking_of(level, pos)
+            .map(|c| uuid(c.unwrap_or(0)))
+            .ok_or_else(no_prop),
+        // `EnderChestBlock.useWithoutItem`: a block that conducts redstone above it.
+        (block_prop::ENDER_CHEST_BLOCKED, Some(BlockEntity::EnderChest { .. })) => Ok(flag(
+            Level::is_redstone_conductor(level.block(pos.offset(0, 1, 0))),
+        )),
         _ => Err(no_prop()),
     }
 }
@@ -78,6 +107,88 @@ pub(super) fn set(w: &mut PluginWorld<'_>, pos: BlockPos, prop: u32, value: &Val
                 Err(no_prop())
             }
         }
-        _ => Err(no_prop()),
+        _ => set_paper_state(level, pos, prop, value),
+    }
+}
+
+/// A whole number of at least `min` a property takes.
+fn at_least(value: &Value, min: i32) -> Result<i32> {
+    whole(value).ok().filter(|&n| n >= min).ok_or_else(|| {
+        Error::invalid(format!(
+            "the value must be a whole number of at least {min}"
+        ))
+    })
+}
+
+/// Sets the Paper state of a block entity (blocks 2.7); what Paper saves goes to the block
+/// entity's foreign keys.
+fn set_paper_state(
+    level: &mut Level,
+    pos: soulshale_base::BlockPos,
+    prop: u32,
+    value: &Value,
+) -> Result<()> {
+    let (key, tag) = match (prop, level.block_entity_mut(pos)) {
+        (block_prop::FURNACE_COOK_SPEED, Some(BlockEntity::Furnace(f))) => {
+            let m = match value.tag {
+                value_tag::FLOAT => value.f,
+                value_tag::INT => f64::from(at_least(value, 0)?),
+                _ => return Err(Error::invalid("not a number")),
+            };
+            if !(0.0..=200.0).contains(&m) {
+                return Err(Error::invalid("the multiplier must be between 0 and 200"));
+            }
+            f.set_cook_speed(m);
+            (
+                furnace::COOK_SPEED_KEY,
+                ((m - 1.0).abs() > f64::EPSILON).then_some(Tag::Double(m)),
+            )
+        }
+        (block_prop::CAMPFIRE_STOPPED, Some(BlockEntity::Campfire(c))) => {
+            let mask = u8::try_from(at_least(value, 0)?)
+                .ok()
+                .filter(|m| *m <= 0xF)
+                .ok_or_else(|| Error::invalid("the mask has bits of slots 0 to 3 only"))?;
+            (campfire::STOPPED_KEY, c.set_stopped_mask(mask))
+        }
+        (block_prop::BREWING_RECIPE_TIME, Some(BlockEntity::BrewingStand(b))) => {
+            b.recipe_time = at_least(value, 1)?;
+            (
+                brewing::RECIPE_TIME_KEY,
+                (b.recipe_time != brewing::BREW_TIME).then_some(Tag::Int(b.recipe_time)),
+            )
+        }
+        (block_prop::SCULK_LISTENER_RANGE, Some(BlockEntity::SculkSensor(_))) => {
+            let range = at_least(value, 1)?;
+            level.block_entities.set_listener_range(pos, Some(range));
+            return Ok(());
+        }
+        (block_prop::CREAKING_HEART_CREAKING, _) => return set_creaking(level, pos, value),
+        _ => return Err(no_prop()),
+    };
+    level.block_entities.set_foreign(pos, key, tag);
+    level.block_entity_changed(pos);
+    Ok(())
+}
+
+fn set_creaking(level: &mut Level, pos: soulshale_base::BlockPos, value: &Value) -> Result<()> {
+    if value.tag != value_tag::UUID {
+        return Err(Error::invalid("not a UUID"));
+    }
+    let id = if value.uuid.is_nil() {
+        None
+    } else {
+        Some(
+            level
+                .entities
+                .store
+                .by_uuid(value.uuid.to_u128())
+                .ok_or_else(|| Error::invalid("the creaking is not in this world"))?,
+        )
+    };
+    if creaking_heart::set_creaking(level, pos, id) {
+        Ok(())
+    } else {
+        Err(Error::invalid("not a creaking heart and a creaking"))
     }
 }

@@ -1,4 +1,4 @@
-abi 2.6
+abi 2.7
 const set_mode::UPDATE: u32 = 0
 const set_mode::NO_PHYSICS: u32 = 1
 const block_limits::MAX_BOX_VOLUME: u32 = 16777216
@@ -6,6 +6,19 @@ const block_prop::TEMPERATURE: u32 = 1
 const block_prop::SIGN_EDITOR: u32 = 2
 const block_prop::LID_OPEN: u32 = 3
 const block_prop::CHEST_BLOCKED: u32 = 4
+const block_prop::FURNACE_COOK_SPEED: u32 = 5
+const block_prop::CAMPFIRE_STOPPED: u32 = 6
+const block_prop::BREWING_RECIPE_TIME: u32 = 7
+const block_prop::SCULK_LISTENER_RANGE: u32 = 8
+const block_prop::CREAKING_HEART_CREAKING: u32 = 9
+const block_prop::ENDER_CHEST_BLOCKED: u32 = 10
+const block_action::JUKEBOX_START: u32 = 1
+const block_action::JUKEBOX_EJECT: u32 = 2
+const block_action::POT_WOBBLE: u32 = 3
+const block_action::CATALYST_BLOOM: u32 = 4
+const block_action::SHRIEKER_SHRIEK: u32 = 5
+const block_action::CREAKING_HEART_SPAWN: u32 = 6
+const block_action::CREAKING_HEART_SPREAD: u32 = 7
 const destroy_flag::DROP_ITEMS: u32 = 1
 const destroy_flag::DROP_XP: u32 = 2
 const destroy_flag::EFFECTS: u32 = 4
@@ -23,12 +36,19 @@ const support_type::RIGID: u32 = 2
 struct Light size=8 align=4
   sky: u32 @0
   block: u32 @4
+struct BlockActionSpec size=64 align=8
+  size: u32 @0
+  action: u32 @4
+  arg: i64 @8
+  target: Uuid @16
+  at: BlockPos @32
+  data: Str @48
 struct BellState size=16 align=4
   shaking: u32 @0
   shaking_ticks: i32 @4
   resonating: u32 @8
   resonating_ticks: i32 @12
-struct Blocks size=248 align=8
+struct Blocks size=256 align=8
   parse_state(plugin:PluginId,text:Str)->BlockState [global] @8
   state_text(plugin:PluginId,state:BlockState)->Str [global] @16
   state_type(plugin:PluginId,state:BlockState)->Key [global] @24
@@ -59,3 +79,4 @@ struct Blocks size=248 align=8
   is_suffocating(ctx:Ctx,world:WorldHandle,pos:BlockPos)->Bool [read(world,pos)] @224
   prop(ctx:Ctx,world:WorldHandle,pos:BlockPos,prop:u32)->Value [read(world,pos)] @232
   set_prop(ctx:Ctx,world:WorldHandle,pos:BlockPos,prop:u32,value:In<Value>) [write(world,pos)] @240
+  act(ctx:Ctx,world:WorldHandle,pos:BlockPos,spec:In<BlockActionSpec>)->Value [write(world,pos)] @248

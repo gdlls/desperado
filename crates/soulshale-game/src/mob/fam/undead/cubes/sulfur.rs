@@ -1,6 +1,7 @@
 //! Sulfur cube priming and explosion, sounds, knockback and contact damage.
 
-use super::{ARCHETYPES, REGULAR, cs, cs_mut, has_body_item};
+use super::archetypes::SoundSettings;
+use super::{cs, cs_mut, has_body_item};
 use crate::level::Level;
 use crate::mob::{Kind, MobData, Tick};
 use soulshale_base::random::RandomSource;
@@ -134,12 +135,20 @@ fn cube_sound(
     );
 }
 
+/// The sound settings of the cube's archetypes (`soundSettings`).
+fn sound_settings(m: &MobData) -> SoundSettings {
+    cs(m)
+        .and_then(|c| c.traits.sounds)
+        .and_then(|i| {
+            let data = crate::player::play::game_data()?;
+            data.sulfur_archetypes.get(i).map(|a| a.sounds.clone())
+        })
+        .unwrap_or_default()
+}
+
 fn archetype_sound(m: &MobData, which: &str) -> String {
-    let i = cs(m).map_or(REGULAR, |c| c.traits.sounds);
-    format!(
-        "minecraft:entity.sulfur_cube.{}.{which}",
-        ARCHETYPES.get(i).map_or("regular", |a| a.name)
-    )
+    let s = sound_settings(m);
+    if which == "hit" { s.hit } else { s.push }
 }
 
 /// `SulfurCube.hurtServer` before `super.hurtServer`: a cube holding a block primes on fire
@@ -335,16 +344,36 @@ pub fn contact_damage(
     cube: EntityId,
     other: EntityId,
 ) {
-    if !ents.mob(cube).and_then(cs).is_some_and(|c| c.traits.hot) {
+    let Some(m) = ents.mob(cube) else {
+        return;
+    };
+    let contact = cs(m).map(|c| c.traits.contact.clone()).unwrap_or_default();
+    if contact.is_empty() {
         return;
     }
-    let kind = env.types.named("minecraft:sulfur_cube_hot");
-    let source = if ents.player(other).is_some() {
-        crate::mob::combat::entity_source(ents, kind, cube, cube)
-    } else {
-        crate::survival::damage::DamageSource::of(kind)
+    let Some(data) = crate::player::play::game_data() else {
+        return;
     };
-    crate::mob::combat::hurt(level, ents, env, cx, other, source, 1.0);
+    for i in contact {
+        let Some(damage) = data
+            .sulfur_archetypes
+            .get(i)
+            .and_then(|a| a.contact_damage.as_ref())
+        else {
+            continue;
+        };
+        let kind = env.types.named(&damage.damage_type);
+        let source = if damage.attribute_to_source || ents.player(other).is_some() {
+            crate::mob::combat::entity_source(ents, kind, cube, cube)
+        } else {
+            crate::survival::damage::DamageSource::of(kind)
+        };
+        let Some(m) = ents.mob_mut(cube) else {
+            return;
+        };
+        let amount = damage.amount.sample(&mut m.random);
+        crate::mob::combat::hurt(level, ents, env, cx, other, source, amount);
+    }
 }
 
 /// `SulfurCube.playerPush`: a player walking into a cube holding a block pushes it.
@@ -363,13 +392,8 @@ pub(super) fn player_push(
         return;
     }
     let resistance = m.attrs.knockback_resistance;
-    let traits = cs(m).map(|c| c.traits).unwrap_or_default();
-    let threshold = ARCHETYPES
-        .get(traits.sounds)
-        .map_or(0.2, |a| a.push_sound.0);
-    let cooldown = ARCHETYPES
-        .get(traits.sounds)
-        .map_or(0.5, |a| a.push_sound.1);
+    let settings = sound_settings(m);
+    let (threshold, cooldown) = (settings.push_impulse_threshold, settings.push_cooldown);
     let passenger = ents.vehicle_of(player).is_some();
     let mut pusher = player;
     while let Some(v) = ents.vehicle_of(pusher) {

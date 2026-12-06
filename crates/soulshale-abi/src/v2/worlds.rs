@@ -21,6 +21,35 @@ decl! {
             BLOCK_ENTITIES = 4,
             /// The ticking block entities among them, read only.
             TICKING_BLOCK_ENTITIES = 5,
+            /// Since 2.10. Whether the world is hardcore (`LevelData.isHardcore`; Bukkit's
+            /// `World.setHardcore`): players who join or respawn see it, a hardcore death
+            /// respawns as a spectator. Not saved: after a restart the server's `hardcore`
+            /// setting applies again.
+            HARDCORE = 6,
+            /// Since 2.11. The difficulty ([`value_tag::INT`], 0 peaceful to 3 hard; Bukkit's
+            /// `World.setDifficulty`): set, it changes without a command and plugins get
+            /// `DIFFICULTY_CHANGE` of this world.
+            DIFFICULTY = 7,
+            /// Since 2.12. The rain flag alone (`isRaining`; Bukkit's `World.hasStorm`):
+            /// set, it changes without an event, keeps the thunder flag and starts the rain
+            /// and clear weather durations at 0 (Bukkit's `setStorm`). The weather is the
+            /// server's, as the overworld's.
+            RAINING = 8,
+            /// Since 2.12. The thunder flag alone (`isThundering`, also while it does not
+            /// rain; Bukkit's `World.isThundering`): set, it changes without an event, keeps
+            /// the rain flag and starts the thunder and clear weather durations at 0 (Bukkit's
+            /// `setThundering`).
+            THUNDERING = 9,
+        }
+        /// Since 2.10. Which points of interest `poi` finds (Paper's `PoiType.Occupancy`,
+        /// Vanilla's `PoiManager.Occupancy`).
+        pub mod poi_occupancy: u32 {
+            /// Those with a free ticket (`HAS_SPACE`).
+            HAS_SPACE = 0,
+            /// Those with a taken ticket (`IS_OCCUPIED`).
+            IS_OCCUPIED = 1,
+            /// All (`ANY`).
+            ANY = 2,
         }
         /// Since 2.8. Whose plugin data `plugin_data` and `set_plugin_data` mean.
         pub mod data_scope: u32 {
@@ -200,6 +229,8 @@ decl! {
             /// The longest side of a box `collision_boxes` and `box_check` take, and the longest
             /// movement `collide_move` takes along an axis, in blocks.
             MAX_EXTENT = 64,
+            /// Since 2.10. The largest radius `poi` searches in, in blocks.
+            MAX_POI_RADIUS = 256,
         }
     }
     structs {
@@ -269,6 +300,11 @@ decl! {
             pub thunder_time: i32,
             /// Ticks of clear weather left that `/weather clear` set (`clearWeatherTime`).
             pub clear_time: i32,
+            /// Since 2.12. The rain flag (`isRaining`).
+            pub raining: Bool,
+            /// Since 2.12. The thunder flag (`isThundering`), kept also while it does not rain
+            /// (`weather` is then [`weather::CLEAR`]).
+            pub thundering: Bool,
         }
         /// A world border, as `/worldborder` shows it.
         pub struct BorderInfo {
@@ -436,10 +472,29 @@ decl! {
             /// The biome (`minecraft:worldgen/biome`).
             pub biome: Key,
         }
+        /// Since 2.10. A point of interest `poi` found.
+        pub struct PoiHit {
+            /// Its block.
+            pub pos: BlockPos,
+            /// Its type (`minecraft:point_of_interest_type`).
+            pub kind: Key,
+        }
+        /// Since 2.10. A world clock of a world (`clock`, `set_clock`).
+        pub struct ClockInfo {
+            /// Size of this record in bytes.
+            pub size: u32,
+            /// The ticks the clock has run (`WorldClock` total ticks).
+            pub total_ticks: i64,
+            /// The clock ticks per game tick (its rate).
+            pub rate: f32,
+            /// Non-zero while the clock is paused.
+            pub paused: Bool,
+        }
     }
 }
 
 output_by_pointer!(
+    ClockInfo,
     WeatherInfo,
     BorderInfo,
     RayHit,
@@ -451,7 +506,7 @@ output_by_pointer!(
 
 interface! {
     /// The worlds.
-    pub interface Worlds = "soulshale.worlds" (2, 9), export soulshale_worlds {
+    pub interface Worlds = "soulshale.worlds" (2, 12), export soulshale_worlds {
         /// The worlds, loaded or not, in index order.
         fn list(plugin: PluginId) -> Each<WorldHandle> [global];
         /// What a world is (one element).
@@ -608,6 +663,24 @@ interface! {
         /// or charged anchor, or on a free forced position. [`status::NOT_FOUND`] when the
         /// bed or anchor is gone or the forced position is blocked. Loads the chunks there.
         fn respawn_position(ctx: Ctx, world: WorldHandle, at: In<Location>, forced: Bool) -> Location [write(world)];
+        /// Since 2.10. The points of interest within `radius` blocks of `center` (at most
+        /// [`query_limits::MAX_POI_RADIUS`]; a square of loaded POI sections, then the
+        /// distance) that `occupancy` ([`poi_occupancy`]) accepts, nearest first. Only loaded
+        /// chunks are searched; no chunk is loaded.
+        fn poi(ctx: Ctx, world: WorldHandle, center: BlockPos, radius: i32, occupancy: u32) -> Each<PoiHit> [read(world)];
+        /// Since 2.10. A world clock (`minecraft:world_clock`) as the world sees it;
+        /// [`status::NOT_FOUND`] for an unknown clock.
+        fn clock(ctx: Ctx, world: WorldHandle, clock: Key) -> ClockInfo [read(world)];
+        /// Since 2.10. Sets a world clock's ticks, rate (above 0) and pause as `/time` does;
+        /// the players get the clock anew. [`status::NOT_FOUND`] for an unknown clock,
+        /// [`status::INVALID_ARGUMENT`] for a rate of 0 or less.
+        fn set_clock(ctx: Ctx, world: WorldHandle, clock: Key, info: In<ClockInfo>) [write(world)];
+        /// Since 2.10. Whether a naturally generated `structure` (`minecraft:worldgen/structure`)
+        /// covers `pos` (`StructureManager.getStructureWithPieceAt`: inside one of its
+        /// pieces), from the structure starts of the loaded chunks (no chunk is loaded or
+        /// generated); [`status::NOT_LOADED`] when the chunk at `pos` is not loaded,
+        /// [`status::NOT_FOUND`] for an unknown structure.
+        fn structure_at(ctx: Ctx, world: WorldHandle, pos: BlockPos, structure: Str) -> Bool [write(world)];
     }
 }
 

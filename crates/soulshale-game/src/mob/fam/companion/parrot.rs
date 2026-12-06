@@ -514,7 +514,7 @@ pub fn stop(t: &mut Tick<'_, '_>, g: &mut Goal) {
 
 pub fn tick(t: &mut Tick<'_, '_>, g: &mut Goal) {
     if let Goal::LandOnShoulder { sitting } = g {
-        if *sitting || t.mob_ref().in_sitting_pose || t.ents.leashes.contains_key(&t.id) {
+        if *sitting || t.mob_ref().in_sitting_pose || t.ents.is_leashed(t.id) {
             return;
         }
         let owner = crate::mob::tame::owner_of(t.ents, t.mob_ref());
@@ -530,7 +530,7 @@ pub fn tick(t: &mut Tick<'_, '_>, g: &mut Goal) {
         return;
     }
     if let Goal::FollowMob { following, recalc } = g {
-        if t.ents.leashes.contains_key(&t.id) {
+        if t.ents.is_leashed(t.id) {
             return;
         }
         let Some(o) = following.and_then(|id| t.other(id)) else {

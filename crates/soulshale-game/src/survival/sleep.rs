@@ -66,7 +66,7 @@ impl SleepStatus {
         self.sleeping = 0;
         let mut ignored = 0;
         // Vanished players neither count nor are needed, like spectators.
-        for (_, p) in level.entities.players.iter() {
+        for (_, p) in level.entities.all_players() {
             if !p.unseen() {
                 self.active += 1;
                 if p.survival.sleeping_pos.is_some() {
@@ -119,7 +119,7 @@ fn can_sleep_through_nights(level: &Level) -> bool {
 
 /// `ServerLevel.updateSleepingPlayerList` with `announceSleepStatus`.
 pub fn update_sleeping_player_list(level: &mut Level) {
-    if level.entities.players.is_empty() {
+    if level.entities.no_players() {
         return;
     }
     let mut status = level.sleep_status;
@@ -144,7 +144,7 @@ pub fn update_sleeping_player_list(level: &mut Level) {
         content: message,
         overlay: true,
     });
-    for (_, p) in level.entities.players.iter() {
+    for (_, p) in level.entities.all_players() {
         p.connection.sink.send_shared(&packet);
     }
 }
@@ -448,7 +448,7 @@ fn start_sleeping(level: &mut Level, player: EntityId, pos: BlockPos) -> bool {
     let Some(height) = bed::sleep_height(level, state, pos) else {
         return false;
     };
-    if level.entities.riding.vehicle_of(player).is_some() {
+    if level.entities.vehicle_of(player).is_some() {
         crate::riding::stop_riding_in_level(level, player);
     }
     level.set_block_and_update(pos, state.set_flag("occupied", true));
@@ -589,10 +589,10 @@ pub fn stop_sleep_in_bed(
 /// timer, waking when the bed is gone or does not allow sleeping any more, and players woken
 /// by damage or death.
 pub fn tick_players(level: &mut Level, hooks: &dyn GameHooks) {
-    if level.entities.players.is_empty() {
+    if level.entities.no_players() {
         return;
     }
-    let ids: Vec<EntityId> = level.entities.players.iter().map(|(id, _)| id).collect();
+    let ids: Vec<EntityId> = level.entities.all_players().map(|(id, _)| id).collect();
     for id in ids {
         let Some(p) = level.entities.player_mut(id) else {
             continue;
@@ -653,15 +653,13 @@ pub fn skip_night(level: &mut Level, hooks: &dyn GameHooks) -> bool {
     }
     let sleepers: Vec<EntityId> = level
         .entities
-        .players
-        .iter()
+        .all_players()
         .filter(|(_, p)| p.survival.sleeping_pos.is_some())
         .map(|(id, _)| id)
         .collect();
     let deep = level
         .entities
-        .players
-        .iter()
+        .all_players()
         .filter(|(_, p)| {
             (p.survival.sleeping_pos.is_some() && p.survival.sleep_timer >= 100)
                 || (p.survival.sleeping_ignored && p.survival.sleeping_pos.is_none())

@@ -113,7 +113,7 @@ pub fn tick(ents: &mut Entities, id: EntityId) {
     let Some(pos) = ents.store.get(id).map(|e| e.pos()) else {
         return;
     };
-    let vehicle = ents.riding.vehicle_of(id);
+    let vehicle = ents.vehicle_of(id);
     let vehicle_in_lava = vehicle
         .and_then(|v| ents.mob(v))
         .is_some_and(|m| m.fluids.in_lava());

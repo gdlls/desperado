@@ -1,6 +1,5 @@
 //! The connection tick of a world's players (`ServerGamePacketListenerImpl.tick`).
 
-use soulshale_game::entities::Entities;
 use soulshale_game::level::Level;
 use soulshale_game::player::movement::Body;
 use soulshale_world::entity::{EntityFlags, EntityId};
@@ -34,11 +33,18 @@ impl WorldPlayers {
             }
         }
         self.tick_players(level, global, blocks);
-        crate::progress::tick(level, global, world, self.level.dimension.as_str(), compute);
+        crate::progress::tick(
+            level,
+            global,
+            world,
+            self.level.dimension.as_str(),
+            compute,
+            &self.structures,
+        );
         let entities = &mut level.entities;
-        let Entities { store, players, .. } = entities;
+        let (store, parts) = entities.split_parts();
         let mut floating = Vec::new();
-        for (id, player) in players.iter_mut() {
+        for (id, player) in parts.iter_mut().flat_map(|p| p.players.iter_mut()) {
             if let Some(entity) = store.get(id) {
                 let body = Body {
                     pos: entity.pos(),

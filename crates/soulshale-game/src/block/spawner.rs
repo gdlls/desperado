@@ -307,7 +307,7 @@ impl SpawnPotentials {
 /// `Level.hasNearbyAlivePlayer(x, y, z, range)`: a living non-spectator player closer than
 /// `range` (any distance for a negative range).
 pub fn has_nearby_alive_player(level: &Level, pos: Vec3, range: f64) -> bool {
-    level.entities.players.iter().any(|(id, p)| {
+    level.entities.all_players().any(|(id, p)| {
         if p.unseen() || p.survival.is_dead_or_dying() || !level.entities.affects_spawning(id) {
             return false;
         }

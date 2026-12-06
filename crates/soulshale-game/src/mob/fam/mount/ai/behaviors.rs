@@ -95,7 +95,7 @@ pub fn behavior_check(t: &mut Tick<'_, '_>, b: &mut Behavior) -> bool {
             let m = t.mob_ref();
             !m.fluids.in_water()
                 && super::super::camel::pose_time(m, now) >= i64::from(*min_pose_ticks)
-                && !t.ents.leashes.contains_key(&t.id)
+                && !t.ents.is_leashed(t.id)
                 && t.on_ground()
                 && !crate::mob::has_controlling_passenger(t.ents, t.id)
                 && super::super::camel::can_change_pose(t)
@@ -454,7 +454,7 @@ fn charge_tick(t: &mut Tick<'_, '_>, velocity: Vec3, b: &mut Behavior, now: i64)
     let Some(victim) = hit else {
         return;
     };
-    if t.ents.riding.passengers_of(me).contains(&victim) {
+    if t.ents.passengers_of(me).contains(&victim) {
         return;
     }
     let damage = t.mob_ref().attrs.attack_damage;

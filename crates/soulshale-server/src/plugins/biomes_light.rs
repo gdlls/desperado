@@ -15,13 +15,20 @@ use super::PluginWorld;
 type Result<T> = std::result::Result<T, i32>;
 
 /// The biome of the quart at a position (`getNoiseBiome(x >> 2, y >> 2, z >> 2)` as Bukkit's
-/// `World.getBiome` reads it, the quart `/fillbiome` sets); [`status::NOT_FOUND`] outside
-/// loaded chunks.
+/// `World.getBiome` reads it, the quart `/fillbiome` sets); outside loaded chunks the
+/// generator's biome there (`getUncachedNoiseBiome`), [`status::NOT_FOUND`] without one.
 pub(super) fn biome(w: &impl ReadWorld, [x, y, z]: [i32; 3]) -> Result<String> {
+    use soulshale_worldgen::biome::BiomeResolver;
     let level = w.level()?;
     let pos = BlockPos::new(x, y, z);
     if !level.is_loaded(pos) {
-        return Err(status::NOT_FOUND);
+        let generation = level.generation.as_ref().ok_or(status::NOT_FOUND)?;
+        let terrain = generation.terrain();
+        let mut resolver = terrain
+            .biome_source()
+            .create_caching_resolver(terrain.program(), terrain.climate());
+        let id = resolver.noise_biome(x >> 2, y >> 2, z >> 2);
+        return Ok(terrain.biomes().get(id).name.clone());
     }
     let climate = level.climate().ok_or(status::UNSUPPORTED)?;
     let chunk = level.chunks.chunk(pos.chunk()).ok_or(status::NOT_FOUND)?;

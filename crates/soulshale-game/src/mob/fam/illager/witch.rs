@@ -125,31 +125,61 @@ pub fn ai_step_start(t: &mut Tick<'_, '_>) {
             chosen = Some(Potion::Swiftness);
         }
         if let Some(p) = chosen {
-            t.mob().equipment.set(
-                EquipmentSlot::MainHand,
-                potion::stack("minecraft:potion", p),
-            );
-            super::super::super::equipment::broadcast(t);
-            let s = st_mut(t.mob());
             // `getUseDuration` of a potion: 32 ticks.
-            s.using_time = 32;
-            s.drinking = true;
-            dirty(t);
-            if !t.mob_ref().silent {
-                let pitch = 0.8 + t.mob().random.next_float() * 0.4;
-                sound(t, "minecraft:entity.witch.drink", 1.0, pitch);
-            }
-            // The drinking speed modifier (-0.25 `ADD_VALUE`).
-            let m = t.mob();
-            let current = m.attrs.movement_speed;
-            let base = *st_mut(m).speed_before_drinking.get_or_insert(current);
-            m.attrs.movement_speed = (base - 0.25).max(0.0);
+            start_drinking(t, potion::stack("minecraft:potion", p), 32);
         }
     }
     if t.mob().random.next_float() < 7.5e-4 {
         let id = t.id;
         living::entity_event(t, id, 15);
     }
+}
+
+/// The start of a drink in `Witch.aiStep`: the potion in the main hand, `usingTime`, the
+/// sound and the drinking speed modifier.
+fn start_drinking(t: &mut Tick<'_, '_>, stack: crate::item::ItemStack, duration: i32) {
+    t.mob().equipment.set(EquipmentSlot::MainHand, stack);
+    super::super::super::equipment::broadcast(t);
+    let s = st_mut(t.mob());
+    s.using_time = duration;
+    s.drinking = true;
+    dirty(t);
+    if !t.mob_ref().silent {
+        let pitch = 0.8 + t.mob().random.next_float() * 0.4;
+        sound(t, "minecraft:entity.witch.drink", 1.0, pitch);
+    }
+    // The drinking speed modifier (-0.25 `ADD_VALUE`).
+    let m = t.mob();
+    let current = m.attrs.movement_speed;
+    let base = *st_mut(m).speed_before_drinking.get_or_insert(current);
+    m.attrs.movement_speed = (base - 0.25).max(0.0);
+}
+
+/// A witch drinks `stack` as when it starts drinking (`usingTime` the stack's use duration);
+/// an empty stack stops its drinking (the main hand emptied, the speed modifier gone). False
+/// for other mobs.
+pub fn drink(t: &mut Tick<'_, '_>, stack: crate::item::ItemStack) -> bool {
+    if t.mob_ref().kind != Kind::Witch {
+        return false;
+    }
+    if !stack.is_empty() {
+        let duration = crate::player::using::use_duration(&stack);
+        start_drinking(t, stack, duration);
+        return true;
+    }
+    let s = st_mut(t.mob());
+    s.drinking = false;
+    s.using_time = 0;
+    let speed = s.speed_before_drinking.take();
+    if let Some(speed) = speed {
+        t.mob().attrs.movement_speed = speed;
+    }
+    t.mob()
+        .equipment
+        .set(EquipmentSlot::MainHand, crate::item::ItemStack::default());
+    super::super::super::equipment::broadcast(t);
+    dirty(t);
+    true
 }
 
 /// `Witch.getDamageAfterMagicAbsorb`: its own potions do nothing, magic 15 %.

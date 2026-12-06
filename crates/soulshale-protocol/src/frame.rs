@@ -29,6 +29,12 @@ impl Limits {
         max_frame: 1024,
         max_uncompressed: 1024,
     };
+    /// Handshake whose host name carries data (legacy proxy forwarding, a plugin's such as
+    /// Floodgate's): a host name of up to 32767 characters, as Paper reads it.
+    pub const HANDSHAKE_LONG_HOST: Self = Self {
+        max_frame: 32 * 1024,
+        max_uncompressed: 32 * 1024,
+    };
     /// Status: request and ping only.
     pub const STATUS: Self = Self {
         max_frame: 32,

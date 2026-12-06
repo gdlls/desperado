@@ -99,8 +99,7 @@ fn teleport(entities: &mut Entities, player: EntityId, to: Vec3, y_rot: f32, x_r
 /// it when sneaking; a gone camera falls back to the player.
 pub(crate) fn tick(entities: &mut Entities) {
     let watching: Vec<(EntityId, EntityId, bool)> = entities
-        .players
-        .iter()
+        .all_players()
         .filter_map(|(id, p)| {
             let spectator = p.game_mode == soulshale_config::GameMode::Spectator;
             p.connection.camera.map(|c| (id, c, spectator))

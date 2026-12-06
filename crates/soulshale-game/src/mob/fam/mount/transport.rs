@@ -71,15 +71,13 @@ pub struct Transport {
 
 /// `checkExtraStartConditions`: not leashed.
 pub fn check(t: &Tick<'_, '_>) -> bool {
-    !t.ents.leashes.contains_key(&t.id)
+    !t.ents.is_leashed(t.id)
 }
 
 /// `canStillUse`.
 pub fn can_still_use(t: &Tick<'_, '_>) -> bool {
     let b = brain_ref(t);
-    !b.has(M::TransportItemsCooldownTicks)
-        && !b.has(M::IsPanicking)
-        && !t.ents.leashes.contains_key(&t.id)
+    !b.has(M::TransportItemsCooldownTicks) && !b.has(M::IsPanicking) && !t.ents.is_leashed(t.id)
 }
 
 /// `start`: the golem may path to targets below the surface.

@@ -57,7 +57,9 @@ fn run(waiting: &Mutex<Receiver<LoginCheck>>, passed: &Sender<LoginCheck>, plugi
             return;
         };
         let address = check.address.ip().to_string();
-        let outcome = plugins.player_pre_login(check.profile.id.0, &check.profile.name, &address);
+        let host = crate::plugins::virtual_host(&check);
+        let outcome =
+            plugins.player_pre_login(check.profile.id.0, &check.profile.name, (&address, &host));
         match outcome {
             Some(o) if o.refused => check.refuse(o.message.map_or_else(
                 || Component::translatable("multiplayer.disconnect.generic", vec![]),
@@ -130,7 +132,9 @@ impl Server {
             .wants(soulshale_abi::event::PLAYER_LOGIN)
         {
             let name = check.profile.name.clone();
-            crate::plugins::login(&self.global, uuid, &name, &ip, reason, refusal.clone())
+            let host = crate::plugins::virtual_host(&check);
+            let who = (uuid, name.as_str());
+            crate::plugins::login(&self.global, who, (&ip, &host), reason, refusal.clone())
         } else {
             refusal.clone()
         };

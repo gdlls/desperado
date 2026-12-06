@@ -914,6 +914,13 @@ impl<'a> ServerCommandEvent<'a> {
     pub fn set_command(&mut self, text: &crate::Text) {
         crate::event::set_text(self.raw.command_out, text);
     }
+
+    ///  Since 2.15. The address of the RCON client (`host:port`), empty for the console;
+    ///  read it only when the header's size covers it.
+    pub fn address(&self) -> &'a str {
+        // SAFETY: the host's strings are valid during the handler.
+        unsafe { crate::text::str(self.raw.address) }
+    }
 }
 
 ///  `UNKNOWN_COMMAND`. Since 2.3.

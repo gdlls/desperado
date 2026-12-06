@@ -47,6 +47,12 @@ impl Entry {
     pub(crate) fn exclusive_lifecycle(&self) -> bool {
         self.abi_major == 1 || self.flags & v2::plugin_flag::EXCLUSIVE_LIFECYCLE != 0
     }
+
+    /// Whether the plugin's handlers may run in the zones of a tiled entity phase (ABI 2 with
+    /// [`v2::plugin_flag::REGION_SAFE`]).
+    pub(crate) fn region_safe(&self) -> bool {
+        self.abi_major >= 2 && self.flags & v2::plugin_flag::REGION_SAFE != 0
+    }
 }
 
 /// Loads a plugin library. On Windows the DLLs it imports come only from the application

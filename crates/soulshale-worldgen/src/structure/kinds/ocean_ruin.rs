@@ -499,14 +499,18 @@ impl StructurePiece for OceanRuinPiece {
                         }
                     }
                     "drowned" => {
-                        // `finalizeSpawn` (which draws from the level's random) is not run, the
-                        // drowned is recorded with its type and position.
-                        ctx.level.add_fresh_entity(entity_tag(
-                            "minecraft:drowned",
-                            f64::from(pos.x) + 0.5,
-                            f64::from(pos.y),
-                            f64::from(pos.z) + 0.5,
-                        ));
+                        // `setPersistenceRequired`; `finalizeSpawn` (which draws from the
+                        // level's random) is not run, the drowned is recorded with its type and
+                        // position.
+                        ctx.level.add_fresh_entity(
+                            entity_tag(
+                                "minecraft:drowned",
+                                f64::from(pos.x) + 0.5,
+                                f64::from(pos.y),
+                                f64::from(pos.z) + 0.5,
+                            )
+                            .with("PersistenceRequired", true),
+                        );
                         let state = if pos.y > ctx.level.sea_level() {
                             soulshale_data::block::BlockState::AIR
                         } else {

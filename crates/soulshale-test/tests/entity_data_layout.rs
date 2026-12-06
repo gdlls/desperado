@@ -261,7 +261,7 @@ fn every_entity_type_sends_vanilla_entity_data() {
         }
     }
     let level = world.level();
-    let ids: Vec<_> = level.entities.store.columns().id.to_vec();
+    let ids: Vec<_> = level.entities.store.ids().collect();
     for id in ids {
         let kind = level.entities.store.get(id).unwrap().kind().name();
         let Some(layout) = layouts.get(kind) else {

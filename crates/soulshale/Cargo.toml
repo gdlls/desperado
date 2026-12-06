@@ -21,6 +21,7 @@ soulshale-config.workspace = true
 soulshale-data.workspace = true
 soulshale-net.workspace = true
 soulshale-plugin-host.workspace = true
+soulshale-protocol.workspace = true
 soulshale-server.workspace = true
 soulshale-storage.workspace = true
 ctrlc.workspace = true

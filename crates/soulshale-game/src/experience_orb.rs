@@ -103,6 +103,11 @@ thread_local! {
     static ORB_RANDOM: RefCell<LegacyRandom> = RefCell::new(LegacyRandom::new(seed()));
 }
 
+/// Exchanges this thread's orb random (a tiled zone's job runs with its own).
+pub(crate) fn swap_entity_random(random: LegacyRandom) -> LegacyRandom {
+    ORB_RANDOM.replace(random)
+}
+
 /// Runs `f` with the random of entities that is not the level random (`Entity.random` of
 /// orbs and players: pickup choice and Mending).
 pub fn with_entity_random<R>(f: impl FnOnce(&mut LegacyRandom) -> R) -> R {
@@ -255,6 +260,7 @@ pub(crate) fn spawn(
     data.random_state = random_state;
     data.fresh = true;
     let id = entities.spawn_experience_orb(new, data);
+    entities.record_orb(id);
     entities.spawned(level, id, soulshale_abi::spawn_reason::DEFAULT, 0);
     id
 }
@@ -906,13 +912,25 @@ fn follow_nearby_player(
         let at = entities.store.get(p)?.pos();
         (!player.unseen() && distance_sqr(at, pos) <= 64.0).then_some(at)
     });
+    let mut cancelled = false;
     if keep.is_none() {
+        let old = following;
         following = nearest_player(entities, pos);
+        // Paper's `EntityTargetLivingEntityEvent` of a newly followed player: cancelled, the
+        // orb is not pulled this tick.
+        cancelled = following.is_some()
+            && !crate::mob::goals::target_event(
+                entities,
+                id,
+                old,
+                following,
+                soulshale_abi::target_reason::CLOSEST_PLAYER,
+            );
     }
     if let Some(d) = level.entities.experience_orb_mut(id) {
         d.following = following;
     }
-    let player = following?;
+    let player = following.filter(|_| !cancelled)?;
     let entity = level.entities.store.get(player)?;
     let at = entity.pos();
     let eye = crate::player::player_eye_height(&level.entities, player);
@@ -1150,7 +1168,7 @@ mod tests {
         for _ in 0..40 {
             spawn(&mut entities, None, &ids, pos, Vec3::default(), 1);
         }
-        let before = entities.experience_orbs.iter().count();
+        let before = entities.all_orbs().count();
         award_in(
             &mut entities,
             None,
@@ -1160,8 +1178,8 @@ mod tests {
             Vec3::default(),
             1,
         );
-        assert_eq!(entities.experience_orbs.iter().count(), before);
-        let total: i32 = entities.experience_orbs.iter().map(|(_, d)| d.count).sum();
+        assert_eq!(entities.all_orbs().count(), before);
+        let total: i32 = entities.all_orbs().map(|(_, d)| d.count).sum();
         assert_eq!(total, 41);
         // Another value never merges.
         award_in(
@@ -1173,7 +1191,7 @@ mod tests {
             Vec3::default(),
             3,
         );
-        assert_eq!(entities.experience_orbs.iter().count(), before + 1);
+        assert_eq!(entities.all_orbs().count(), before + 1);
     }
 
     #[test]

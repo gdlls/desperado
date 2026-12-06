@@ -671,7 +671,7 @@ pub fn detect_players(
     out: &mut Vec<Detected>,
 ) {
     out.clear();
-    for (id, p) in level.entities.players.iter() {
+    for (id, p) in level.entities.all_players() {
         if p.unseen() || !creative && p.game_mode == GameMode::Creative {
             continue;
         }

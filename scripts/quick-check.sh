@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # The fast checks of .github/workflows/ci.yml: formatting, clippy, the generated-file checks
-# (codegen, egg, parity goldens) and the quick tier of the parity scenarios (#257; the full tier
+# (codegen, egg with the configuration reference, parity goldens, the ABI snapshots with the C
+# header and the plugin SDK's event views) and the quick tier of the parity scenarios (#257; the full tier
 # runs in ci.yml). Keep in sync with ci.yml. Not here: the binary size check (`cargo xtask
 # size`, an optimised build of the server; ci.yml's size job).
 set -uo pipefail
@@ -129,6 +130,10 @@ step python3 scripts/provenance.py headers
 step cargo xtask codegen --check
 step cargo xtask egg --check
 step cargo xtask golden check
+# The tests of ci.yml that compare committed generated files with their source (#7526): the ABI
+# snapshots and include/soulshale.h, and the SDK's event views. Two small crates, a few seconds.
+step cargo test --locked -q -p soulshale-abi --lib
+step cargo test --locked -q -p soulshale-plugin --test generated
 # Clippy with the clean-code ratchet (#502) runs beside the parity tests once their build is
 # done (#400).
 step cargo xtask parity quick -- cargo xtask lints

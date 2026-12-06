@@ -86,6 +86,12 @@ pub struct HookMods {
     pub min_lure_time: i32,
     /// `maxLureTime`.
     pub max_lure_time: i32,
+    /// Paper's `maxFishHookDistance`: how far the hook may be from its owner, in blocks.
+    pub max_distance: f32,
+    /// Paper's `rainInfluenced`: rain may shorten the wait.
+    pub rain: bool,
+    /// Paper's `skyInfluenced`: a covered sky may lengthen the wait.
+    pub sky: bool,
 }
 
 impl Default for HookMods {
@@ -98,6 +104,9 @@ impl Default for HookMods {
             apply_lure: true,
             min_lure_time: 20,
             max_lure_time: 80,
+            max_distance: 32.0,
+            rain: true,
+            sky: true,
         }
     }
 }
@@ -245,15 +254,32 @@ impl Entities {
         }
         let origin = Some(e.pos());
         let reason = u8::try_from(reason).unwrap_or(0);
-        self.spawn_info.insert(id, SpawnInfo { reason, origin });
+        if let Some(part) = self.part_of_mut(id) {
+            part.spawn_info.insert(id, SpawnInfo { reason, origin });
+        }
+    }
+
+    /// Paper's origin of a player that joins while plugins are loaded: where it joined first.
+    pub fn record_player_origin(&mut self, id: EntityId) {
+        if !self.has_hooks() {
+            return;
+        }
+        let Some(pos) = self.store.get(id).map(|e| e.pos()) else {
+            return;
+        };
+        if let Some(p) = self.player_mut(id)
+            && p.survival.origin.is_none()
+        {
+            p.survival.origin = Some(pos);
+        }
     }
 
     /// Why and where an entity was added, when known.
     pub fn spawn_info(&self, id: EntityId) -> Option<SpawnInfo> {
-        if self.spawn_info.is_empty() {
+        if !self.any_part(|p| !p.spawn_info.is_empty()) {
             return None;
         }
-        self.spawn_info.get(&id).copied()
+        self.part_of(id)?.spawn_info.get(&id).copied()
     }
 
     /// Writes Paper's keys of the spawn info of `id` to its saved data.
@@ -265,12 +291,7 @@ impl Entities {
             SPAWN_REASON_KEY,
             Tag::String(reason_name(info.reason).into()),
         );
-        if let Some(o) = info.origin {
-            out.insert(
-                ORIGIN_KEY,
-                List(vec![Tag::Double(o.x), Tag::Double(o.y), Tag::Double(o.z)]),
-            );
-        }
+        save_origin(info.origin, out);
     }
 
     /// Takes Paper's spawn keys out of the foreign keys an entity was loaded with (those whose
@@ -283,24 +304,36 @@ impl Entities {
         let Some(reason) = reason else {
             return;
         };
-        let origin = match foreign.get(ORIGIN_KEY) {
-            Some(Tag::List(l)) => match l.0.as_slice() {
-                [Tag::Double(x), Tag::Double(y), Tag::Double(z)] => Some(Vec3::new(*x, *y, *z)),
-                _ => None,
-            },
-            _ => None,
-        };
+        let origin = load_origin(foreign);
         foreign.remove(SPAWN_REASON_KEY);
         if origin.is_some() {
             foreign.remove(ORIGIN_KEY);
         }
-        self.spawn_info.insert(id, SpawnInfo { reason, origin });
+        if let Some(part) = self.part_of_mut(id) {
+            part.spawn_info.insert(id, SpawnInfo { reason, origin });
+        }
     }
 
     /// Whether a plugin set `noPhysics` on the entity.
     #[inline]
     pub fn no_physics(&self, id: EntityId) -> bool {
         self.paper(id).is_some_and(|p| p.no_physics)
+    }
+
+    /// `Player.tick`'s `noPhysics = isSpectator()`: a plugin's `noPhysics` on a player lasts
+    /// until the player's next tick.
+    pub fn reset_players_no_physics(&mut self) {
+        if self.paper_empty() {
+            return;
+        }
+        let set: Vec<EntityId> = self
+            .all_players()
+            .map(|(id, _)| id)
+            .filter(|&id| self.no_physics(id))
+            .collect();
+        for id in set {
+            self.change_paper(id, |s| s.no_physics = false);
+        }
     }
 
     /// Whether a plugin set the riptide flag of the entity.
@@ -313,6 +346,27 @@ impl Entities {
     #[inline]
     pub fn hook_mods(&self, id: EntityId) -> HookMods {
         self.paper(id).map(|p| p.hook).unwrap_or_default()
+    }
+}
+
+/// Paper's origin (`Paper.Origin`, three doubles) in saved data.
+pub(crate) fn load_origin(data: &Compound) -> Option<Vec3> {
+    match data.get(ORIGIN_KEY) {
+        Some(Tag::List(l)) => match l.0.as_slice() {
+            [Tag::Double(x), Tag::Double(y), Tag::Double(z)] => Some(Vec3::new(*x, *y, *z)),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// Writes Paper's origin (`Paper.Origin`) when there is one.
+pub(crate) fn save_origin(origin: Option<Vec3>, out: &mut Compound) {
+    if let Some(o) = origin {
+        out.insert(
+            ORIGIN_KEY,
+            List(vec![Tag::Double(o.x), Tag::Double(o.y), Tag::Double(o.z)]),
+        );
     }
 }
 

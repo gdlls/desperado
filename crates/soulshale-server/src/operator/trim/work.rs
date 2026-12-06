@@ -30,8 +30,7 @@ pub(super) struct Facts {
 fn player_chunks(w: &ServerWorld) -> Vec<ChunkPos> {
     let entities = &w.level().entities;
     entities
-        .players
-        .iter()
+        .all_players()
         .filter_map(|(id, _)| {
             let pos = entities.store.get(id)?.pos();
             Some(ChunkPos::new(

@@ -921,7 +921,7 @@ pub fn start_sleeping(t: &mut Tick<'_, '_>, bed: BlockPos) -> bool {
     let Some(h) = crate::block::bed::sleep_height(t.level, state, bed) else {
         return false;
     };
-    if t.ents.riding.vehicle_of(t.id).is_some() {
+    if t.ents.vehicle_of(t.id).is_some() {
         let id = t.id;
         crate::riding::stop_riding(t.ents, t.env, id);
     }

@@ -34,6 +34,8 @@ pub struct PropertyInfo {
     /// Shown in generated configuration panels (the Pterodactyl egg). `false` for keys a panel
     /// sets itself (address and port) and keys without effect in Soulshale.
     pub panel: bool,
+    /// The value is a secret: never logged.
+    pub secret: bool,
 }
 
 /// A type that can be the value of a property.
@@ -197,6 +199,7 @@ macro_rules! properties {
                     kind: <$ty as PropertyValue>::KIND,
                     range: pick!($(Some(($min, $max)))? ; None),
                     panel: pick!($($panel)? ; true),
+                    secret: pick!($($secret)? ; false),
                 },
             )*];
 

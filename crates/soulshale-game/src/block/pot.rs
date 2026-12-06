@@ -144,6 +144,22 @@ fn trigger_event(level: &mut Level, _: BlockState, pos: BlockPos, a: i32, b: i32
         && matches!(level.block_entity(pos), Some(BlockEntity::DecoratedPot(_)))
 }
 
+/// `DecoratedPotBlockEntity.wobble(style)` (Paper's `startWobble`): the block event clients
+/// animate, `negative` for the full pot's wobble. False for a block that is no decorated pot.
+pub fn wobble(level: &mut Level, pos: BlockPos, negative: bool) -> bool {
+    if !matches!(level.block_entity(pos), Some(BlockEntity::DecoratedPot(_))) {
+        return false;
+    }
+    let block = level.block(pos).block();
+    let style = if negative {
+        WOBBLE_NEGATIVE
+    } else {
+        WOBBLE_POSITIVE
+    };
+    level.block_event(pos, block, EVENT_WOBBLE, style);
+    true
+}
+
 /// `useItemOn`: one item of the hand goes in if the pot is empty or holds the same.
 fn use_item_on(
     level: &mut Level,

@@ -405,7 +405,7 @@ fn tempting(t: &mut Tick<'_, '_>, tag: Option<&'static str>) {
                         None => crate::mob::animal::is_food(kind, stack.item),
                     }
             });
-        if !holds || t.ents.riding.passengers_of(t.id).contains(&id) {
+        if !holds || t.ents.passengers_of(t.id).contains(&id) {
             continue;
         }
         let Some(e) = t.ents.store.get(id) else {

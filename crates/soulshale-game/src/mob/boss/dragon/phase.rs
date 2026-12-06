@@ -352,7 +352,7 @@ pub fn nearest_player(
 ) -> Option<EntityId> {
     let mut best = -1.0;
     let mut result = None;
-    for (id, p) in ents.players.iter() {
+    for (id, p) in ents.all_players() {
         let Some(e) = ents.store.get(id) else {
             continue;
         };

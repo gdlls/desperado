@@ -27,7 +27,7 @@ pub(crate) fn player_message(
 }
 
 /// Whether a plugin's replacement text is empty (shows nothing).
-pub(super) fn is_empty(text: &NewText) -> bool {
+pub(crate) fn is_empty(text: &NewText) -> bool {
     match text {
         NewText::Plain(s) => s.is_empty(),
         NewText::Json(s) => matches!(s.trim(), "" | "\"\""),
@@ -102,11 +102,19 @@ pub(crate) fn game_mode_change(
 
 /// The plugins' say on a login the server refused with `refusal` (or let in): the refusal
 /// that stands, `None` to let the player in.
+/// The address and port a logging-in client connected to (its handshake), empty when unknown.
+pub(crate) fn virtual_host(check: &soulshale_net::LoginCheck) -> String {
+    check
+        .connection
+        .upgrade()
+        .and_then(|c| c.virtual_host().map(str::to_owned))
+        .unwrap_or_default()
+}
+
 pub(crate) fn login(
     global: &Global,
-    player: u128,
-    name: &str,
-    address: &str,
+    (player, name): (u128, &str),
+    address: (&str, &str),
     reason: u32,
     refusal: Option<Component>,
 ) -> Option<Component> {

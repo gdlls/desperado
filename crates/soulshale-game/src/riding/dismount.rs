@@ -405,8 +405,9 @@ fn horse_dismount(
                     }
                 }
                 pos = BlockPos::new(pos.x, pos.y + 1, pos.z);
-                // `do { ... } while (!(y < limit))` as Vanilla has it.
-                if f64::from(pos.y) < limit {
+                // `do { ... } while (y < limit)` (the bytecode's `dcmpg; iflt`): the blocks up
+                // to the jump limit, so a side up to 2.35 blocks higher still takes the rider.
+                if f64::from(pos.y) >= limit {
                     break;
                 }
             }

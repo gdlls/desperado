@@ -123,7 +123,6 @@ pub fn fall(level: &mut Level, pos: BlockPos, state: BlockState, drop_item: bool
         f64::from(pos.y),
         f64::from(pos.z) + 0.5,
     );
-    level.set_block_and_update(pos, below);
     // The entity takes its own random (not drawn from at creation) with its UUID.
     let (uuid, seed) = level.new_uuid_and_seed();
     let network_id = level.network_ids().next();
@@ -135,6 +134,13 @@ pub fn fall(level: &mut Level, pos: BlockPos, state: BlockState, drop_item: bool
         data.fall_hurt_amount = 2.0;
     }
     let id = level.entities.spawn_falling_block(new, data);
+    // Bukkit's `EntityChangeBlockEvent` of the block becoming its fluid: cancelled, the block
+    // stays and the entity is not added.
+    if !crate::hook_events::change_block_in(level, id, pos, below) {
+        level.entities.despawn_unspawned(id);
+        return id;
+    }
+    level.set_block_and_update(pos, below);
     level.spawned(id, soulshale_abi::spawn_reason::DEFAULT, 0);
     id
 }
@@ -420,7 +426,7 @@ fn tick_move(level: &mut Level, id: EntityId) -> Option<Resume> {
         // Paper's `EntityLandEvent`: cancelled, the landing does nothing.
         if distance > 0.0
             && let Some(distance) =
-                crate::gameplay_actions::entity_land(&level.entities, id, on_pos, distance)
+                crate::gameplay_actions::entity_land(level, &level.entities, id, on_pos, distance)
         {
             let on_state = level.block(on_pos);
             if on_state.is(ids::HONEY_BLOCK) {
@@ -616,9 +622,12 @@ fn land(level: &mut Level, id: EntityId, l: Landing) -> (bool, Vec3) {
         time,
         keep,
     } = l;
+    // Bukkit's removal cause of a landed falling block: `DESPAWN`.
     let remove = |level: &mut Level| {
         if !keep {
-            level.entities.despawn(id);
+            level
+                .entities
+                .despawn_for(id, crate::gameplay_actions::remove_cause::DESPAWN);
         }
     };
     let Some(data) = level.entities.falling_block(id).cloned() else {
@@ -641,7 +650,14 @@ fn land(level: &mut Level, id: EntityId, l: Landing) -> (bool, Vec3) {
     }
     let mut removed = false;
     if !on_ground && !stuck_in_water {
-        if time > 100 && (block_pos.y <= level.min_y() || block_pos.y > level.max_y()) || time > 600
+        // Paper's `autoExpire`.
+        let expires = level
+            .entities
+            .paper(id)
+            .is_none_or(|p| p.more.falling_expire);
+        if expires
+            && (time > 100 && (block_pos.y <= level.min_y() || block_pos.y > level.max_y())
+                || time > 600)
         {
             if data.drop_item && level.settings.entity_drops {
                 drops::spawn_block_item(level, new_pos, block);

@@ -358,8 +358,7 @@ pub fn tell_neutral_mobs_player_died(ents: &mut crate::entities::Entities, playe
     let (x, y, z) = (p.x.floor(), p.y.floor(), p.z.floor());
     let area = Aabb::new(x - 32.0, y - 10.0, z - 32.0, x + 33.0, y + 11.0, z + 33.0);
     let angry: Vec<EntityId> = ents
-        .mobs
-        .iter()
+        .all_mobs()
         .filter(|(_, m)| m.anger_target == Some(uuid))
         .map(|(id, _)| id)
         .filter(|&id| {

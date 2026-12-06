@@ -446,22 +446,24 @@ impl Digging {
             crate::block::piston::moving_destroyed(level, pos, state);
         }
         if ctx.actor.creative() {
+            if changed {
+                empty_drop_event(ctx, state, pos);
+            }
             return true;
         }
         let correct = !state.has(block_flags::REQUIRES_CORRECT_TOOL)
             || ctx.data.tools.is_correct_for_drops(&tool, state);
         self.mine_block(ctx, state);
+        if changed && !correct {
+            empty_drop_event(ctx, state, pos);
+        }
         if changed && correct {
             // `Block.playerDestroy`: the statistic, exhaustion, the drops.
             ctx.award_stat(Stat::of(StatType::Mined, state.block().0), 1);
-            if !ctx.actor.creative()
-                && let Some(food) = ctx.food.as_deref_mut()
-            {
-                food.exhaust(
-                    crate::gameplay_events::exhaustion_reason::BLOCK_MINED,
-                    0.005,
-                );
-            }
+            ctx.exhaust(
+                crate::gameplay_events::exhaustion_reason::BLOCK_MINED,
+                0.005,
+            );
             if !double_plant {
                 drop_resources(ctx, state, pos, &tool, entity.as_ref(), kept.as_ref());
             }
@@ -498,7 +500,13 @@ impl Digging {
             return;
         }
         let used = tool.item;
+        // `ItemStack.mineBlock`: the tool's durability first, then the statistic.
+        self.hurt_tool(ctx, state);
         ctx.award_stat(Stat::of(StatType::Used, used), 1);
+    }
+
+    /// `Item.mineBlock`: a tool loses `damage_per_block` durability (not on instant blocks).
+    fn hurt_tool(&mut self, ctx: &mut PlayContext<'_>, state: BlockState) {
         let damage = {
             let tool = ctx.inventory.selected_item();
             // `ShearsItem.mineBlock` skips only `#fire`, `Item.mineBlock` instant blocks.
@@ -543,5 +551,22 @@ impl Digging {
             item_break_event(ctx, before);
             equipment_broken(ctx, Hand::MainHand);
         }
+    }
+}
+
+/// Paper's `BlockDropItemEvent` of a broken block that drops nothing (a creative player, a
+/// tool not correct for drops): fired with no items, as Paper fires it after every break.
+fn empty_drop_event(ctx: &mut PlayContext<'_>, state: BlockState, pos: BlockPos) {
+    if ctx.hooks.wants(soulshale_abi::event::BLOCK_DROP) {
+        let mut none = Vec::new();
+        let _ = crate::block::drops::block_drop_event(
+            ctx.hooks,
+            ctx.hook_world(),
+            ctx.actor.uuid,
+            pos,
+            state,
+            &mut none,
+            0,
+        );
     }
 }

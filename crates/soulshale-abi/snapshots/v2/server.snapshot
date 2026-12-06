@@ -1,4 +1,4 @@
-abi 2.4
+abi 2.5
 const tick_flag::FROZEN: u32 = 1
 const tick_flag::SPRINTING: u32 = 2
 const tick_flag::STEPPING: u32 = 4
@@ -21,7 +21,7 @@ struct AccessEntry size=56 align=8
   player: Uuid @8
   name: Str @24
   reason: Str @40
-struct Server size=232 align=8
+struct Server size=248 align=8
   stats(plugin:PluginId)->ServerStats [global] @8
   set_motd(plugin:PluginId,motd:Text) [global] @16
   broadcast(plugin:PluginId,message:Text) [global] @24
@@ -50,3 +50,5 @@ struct Server size=232 align=8
   set_pause_when_empty(plugin:PluginId,seconds:i32) [global] @208
   set_respawn_world(plugin:PluginId,world:WorldHandle) [global] @216
   update_resources(plugin:PluginId) [global] @224
+  next_entity_id(plugin:PluginId)->i32 [global] @232
+  frozen_ticks_to_run(plugin:PluginId)->i32 [global] @240

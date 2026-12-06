@@ -374,7 +374,7 @@ fn ridden_players(t: &mut Tick<'_, '_>, nautilus: bool) -> Vec<EntityId> {
         if !class {
             continue;
         }
-        if let Some(&first) = t.ents.riding.passengers_of(id).first()
+        if let Some(&first) = t.ents.passengers_of(id).first()
             && t.ents.player(first).is_some()
         {
             out.push(first);

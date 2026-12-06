@@ -262,7 +262,7 @@ fn horse_step_sound(t: &mut Tick<'_, '_>, pos: BlockPos, state: BlockState) {
     ]
     .iter()
     .any(|n| crate::survival::sound_event(n).0 == i32::from(st.step_sound));
-    if gallops && !t.ents.riding.passengers_of(t.id).is_empty() {
+    if gallops && !t.ents.passengers_of(t.id).is_empty() {
         let h = crate::mob::fam::companion::st_mut(t.mob());
         h.gallop_counter += 1;
         let counter = h.gallop_counter;

@@ -10,7 +10,7 @@
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
-use soulshale_base::Vec3;
+use soulshale_base::{Aabb, Vec3};
 use soulshale_config::MovementRules;
 use soulshale_protocol::packets::play::clientbound::{PlayerPosition, PositionMoveRotation};
 use soulshale_protocol::packets::play::serverbound::AcceptTeleportation;
@@ -118,6 +118,13 @@ pub struct MoveContext<'a> {
     pub chunks: Option<&'a super::chunks::PlayerChunks>,
     /// The player sleeps (`isSleeping`): its moves only turn it back to its bed.
     pub sleeping: bool,
+    /// Paper's `PlayerFailMoveEvent` of a move from the first to the second position that
+    /// failed a check (0 too quickly, 1 wrongly): whether it goes through after all, and
+    /// whether the warning is logged (`None`: no plugin asks).
+    pub fail_move: Option<&'a (dyn Fn(u32, Vec3, Vec3) -> (bool, bool) + Sync)>,
+    /// The boxes of the entities the player collides with (boats, shulkers, happy ghasts:
+    /// `getEntityCollisions`) around an area, into the list (`None`: none).
+    pub solids: Option<&'a SolidsFn<'a>>,
 }
 
 impl std::fmt::Debug for MoveContext<'_> {
@@ -130,6 +137,9 @@ impl std::fmt::Debug for MoveContext<'_> {
             .finish_non_exhaustive()
     }
 }
+
+/// Finds the boxes of the entities a player collides with around an area, into the list.
+pub type SolidsFn<'a> = dyn Fn(&Aabb, &mut Vec<Aabb>) + Sync + 'a;
 
 /// Per-connection movement state.
 #[derive(Clone, Debug)]
@@ -657,13 +667,20 @@ impl Movement {
                 let limit = f64::from(
                     meters_per_tick * f32::from(i16::try_from(delta_packets).unwrap_or(1)),
                 );
-                if moved - expected > limit {
+                let failed = moved - expected > limit;
+                let (allowed, warn) = match ctx.fail_move {
+                    Some(f) if failed => f(0, body.pos, target),
+                    _ => (false, true),
+                };
+                if failed && !allowed {
                     let d = Vec3::new(
                         target.x - self.first_good.x,
                         target.y - self.first_good.y,
                         target.z - self.first_good.z,
                     );
-                    log::warn!("Player moved too quickly! {},{},{}", d.x, d.y, d.z);
+                    if warn {
+                        log::warn!("Player moved too quickly! {},{},{}", d.x, d.y, d.z);
+                    }
                     let (pos, y, x) = (body.pos, body.y_rot, body.x_rot);
                     self.teleport(body, pos, y, x, sink);
                     return;
@@ -685,7 +702,11 @@ impl Movement {
         );
         let moved_upwards = delta.y > 0.0;
         let stands_on_something = self.floating.player_below;
-        let (allowed, moved_to) = self.collision_allows(body, target, delta, ctx);
+        let (mut allowed, moved_to) = self.collision_allows(body, target, delta, ctx);
+        let mut warn = true;
+        if !allowed && let Some(f) = ctx.fail_move {
+            (allowed, warn) = f(1, from, target);
+        }
         if let Some(to) = moved_to {
             // `Entity.move(MoverType.PLAYER, delta)` records its way.
             crate::survival::inside::record(
@@ -698,7 +719,9 @@ impl Movement {
             );
         }
         if !allowed {
-            self.warn_moved_wrongly();
+            if warn {
+                self.warn_moved_wrongly();
+            }
             let (y, x) = (y_rot, x_rot);
             self.teleport(body, from, y, x, sink);
             self.moves.push(crate::survival::player::MoveRecord {
@@ -780,21 +803,45 @@ impl Movement {
             dims: ctx.dims,
             no_wrong_move_check: ctx.no_wrong_move_check,
         };
-        let answer = match ctx.ahead {
-            Some(ahead) => match ahead.answer(&input, blocks) {
-                Some(answer) => {
-                    AHEAD_TAKEN.fetch_add(1, Ordering::Relaxed);
-                    answer
-                }
+        // `getEntityCollisions` of the move, `noCollision` and `isEntityCollidingWithAnythingNew`:
+        // with entities to collide with, the move collides anew (the answers worked out ahead
+        // only know the blocks).
+        let mut solids = Vec::new();
+        if let Some(find) = ctx.solids {
+            let old_box = ctx.dims.bounding_box(body.pos);
+            let new_box = ctx.dims.bounding_box(target);
+            let moved = old_box.expand_towards(delta.x, delta.y, delta.z);
+            let area = Aabb::new(
+                moved.min_x.min(new_box.min_x),
+                moved.min_y.min(new_box.min_y),
+                moved.min_z.min(new_box.min_z),
+                moved.max_x.max(new_box.max_x),
+                moved.max_y.max(new_box.max_y),
+                moved.max_z.max(new_box.max_z),
+            )
+            .inflate(1.0e-6, 1.0e-6, 1.0e-6);
+            find(&area, &mut solids);
+        }
+        let answer = if solids.is_empty() {
+            match ctx.ahead {
+                Some(ahead) => match ahead.answer(&input, blocks) {
+                    Some(answer) => {
+                        AHEAD_TAKEN.fetch_add(1, Ordering::Relaxed);
+                        answer
+                    }
+                    None => {
+                        AHEAD_STALE.fetch_add(1, Ordering::Relaxed);
+                        input.collide(blocks, &[])
+                    }
+                },
                 None => {
-                    AHEAD_STALE.fetch_add(1, Ordering::Relaxed);
-                    input.collide(blocks)
+                    AHEAD_ABSENT.fetch_add(1, Ordering::Relaxed);
+                    input.collide(blocks, &[])
                 }
-            },
-            None => {
-                AHEAD_ABSENT.fetch_add(1, Ordering::Relaxed);
-                input.collide(blocks)
             }
+        } else {
+            AHEAD_SOLIDS.fetch_add(1, Ordering::Relaxed);
+            input.collide(blocks, &solids)
         };
         if let Some(on_ground) = answer.on_ground {
             body.on_ground = on_ground;
@@ -878,7 +925,7 @@ impl Movement {
                 dims: ctx.dims,
                 no_wrong_move_check: ctx.no_wrong_move_check,
             };
-            let answer = input.collide(blocks);
+            let answer = input.collide(blocks, &[]);
             *slot = (input, answer);
             out.len = out.len.saturating_add(1);
             if !answer.allowed {
@@ -904,9 +951,12 @@ static AHEAD_STALE: AtomicU64 = AtomicU64::new(0);
 /// Collisions the handling worked out itself with nothing worked out ahead (one phase thread,
 /// or fewer players than the work ahead needs).
 static AHEAD_ABSENT: AtomicU64 = AtomicU64::new(0);
+/// Collisions the handling worked out itself because entities were in the way: the answers
+/// worked out ahead know the blocks only.
+static AHEAD_SOLIDS: AtomicU64 = AtomicU64::new(0);
 
 /// What the collision answers worked out ahead were worth since the last read, as
-/// `(taken by the handling, worked out again, no answer ahead)`.
+/// `(taken by the handling, worked out again, no answer ahead, entities in the way)`.
 ///
 /// `taken` against the collisions worked out ahead (the server counts those once per part, see
 /// [`MovesAhead::len`]) says whether the threads' work paid off: a low share means the answers
@@ -915,11 +965,12 @@ static AHEAD_ABSENT: AtomicU64 = AtomicU64::new(0);
 ///
 /// Only the handling counts here, and it runs on one thread. A counter a parallel part wrote
 /// per player would share its cache line with these and slow the parts it is meant to measure.
-pub fn ahead_stats() -> (u64, u64, u64) {
+pub fn ahead_stats() -> (u64, u64, u64, u64) {
     (
         AHEAD_TAKEN.load(Ordering::Relaxed),
         AHEAD_STALE.load(Ordering::Relaxed),
         AHEAD_ABSENT.load(Ordering::Relaxed),
+        AHEAD_SOLIDS.load(Ordering::Relaxed),
     )
 }
 
@@ -1013,20 +1064,45 @@ impl CollideInput {
 
     /// `player.move` by `delta` from `pos`, then the "moved wrongly" and
     /// `isEntityCollidingWithAnythingNew` checks of the move to `target`.
-    fn collide(&self, blocks: &dyn crate::mob::physics::Blocks) -> Collided {
+    /// `solids`: the boxes of the entities the player collides with around the move.
+    fn collide(&self, blocks: &dyn crate::mob::physics::Blocks, solids: &[Aabb]) -> Collided {
         use crate::mob::physics;
         let (pos, delta, target) = (self.pos, self.delta, self.target);
         let old_box = self.dims.bounding_box(pos);
         let mut scratch = Vec::new();
-        // `Entity.move(MoverType.PLAYER, delta)`.
-        let movement = physics::collide(
-            blocks,
-            old_box,
-            delta,
-            PLAYER_STEP_HEIGHT,
-            self.on_ground,
-            &mut scratch,
-        );
+        // `Entity.move(MoverType.PLAYER, delta)`: the entities around
+        // `box.expandTowards(movement)`.
+        let movement = if solids.is_empty() {
+            physics::collide(
+                blocks,
+                old_box,
+                delta,
+                PLAYER_STEP_HEIGHT,
+                self.on_ground,
+                &mut scratch,
+            )
+        } else {
+            let area = old_box
+                .expand_towards(delta.x, delta.y, delta.z)
+                .inflate(1.0e-7, 1.0e-7, 1.0e-7);
+            let near: Vec<Aabb> = solids
+                .iter()
+                .copied()
+                .filter(|b| b.intersects(&area))
+                .collect();
+            physics::collide_with_entities(
+                blocks,
+                old_box,
+                delta,
+                PLAYER_STEP_HEIGHT,
+                self.on_ground,
+                &mut scratch,
+                false,
+                physics::SnowCollision::None,
+                false,
+                &near,
+            )
+        };
         let length = movement.length_sqr();
         let moved = length > 1.0e-7 || delta.length_sqr() - length < 1.0e-7;
         let moved_to = if moved {
@@ -1038,7 +1114,24 @@ impl CollideInput {
         let (dx, dz) = (target.x - moved_to.x, target.z - moved_to.z);
         let fail = dx * dx + dz * dz > 0.0625 && !self.no_wrong_move_check;
         let new_box = self.dims.bounding_box(target);
-        let allowed = (!fail || !physics::no_collision(blocks, &old_box, &mut Vec::new()))
+        // `noCollision(player, oldAABB)` also finds the entities touching the box.
+        let old_free = || {
+            let touching = old_box.inflate(1.0e-7, 1.0e-7, 1.0e-7);
+            physics::no_collision(blocks, &old_box, &mut Vec::new())
+                && !solids.iter().any(|b| b.intersects(&touching))
+        };
+        // `isEntityCollidingWithAnythingNew`: an entity box in the new box (deflated by
+        // `1.0E-5F`) that does not already overlap the old one (deflated the same way).
+        let new_entity = || {
+            let d = f64::from(1.0e-5_f32);
+            let old = old_box.inflate(-d, -d, -d);
+            let new = new_box.inflate(-d, -d, -d).inflate(1.0e-7, 1.0e-7, 1.0e-7);
+            solids
+                .iter()
+                .any(|b| b.intersects(&new) && !b.intersects(&old))
+        };
+        let allowed = (!fail || !old_free())
+            && !new_entity()
             && !physics::collides_with_anything_new(blocks, &old_box, &new_box);
         Collided {
             allowed,

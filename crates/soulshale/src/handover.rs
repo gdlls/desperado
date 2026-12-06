@@ -4,23 +4,32 @@
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
-use soulshale_net::handover::Package;
+use soulshale_net::handover::{self, Package};
+use soulshale_protocol::text::style;
 
-/// The program file this process runs, taken at the start: once the file is replaced, the
-/// running program no longer has a path.
+/// The program file this process runs, taken at the start.
 pub fn program() -> Option<PathBuf> {
-    std::env::current_exe().ok()
+    handover::program()
 }
 
 /// Replaces this process with `program`, after moving `<program>.new` over it if that one
-/// runs. Returns only if starting it failed; the players are disconnected then.
+/// runs (keeping the previous one as `<program>.old`). Returns only if starting it failed; the players got a message then.
 pub fn exec(package: Package, program: Option<&Path>) {
     let Some(program) = program else {
         log::error!("Cannot keep the players: the server program's path is unknown");
         return;
     };
-    update(program);
     let args: Vec<OsString> = std::env::args_os().skip(1).collect();
+    if !update(program) {
+        // The new program cannot read the package: the players join again, the server
+        // restarts in this process all the same.
+        package.kick(&handover::update_message());
+        log::info!("Starting {} without the players", program.display());
+        log::logger().flush();
+        let err = exec_plain(program, &args);
+        log::error!("Cannot start {}: {err}", program.display());
+        return;
+    }
     log::info!(
         "Starting {} with {} players",
         program.display(),
@@ -34,38 +43,49 @@ pub fn exec(package: Package, program: Option<&Path>) {
     );
 }
 
-/// Moves `<program>.new` over `program` if it runs (`version`); otherwise the program stays.
-fn update(program: &Path) {
-    let mut new = program.as_os_str().to_owned();
-    new.push(".new");
-    let new = PathBuf::from(new);
+#[cfg(unix)]
+fn exec_plain(program: &Path, args: &[OsString]) -> std::io::Error {
+    use std::os::unix::process::CommandExt;
+    std::process::Command::new(program).args(args).exec()
+}
+
+#[cfg(not(unix))]
+fn exec_plain(_program: &Path, _args: &[OsString]) -> std::io::Error {
+    std::io::ErrorKind::Unsupported.into()
+}
+
+/// Moves `<program>.new` over `program` if it runs (`version`), with the other builds next to
+/// it ([`crate::update::swap`]); otherwise the program stays.
+/// `false` when the program to start then cannot take the players over (an older or newer
+/// package format).
+fn update(program: &Path) -> bool {
+    let new = handover::new_program(program);
     if !new.is_file() {
-        return;
+        return true;
     }
-    match std::process::Command::new(&new).arg("version").output() {
-        Ok(output) if output.status.success() => match std::fs::rename(&new, program) {
-            Ok(()) => log::info!(
-                "Updated {}: {}",
-                program.display(),
-                String::from_utf8_lossy(&output.stdout)
-                    .lines()
-                    .next()
-                    .unwrap_or_default()
-            ),
-            Err(e) => log::error!(
-                "Cannot move {} over {}: {e}; restarting the current program",
-                new.display(),
-                program.display()
-            ),
-        },
-        Ok(output) => log::error!(
-            "{} does not run ({}); restarting the current program",
-            new.display(),
-            output.status
-        ),
-        Err(e) => log::error!(
-            "Cannot run {}: {e}; restarting the current program",
-            new.display()
-        ),
+    let checked = match handover::check(&new) {
+        Ok(checked) => checked,
+        Err(e) => {
+            log::error!("{e}; restarting the current program");
+            return true;
+        }
+    };
+    if let Err(e) = crate::update::swap(program) {
+        log::error!("{e}; restarting the current program");
+        return true;
     }
+    let updated = format!(
+        "Updated {}: {}; the previous program is kept as {}",
+        program.display(),
+        checked.version,
+        handover::old_program(program).display()
+    );
+    log::info!("{}", style::console(style::SUCCESS, updated));
+    if !checked.takes_players {
+        log::warn!(
+            "{} cannot take the players over (another handover format); they join again",
+            checked.version
+        );
+    }
+    checked.takes_players
 }

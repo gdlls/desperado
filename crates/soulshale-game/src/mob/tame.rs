@@ -25,7 +25,9 @@ use crate::level::Level;
 use crate::survival::player::Env;
 use crate::survival::rules::Rule;
 use crate::survival::{Effect, play_sound};
+mod bind_leads;
 mod shear_leads;
+pub use bind_leads::{bind_player_mobs, binds_player_mobs, use_lead_on_fence};
 pub use shear_leads::shear_off_all_leash_connections;
 
 /// `TamableAnimal.tame(player)`: the player owns the mob from now on.
@@ -125,7 +127,7 @@ pub fn sit_can_use(t: &mut Tick<'_, '_>) -> bool {
 fn unable_to_move_to_owner(t: &Tick<'_, '_>, owner: EntityId) -> bool {
     t.mob_ref().order_to_sit
         || t.ents.vehicle_of(t.id).is_some()
-        || t.ents.leashes.contains_key(&t.id)
+        || t.ents.is_leashed(t.id)
         || t.ents
             .player(owner)
             .is_some_and(crate::player::PlayerData::unseen)
@@ -337,8 +339,7 @@ pub fn owner_hurt_stamp(t: &Tick<'_, '_>, by_owner: bool) -> i32 {
 fn can_be_leashed(ents: &Entities, id: EntityId, m: &MobData) -> bool {
     use crate::mob::brain::memory::MemoryType;
     let mob_controlled = || {
-        ents.riding
-            .passengers_of(id)
+        ents.passengers_of(id)
             .first()
             .is_some_and(|&p| ents.mob(p).is_some())
     };
@@ -377,7 +378,7 @@ fn can_be_leashed(ents: &Entities, id: EntityId, m: &MobData) -> bool {
 
 /// The holder of `mob`'s lead.
 pub fn leash_holder(ents: &Entities, mob: EntityId) -> Option<EntityId> {
-    ents.leashes.get(&mob).copied()
+    ents.leash_holder(mob)
 }
 
 fn link_packet(ents: &Entities, env: &mut Env<'_>, mob: EntityId, holder: Option<EntityId>) {
@@ -408,18 +409,14 @@ pub fn link_pairing_packet(ents: &Entities, mob: EntityId) -> Option<SetEntityLi
 
 /// `setLeashedTo(holder, true)`.
 pub fn set_leashed_to(ents: &mut Entities, env: &mut Env<'_>, mob: EntityId, holder: EntityId) {
-    ents.leashes.insert(mob, holder);
-    if let Some(row) = ents
-        .store
-        .get(holder)
-        .filter(|e| e.kind() == soulshale_data::entity::ids::LEASH_KNOT)
-        .map(|e| e.kind_row())
-        && let Some(k) = ents.knots.get_mut(row)
-    {
+    ents.set_leash(mob, holder);
+    if let Some(k) = ents.knot_mut(holder) {
         k.held = true;
     }
     // A new `LeashData` starts without angular momentum; a changed holder keeps it.
-    ents.leash_momentum.entry(mob).or_insert(0.0);
+    if let Some(part) = ents.part_of_mut(mob) {
+        part.leash_momentum.entry(mob).or_insert(0.0);
+    }
     // Leading is not persistence (`requiresCustomPersistence` while leashed).
     if let Some(m) = ents.mob_mut(mob) {
         m.pending_leash = None;
@@ -437,10 +434,9 @@ pub fn set_leashed_to(ents: &mut Entities, env: &mut Env<'_>, mob: EntityId, hol
 /// `true` when there were any.
 pub fn drop_leashes_of(ents: &mut Entities, env: &mut Env<'_>, holder: EntityId) -> bool {
     let mut mine: Vec<EntityId> = ents
-        .leashes
-        .iter()
-        .filter(|(_, h)| **h == holder)
-        .map(|(m, _)| *m)
+        .all_leashes()
+        .filter(|&(_, h)| h == holder)
+        .map(|(m, _)| m)
         .collect();
     mine.sort_unstable();
     for &m in &mine {
@@ -451,10 +447,11 @@ pub fn drop_leashes_of(ents: &mut Entities, env: &mut Env<'_>, holder: EntityId)
 
 /// `dropLeash` (`drop_item`) or `removeLeash`.
 pub fn drop_leash(ents: &mut Entities, env: &mut Env<'_>, mob: EntityId, drop_item: bool) {
-    if ents.leashes.remove(&mob).is_none() {
+    if ents.remove_leash(mob).is_none() {
         return;
     }
-    ents.leash_momentum.remove(&mob);
+    ents.part_of_mut(mob)
+        .and_then(|p| p.leash_momentum.remove(&mob));
     // `Mob.onLeashRemoved`: `clearHome`.
     if let Some(m) = ents.mob_mut(mob) {
         m.restrict_center = BlockPos::ZERO;
@@ -517,7 +514,7 @@ fn shear_equipment(
     let allowed = if m.kind == Kind::Wolf {
         ents.store.get(player).map(|e| e.uuid()) == m.owner
     } else {
-        ents.riding.passengers_of(target).is_empty()
+        ents.passengers_of(target).is_empty()
     };
     if !allowed {
         return false;
@@ -783,134 +780,11 @@ pub fn new_knot(
         center,
     );
     let network_id = new.network_id.0;
-    let knots = &mut ents.knots;
-    let id = ents.store.spawn(new, |id| {
-        knots.push(id, crate::entities::KnotData::new(pos))
+    let id = ents.spawn_with(new, |part, id| {
+        part.knots.push(id, crate::entities::KnotData::new(pos))
     });
     ents.by_network_id.insert(network_id, id);
     id
-}
-
-/// `LeadItem.useOn` on a fence and `FenceBlock.useWithoutItem` (`LeadItem.bindPlayerMobs`): the
-/// player's leashed mobs around the fence get tied to its knot.
-pub fn use_lead_on_fence(
-    level: &Level,
-    ents: &mut Entities,
-    env: &mut Env<'_>,
-    player: EntityId,
-    pos: BlockPos,
-) -> bool {
-    if !is_knot_block(level.block(pos)) {
-        return false;
-    }
-    bind_player_mobs(ents, Some(level), env, level.network_ids(), player, pos)
-}
-
-/// The mobs `LeadItem.bindPlayerMobs` ties to the knot at `pos`: the player's leashed mobs in
-/// `Leashable.leashableInArea` (a 32 block cube around the block centre) that
-/// `canHaveALeashAttachedTo` the knot.
-fn mobs_to_bind(ents: &Entities, player: EntityId, pos: BlockPos) -> Vec<EntityId> {
-    let center = Vec3::new(
-        f64::from(pos.x) + 0.5,
-        f64::from(pos.y) + 0.5,
-        f64::from(pos.z) + 0.5,
-    );
-    let area = Aabb::new(
-        center.x - 16.0,
-        center.y - 16.0,
-        center.z - 16.0,
-        center.x + 16.0,
-        center.y + 16.0,
-        center.z + 16.0,
-    );
-    let mut mine = Vec::new();
-    ents.store.for_each_in(&area, false, |id| {
-        if ents.leashes.get(&id) == Some(&player) {
-            mine.push(id);
-        }
-    });
-    if mine.is_empty() {
-        return mine;
-    }
-    // `canHaveALeashAttachedTo(knot)`: the knot's box centre within `leashSnapDistance`.
-    let knot_center = Vec3::new(
-        f64::from(pos.x) + 0.5,
-        f64::from(pos.y) + 0.625,
-        f64::from(pos.z) + 0.5,
-    );
-    mine.retain(|&m| {
-        let Some(e) = ents.store.get(m) else {
-            return false;
-        };
-        let snap = if e.kind() == soulshale_data::entity::ids::GHAST
-            || e.kind() == soulshale_data::entity::ids::HAPPY_GHAST
-        {
-            16.0
-        } else {
-            12.0
-        };
-        let b = e.aabb();
-        let c = Vec3::new(
-            (b.min_x + b.max_x) / 2.0,
-            (b.min_y + b.max_y) / 2.0,
-            (b.min_z + b.max_z) / 2.0,
-        );
-        c.distance_to_sqr(knot_center).sqrt() <= snap
-            && ents.mob(m).is_none_or(|mob| can_be_leashed(ents, m, mob))
-    });
-    mine
-}
-
-/// Whether `FenceBlock.useWithoutItem` (`LeadItem.bindPlayerMobs`) ties any of the player's mobs
-/// to the fence at `pos` (`SUCCESS_SERVER`), decided while the player's packet is handled; the
-/// tying itself runs with the entities next ([`bind_player_mobs`]). Otherwise it is `PASS` and
-/// the held item is used.
-#[must_use]
-pub fn binds_player_mobs(ents: &Entities, player: EntityId, pos: BlockPos) -> bool {
-    !mobs_to_bind(ents, player, pos).is_empty()
-}
-
-/// `LeadItem.bindPlayerMobs`: whether any mob got tied (`SUCCESS_SERVER`, else `PASS`).
-pub fn bind_player_mobs(
-    ents: &mut Entities,
-    level: Option<&crate::level::Level>,
-    env: &mut Env<'_>,
-    network_ids: &NetworkIds,
-    player: EntityId,
-    pos: BlockPos,
-) -> bool {
-    let center = Vec3::new(
-        f64::from(pos.x) + 0.5,
-        f64::from(pos.y) + 0.5,
-        f64::from(pos.z) + 0.5,
-    );
-    let mine = mobs_to_bind(ents, player, pos);
-    // Without a mob to tie, Vanilla discards the knot it just created.
-    if mine.is_empty() {
-        return false;
-    }
-    let uuid = crate::mob::new_entity_uuid();
-    let knots = ents.knots.len();
-    let knot = knot_at(ents, network_ids, pos, uuid);
-    if ents.knots.len() > knots
-        && (!crate::gameplay_actions::knot_placed(ents, knot, player, pos)
-            || !ents.spawned(level, knot, soulshale_abi::spawn_reason::DEFAULT, 0))
-    {
-        return false;
-    }
-    for m in mine {
-        if crate::gameplay_actions::leash(ents, m, knot, player, 0) {
-            set_leashed_to(ents, env, m, knot);
-        }
-    }
-    entity_sound(ents, env, knot, "minecraft:item.lead.tied");
-    crate::survival::game_event(
-        env.out,
-        crate::level::game_event::events().block_attach,
-        center,
-        Some(player),
-    );
-    true
 }
 
 /// `Leashable.leashableLeashedTo(holder)` (a 32 block cube around the holder's box centre)
@@ -951,7 +825,7 @@ fn leashed_to_attachable_around(
     );
     let mut out = Vec::new();
     ents.store.for_each_in(&area, false, |id| {
-        if ents.leashes.get(&id) == Some(&holder) {
+        if ents.leash_holder(id) == Some(holder) {
             out.push(id);
         }
     });
@@ -1023,7 +897,7 @@ pub fn knot_interact(
 
 /// `LeashFenceKnotEntity.notifyLeasheeRemoved`: a knot nothing is tied to goes.
 fn discard_if_empty(ents: &Entities, knot: EntityId, discarded: &mut Vec<EntityId>) {
-    if !ents.leashes.values().any(|&h| h == knot) {
+    if !ents.all_leashes().any(|(_, h)| h == knot) {
         discarded.push(knot);
     }
 }
@@ -1049,11 +923,11 @@ pub fn tick_leashes(
     env: &mut Env<'_>,
     discarded: &mut Vec<EntityId>,
 ) {
-    if !ents.knots.is_empty() {
+    if ents.any_part(|p| !p.knots.is_empty()) {
         // `BlockAttachedEntity.tick`: every 101st tick a knot whose fence is gone breaks
         // (`survives`, `dropItem`).
         let mut gone = Vec::new();
-        for (id, k) in ents.knots.iter_mut() {
+        for (id, k) in ents.all_knots_mut() {
             k.since_check += 1;
             if k.since_check > 100 {
                 k.since_check = 0;
@@ -1068,10 +942,9 @@ pub fn tick_leashes(
     }
     // Holders that left the world.
     let orphans: Vec<EntityId> = ents
-        .leashes
-        .iter()
-        .filter(|&(_, h)| !ents.store.contains(*h))
-        .map(|(&m, _)| m)
+        .all_leashes()
+        .filter(|&(_, h)| !ents.store.contains(h))
+        .map(|(m, _)| m)
         .collect();
     for mob in orphans {
         if ents.store.contains(mob) {
@@ -1087,14 +960,15 @@ pub fn tick_leashes(
             .unwrap_or(drops);
             drop_leash(ents, env, mob, drops);
         } else {
-            ents.leashes.remove(&mob);
+            ents.remove_leash(mob);
         }
     }
     // `LeashFenceKnotEntity.notifyLeasheeRemoved`: knots whose last lead was dropped go.
-    if !ents.knots.is_empty() {
+    if ents.any_part(|p| !p.knots.is_empty()) {
         let mut empty = Vec::new();
-        let holders: std::collections::HashSet<EntityId> = ents.leashes.values().copied().collect();
-        for (id, k) in ents.knots.iter() {
+        let holders: std::collections::HashSet<EntityId> =
+            ents.all_leashes().map(|(_, h)| h).collect();
+        for (id, k) in ents.all_knots() {
             if k.held && !holders.contains(&id) && !discarded.contains(&id) {
                 empty.push(id);
             }
@@ -1272,7 +1146,10 @@ fn check_elastic(ents: &mut Entities, id: EntityId, holder: EntityId, slack: f64
     }
     let scale = if quad { 0.25 } else { 1.0 };
     let (force, torque) = (force * scale, torque * scale);
-    if let Some(m) = ents.leash_momentum.get_mut(&id) {
+    if let Some(m) = ents
+        .part_of_mut(id)
+        .and_then(|p| p.leash_momentum.get_mut(&id))
+    {
         *m += 10.0 * torque;
     }
     let rel = holder_movement(ents, holder) - crate::spear::known_movement(ents, id);
@@ -1321,7 +1198,11 @@ fn leash_step(
         f64::from(he.dims().width),
         f64::from(me.dims().width),
     );
-    let momentum = ents.leash_momentum.get(&id).copied().unwrap_or(0.0);
+    let momentum = ents
+        .part_of(id)
+        .and_then(|p| p.leash_momentum.get(&id))
+        .copied()
+        .unwrap_or(0.0);
     let (snap, elastic) = leash_distances(ents, id);
     // `whenLeashedTo`: `PathfinderMob` homes at the holder; a happy ghast holding a
     // four-point leash shows it (`notifyLeashHolder`).
@@ -1365,7 +1246,11 @@ fn leash_step(
     };
     // `setYRot(getYRot() - angularMomentum)`, then the friction of the momentum (of the
     // `LeashData` read at the start, so also after the lead snapped).
-    let momentum = ents.leash_momentum.get(&id).copied().unwrap_or(momentum);
+    let momentum = ents
+        .part_of(id)
+        .and_then(|p| p.leash_momentum.get(&id))
+        .copied()
+        .unwrap_or(momentum);
     let Some(me) = ents.store.get(id) else {
         return step;
     };
@@ -1385,7 +1270,10 @@ fn leash_step(
     if let Some(mut e) = ents.store.get_mut(id) {
         e.set_rot(r);
     }
-    if let Some(m) = ents.leash_momentum.get_mut(&id) {
+    if let Some(m) = ents
+        .part_of_mut(id)
+        .and_then(|p| p.leash_momentum.get_mut(&id))
+    {
         *m = momentum * f64::from(friction);
     }
     step

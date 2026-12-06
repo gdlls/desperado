@@ -715,25 +715,26 @@ fn walk_line(before: [u64; 3], after: [u64; 3], ticks: usize) -> String {
     )
 }
 
-fn ahead_counters() -> [u64; 4] {
-    let (a, b, c) = soulshale_game::player::ahead_stats();
+fn ahead_counters() -> [u64; 5] {
+    let (a, b, c, d) = soulshale_game::player::ahead_stats();
     [
         soulshale_server::ahead_cost_stats().worked_out,
         a,
         b,
         c,
+        d,
     ]
 }
 
 /// What the collisions worked out ahead were worth per measured tick.
-fn ahead_line(before: [u64; 4], after: [u64; 4], ticks: usize) -> String {
+fn ahead_line(before: [u64; 5], after: [u64; 5], ticks: usize) -> String {
     let ticks = ticks.max(1) as f64;
     let per = |i: usize| after[i].saturating_sub(before[i]) as f64 / ticks;
     let worked_out = per(0);
     let taken = per(1);
     format!(
         "ahead:     {:>7.1} collisions/tick worked out ahead, {:>7.1} taken ({:>5.1} %), \
-         {:>7.1} worked out again, {:>7.1} with no answer ahead",
+         {:>7.1} worked out again, {:>7.1} with no answer ahead, {:>7.1} with entities in the way",
         worked_out,
         taken,
         if worked_out > 0.0 {
@@ -743,6 +744,7 @@ fn ahead_line(before: [u64; 4], after: [u64; 4], ticks: usize) -> String {
         },
         per(2),
         per(3),
+        per(4),
     )
 }
 

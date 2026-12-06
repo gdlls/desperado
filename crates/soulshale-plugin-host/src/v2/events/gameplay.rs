@@ -17,7 +17,9 @@
 //!   effect in `pos` (amplifier, duration, flags with bit 8 set when present), the new one in
 //!   `value`, `extra` and the low 9 bits of `flags`; `flags` bits 12 to 15 the action, bit 16
 //!   replace (in and out).
-//! - `GAMEPLAY_ACTION`, `ENTITY_AIR_CHANGE`, `ENTITY_WORLD_CHANGE` (2.4): `flags` bits 24 on the action, the low 24 bits its flags (in
+//! - `GAMEPLAY_ACTION`, `ENTITY_AIR_CHANGE`, `ENTITY_WORLD_CHANGE` (2.4) and the action kinds of
+//!   2.16 (`CLIENT_TICK_END` to `ENTITY_PATHFIND`) and 2.22 (`ENDERMAN_ATTACK_PLAYER`,
+//!   `ENTITY_INSIDE_BLOCK`): `flags` bits 24 on the action, the low 24 bits its flags (in
 //!   and out); `to`, `amount` and `value` in and out; the other fields as the action says.
 //! - `EQUIPMENT_CHANGE` (2.8): `entity`, `text` the slots (`EquipmentSlot` ordinals separated
 //!   by spaces), `other_item` and `item` SNBT lists of the old and new stacks in that order
@@ -203,7 +205,18 @@ fn gameplay_2_4(e: &mut GameEvent<'_>, c: &mut bool, conv: &mut Conv, h: Handler
             );
             e.flags = (e.flags & !(1 << 16)) | ((r.replace & 1) << 16);
         }
-        event::GAMEPLAY_ACTION | event::ENTITY_AIR_CHANGE | event::ENTITY_WORLD_CHANGE => {
+        event::GAMEPLAY_ACTION
+        | event::ENTITY_AIR_CHANGE
+        | event::ENTITY_WORLD_CHANGE
+        | event::CLIENT_TICK_END
+        | event::ENTITY_MOVE
+        | event::PLAYER_CHUNK_SEND
+        | event::ENTITY_COLLIDE
+        | event::ENTITY_EFFECT_TICK
+        | event::ENTITY_JUMP
+        | event::ENTITY_PATHFIND
+        | event::ENDERMAN_ATTACK_PLAYER
+        | event::ENTITY_INSIDE_BLOCK => {
             let (item, other_item) = (conv.item(e.item), conv.item(e.other_item));
             let (from, to) = (conv.location(e.from), conv.location(e.to));
             let r = record!(

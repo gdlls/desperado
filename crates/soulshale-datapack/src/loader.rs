@@ -173,12 +173,65 @@ pub fn load(packs: &[&Path]) -> Result<LoadedPacks, Error> {
 /// Loads the dynamic registries of a world and the tags of all registries from opened packs in
 /// load order.
 pub fn load_opened(packs: &[OpenedPack]) -> Result<LoadedPacks, Error> {
+    load_opened_with(packs, None)
+}
+
+/// Changes plugins make to entries of data-driven registries while they load (Paper's
+/// `RegistryEntryAddEvent`), applied once after every pack's files are merged.
+pub trait RegistryModifier {
+    /// Whether it may change entries of the registry `name`.
+    fn wants(&self, registry: &str) -> bool;
+    /// The replacement JSON of an entry; `None` keeps it.
+    fn modify(&self, registry: &str, id: &str, json: &str) -> Option<String>;
+}
+
+/// [`load_opened`], with the entries of the registries `modifier` wants passed through it
+/// (sequentially, in protocol id order). A replaced entry is checked like a pack file (broken
+/// JSON is a warning and the entry stays) and is no longer from a known pack, so its whole data
+/// reaches clients.
+pub fn load_opened_with(
+    packs: &[OpenedPack],
+    modifier: Option<&dyn RegistryModifier>,
+) -> Result<LoadedPacks, Error> {
     let names: Vec<&'static str> = WORLD.iter().chain(DIMENSION.iter()).copied().collect();
     // Thousands of small files: the registries are read on all cores (#325).
-    let registries = par_map(&names, |&name| load_registry(packs, name))
+    let mut registries = par_map(&names, |&name| load_registry(packs, name))
         .into_iter()
         .collect::<Result<Vec<_>, Error>>()?;
-    with_tags(Arc::new(registries), packs)
+    let mut warnings = Vec::new();
+    if let Some(modifier) = modifier {
+        for registry in &mut registries {
+            if modifier.wants(registry.name) {
+                modify_registry(registry, modifier, &mut warnings);
+            }
+        }
+    }
+    let mut loaded = with_tags(Arc::new(registries), packs)?;
+    loaded.warnings.extend(warnings);
+    Ok(loaded)
+}
+
+/// The entries of `registry` passed through `modifier`.
+fn modify_registry(
+    registry: &mut DynamicRegistry,
+    modifier: &dyn RegistryModifier,
+    warnings: &mut Vec<String>,
+) {
+    for entry in &mut registry.entries {
+        let Some(json) = modifier.modify(registry.name, &entry.id, entry.json.get()) else {
+            continue;
+        };
+        match RawValue::from_string(compact_json(&json)) {
+            Ok(json) => {
+                entry.json = json;
+                entry.known = false;
+            }
+            Err(e) => warnings.push(format!(
+                "a plugin's change of {} {} is not valid JSON ({e}); it stays as loaded",
+                registry.name, entry.id
+            )),
+        }
+    }
 }
 
 /// The registry `name` from the files of `packs` (later packs override earlier ones).
@@ -592,4 +645,80 @@ fn resolve_tags(
         visit(tag, raw, &exists, &mut done, &mut Vec::new());
     }
     done
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, reason = "tests")]
+mod tests {
+    use super::*;
+
+    /// A pack with two enchantments and the given extra files.
+    fn pack(name: &str) -> PathBuf {
+        let dir =
+            std::env::temp_dir().join(format!("soulshale-modify-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let enchantments = dir.join("data/minecraft/enchantment");
+        std::fs::create_dir_all(&enchantments).unwrap();
+        std::fs::write(enchantments.join("sharpness.json"), r#"{ "max_level": 5 }"#).unwrap();
+        std::fs::write(enchantments.join("smite.json"), r#"{"max_level":5}"#).unwrap();
+        dir
+    }
+
+    struct Sharpness;
+
+    impl RegistryModifier for Sharpness {
+        fn wants(&self, registry: &str) -> bool {
+            registry == "minecraft:enchantment"
+        }
+
+        fn modify(&self, _: &str, id: &str, json: &str) -> Option<String> {
+            match id {
+                "minecraft:sharpness" => Some(json.replace('5', "10")),
+                "minecraft:smite" => Some("{broken".to_owned()),
+                _ => None,
+            }
+        }
+    }
+
+    fn entry<'a>(packs: &'a LoadedPacks, id: &str) -> &'a Entry {
+        packs
+            .registry("minecraft:enchantment")
+            .unwrap()
+            .get(id)
+            .unwrap()
+    }
+
+    #[test]
+    fn registry_without_modifier_unchanged() {
+        let dir = pack("none");
+        let opened = [OpenedPack {
+            layers: vec![dir.clone()],
+            known_pack: Some("core".to_owned()),
+        }];
+        let packs = load_opened_with(&opened, None).unwrap();
+        let sharpness = entry(&packs, "minecraft:sharpness");
+        assert_eq!(sharpness.json.get(), r#"{"max_level":5}"#);
+        assert!(sharpness.known);
+        assert_eq!(packs.warnings, Vec::<String>::new());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn modifier_replaces_entries_once_merged() {
+        let dir = pack("some");
+        let opened = [OpenedPack {
+            layers: vec![dir.clone()],
+            known_pack: Some("core".to_owned()),
+        }];
+        let packs = load_opened_with(&opened, Some(&Sharpness)).unwrap();
+        let sharpness = entry(&packs, "minecraft:sharpness");
+        assert_eq!(sharpness.json.get(), r#"{"max_level":10}"#);
+        assert!(!sharpness.known, "a changed entry is sent to clients whole");
+        // Broken JSON keeps the entry as loaded and warns.
+        let smite = entry(&packs, "minecraft:smite");
+        assert_eq!(smite.json.get(), r#"{"max_level":5}"#);
+        assert!(smite.known);
+        assert_eq!(packs.warnings.len(), 1);
+        let _ = std::fs::remove_dir_all(dir);
+    }
 }

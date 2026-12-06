@@ -310,6 +310,25 @@ pub fn close_for(level: &mut Level, player: EntityId) -> bool {
     .is_some()
 }
 
+/// `ServerPlayer.closeContainer` as a plugin calls it: the open container menu closes, or with
+/// none the player's own inventory menu (`InventoryMenu.removed`: the carried stack and the
+/// crafting grid go back). Returns whether the player is in the level.
+pub fn close_any_for(level: &mut Level, player: EntityId) -> bool {
+    with_player(level, player, |inv, level, who, _, drops, sink| {
+        if inv.container.is_some() {
+            close(inv, level, who, drops, Some(sink));
+            return;
+        }
+        sink.send(
+            &soulshale_protocol::packets::play::clientbound::ContainerCloseClientbound {
+                container_id: 0,
+            },
+        );
+        inv.close(who.infinite, drops);
+    })
+    .is_some()
+}
+
 /// `InventoryView.setTitle` (Paper's `sendInventoryTitleChange`): the open container menu's
 /// screen opens again with `title` under the same container id and its contents are sent.
 /// `None` when the player is not in the level or has no container open.

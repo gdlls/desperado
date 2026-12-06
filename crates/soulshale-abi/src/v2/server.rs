@@ -67,7 +67,7 @@ output_by_pointer!(ServerStats);
 
 interface! {
     /// The server as a whole.
-    pub interface Server = "soulshale.server" (2, 4), export soulshale_server {
+    pub interface Server = "soulshale.server" (2, 5), export soulshale_server {
         /// Tick statistics and player counts.
         fn stats(plugin: PluginId) -> ServerStats [global];
         /// Replaces the server list's message of the day.
@@ -151,6 +151,12 @@ interface! {
         /// Since 2.4. Sends every player the recipes, tags and advancements anew
         /// (Bukkit's `updateResources`).
         fn update_resources(plugin: PluginId) [global];
+        /// Since 2.5. Takes the next network id of the server's entity id counter (the one
+        /// its entities get), for entities a plugin shows with its own packets.
+        fn next_entity_id(plugin: PluginId) -> i32 [global];
+        /// Since 2.5. The ticks `/tick step` still runs while the game is frozen
+        /// (`frozenTicksToRun`).
+        fn frozen_ticks_to_run(plugin: PluginId) -> i32 [global];
     }
 }
 

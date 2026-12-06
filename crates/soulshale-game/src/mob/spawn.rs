@@ -863,8 +863,8 @@ fn rough_biome(level: &Level, pos: BlockPos) -> u16 {
 fn counts_for_caps(level: &Level, id: EntityId, m: &MobData) -> bool {
     !m.persistent
         && !super::fam::requires_custom_persistence(m)
-        && level.entities.riding.vehicle_of(id).is_none()
-        && !level.entities.leashes.contains_key(&id)
+        && level.entities.vehicle_of(id).is_none()
+        && !level.entities.is_leashed(id)
 }
 
 /// `NaturalSpawner.spawnMobsForChunkGeneration`: the animals of a freshly generated chunk.
@@ -1203,7 +1203,7 @@ fn spawn_cat(
 /// Counts the mobs per kind (for `/soulshale` style statistics and tests).
 pub fn count_by_kind(level: &Level) -> FxHashMap<Kind, usize> {
     let mut out = FxHashMap::default();
-    for (_, m) in level.entities.mobs.iter() {
+    for (_, m) in level.entities.all_mobs() {
         *out.entry(m.kind).or_insert(0) += 1;
     }
     out

@@ -15,8 +15,8 @@
 //! - `PLAYER_CONNECTION_CLOSE`: `entity` the player, `key` its name, `text` its address.
 //! - `PLAYER_SPAWN_LOCATION`: `entity` the player, `key` its name, `flags` new player, `to`
 //!   the location (in and out).
-//! - `SERVER_COMMAND`: `cause` the sender, `text` the command (a changed one goes back as the
-//!   text).
+//! - `SERVER_COMMAND`: `cause` the sender, `key` the RCON client's address (empty for the
+//!   console), `text` the command (a changed one goes back as the text).
 //! - `UNKNOWN_COMMAND`: `entity` the player (0 for the console), `key` the command, `text` the
 //!   message as JSON (a changed one goes back as the text).
 
@@ -156,7 +156,8 @@ pub(crate) fn fire(
                 e2::ServerCommandEvent {
                     sender: e.cause,
                     command: Str::new(e.text),
-                    command_out: text.v2()
+                    command_out: text.v2(),
+                    address: Str::new(e.key)
                 }
             );
         }

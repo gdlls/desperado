@@ -253,44 +253,43 @@ pub(crate) fn set_respawn(global: &Global, dimension: &str, pos: BlockPos, yaw: 
         yaw,
         pitch,
     };
-    if global.level.spawn().as_ref() != Some(&spawn) {
-        let old = global.level.spawn();
+    let old = global.level.spawn();
+    let changed = old.as_ref() != Some(&spawn);
+    if changed {
         global.level.set_spawn(spawn);
+    }
+    // `SPAWN_CHANGE` (Bukkit's `SpawnChangeEvent`): also for the same spawn, as on Paper.
+    if global.plugins.wants(soulshale_abi::host_slot::SPAWN_CHANGE) {
+        let from = old.map_or(soulshale_game::hooks::Place::default(), |s| {
+            soulshale_game::hooks::Place {
+                pos: [
+                    f64::from(s.pos[0]),
+                    f64::from(s.pos[1]),
+                    f64::from(s.pos[2]),
+                ],
+                yaw: s.yaw,
+                pitch: s.pitch,
+                world: None,
+            }
+        });
+        let mut ev = soulshale_game::hooks::Event {
+            from,
+            to: soulshale_game::hooks::Place {
+                pos: [f64::from(pos.x), f64::from(pos.y), f64::from(pos.z)],
+                yaw,
+                pitch,
+                world: None,
+            },
+            ..soulshale_game::hooks::Event::new(soulshale_abi::host_slot::SPAWN_CHANGE)
+        };
+        crate::plugins::fire_detached(global, crate::plugins::world_of(global, dimension), &mut ev);
+    }
+    if changed {
         let at = Vec3::new(
             f64::from(pos.x) + 0.5,
             f64::from(pos.y),
             f64::from(pos.z) + 0.5,
         );
-        // `SPAWN_CHANGE` (Bukkit's `SpawnChangeEvent`).
-        if global.plugins.wants(soulshale_abi::host_slot::SPAWN_CHANGE) {
-            let from = old.map_or(soulshale_game::hooks::Place::default(), |s| {
-                soulshale_game::hooks::Place {
-                    pos: [
-                        f64::from(s.pos[0]),
-                        f64::from(s.pos[1]),
-                        f64::from(s.pos[2]),
-                    ],
-                    yaw: s.yaw,
-                    pitch: s.pitch,
-                    world: None,
-                }
-            });
-            let mut ev = soulshale_game::hooks::Event {
-                from,
-                to: soulshale_game::hooks::Place {
-                    pos: [f64::from(pos.x), f64::from(pos.y), f64::from(pos.z)],
-                    yaw,
-                    pitch,
-                    world: None,
-                },
-                ..soulshale_game::hooks::Event::new(soulshale_abi::host_slot::SPAWN_CHANGE)
-            };
-            crate::plugins::fire_detached(
-                global,
-                crate::plugins::world_of(global, dimension),
-                &mut ev,
-            );
-        }
         global.systems.set_spawn(at);
         for index in global.dimensions.worlds().map(|w| w.0) {
             global.run_in_world(WorldId(index), move |w| w.players.level.spawn = (at, yaw));
@@ -446,19 +445,24 @@ pub(super) fn difficulty_set(
     global
         .players
         .broadcast(&crate::survival::change_difficulty(&global.level), None);
-    // `DIFFICULTY_CHANGE` (Paper's `WorldDifficultyChangeEvent`) for every world.
+    // `DIFFICULTY_CHANGE` (Paper's `WorldDifficultyChangeEvent`) of the source's world, by a
+    // command.
     if global
         .plugins
         .wants(soulshale_abi::host_slot::DIFFICULTY_CHANGE)
     {
-        for world in global.dimensions.worlds() {
-            let mut ev = soulshale_game::hooks::Event {
-                value: i64::from(difficulty.id()),
-                extra: i64::from(previous.id()),
-                ..soulshale_game::hooks::Event::new(soulshale_abi::host_slot::DIFFICULTY_CHANGE)
-            };
-            crate::plugins::fire_detached(global, world, &mut ev);
-        }
+        let player = match &source.kind {
+            crate::commands::source::SourceKind::Player { uuid, .. } => *uuid,
+            _ => 0,
+        };
+        let mut ev = soulshale_game::hooks::Event {
+            value: i64::from(difficulty.id()),
+            extra: i64::from(previous.id()),
+            flags: 1,
+            player,
+            ..soulshale_game::hooks::Event::new(soulshale_abi::host_slot::DIFFICULTY_CHANGE)
+        };
+        crate::plugins::fire_detached(global, source.world, &mut ev);
     }
     source.send_success(
         global,

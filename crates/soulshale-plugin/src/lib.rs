@@ -109,6 +109,12 @@ pub trait Plugin: Send + Sized + 'static {
     /// instead of the global owner. Only for what needs it.
     const EXCLUSIVE_LIFECYCLE: bool = false;
 
+    /// Whether every handler may run on several threads at once, each for one zone of a
+    /// world's tiled entity phase (`performance.region-threading.entities`): it reads and
+    /// changes only what its event names and changes anything else through tasks. A world's
+    /// entity phase runs tiled only while every plugin with a handler says so.
+    const REGION_SAFE: bool = false;
+
     /// Creates the plugin and registers its handlers, commands and providers. Called once per
     /// loaded build, before the worlds exist.
     fn load(load: &mut Load<Self>) -> Result<Self>;
@@ -137,6 +143,9 @@ pub trait Plugin: Send + Sized + 'static {
 pub trait ConcurrentPlugin: Send + Sync + Sized + 'static {
     /// As [`Plugin::EXCLUSIVE_LIFECYCLE`].
     const EXCLUSIVE_LIFECYCLE: bool = false;
+
+    /// As [`Plugin::REGION_SAFE`].
+    const REGION_SAFE: bool = false;
 
     /// As [`Plugin::load`].
     fn load(load: &mut Load<Self, Concurrent>) -> Result<Self>;

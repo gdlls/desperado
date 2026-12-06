@@ -45,7 +45,7 @@ pub(crate) fn can_use(t: &mut Tick<'_, '_>, g: &mut Goal) -> bool {
             }
             // `SpiderAttackGoal.canUse`: not while it carries a passenger.
             Kind::Spider | Kind::CaveSpider => {
-                return can_use_goal(t, g) && t.ents.riding.passengers_of(t.id).is_empty();
+                return can_use_goal(t, g) && t.ents.passengers_of(t.id).is_empty();
             }
             _ => {}
         }

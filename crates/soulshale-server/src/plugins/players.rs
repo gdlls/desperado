@@ -40,12 +40,14 @@ impl Services {
 
     /// An online player's entry.
     fn entry(&self, player: AbiUuid) -> Result<PlayerEntry> {
-        let player = player.to_u128();
+        self.with_entry(player, PlayerEntry::clone)
+    }
+
+    /// `f` on an online player's entry, without copying the list (plugins ask per packet).
+    fn with_entry<R>(&self, player: AbiUuid, f: impl FnOnce(&PlayerEntry) -> R) -> Result<R> {
         self.live()?
             .players
-            .snapshot()
-            .into_iter()
-            .find(|p| p.uuid.0 == player)
+            .with(Uuid(player.to_u128()), f)
             .ok_or_else(|| Error::not_found("the player is not online"))
     }
 
@@ -124,8 +126,8 @@ impl PlayersGlobal for Services {
     }
 
     fn online(&self, _caller: &Caller<'_>, out: &mut dyn FnMut(&AbiUuid)) -> Result<()> {
-        for p in self.live()?.players.snapshot() {
-            out(&AbiUuid::from_u128(p.uuid.0));
+        for uuid in self.live()?.players.uuids() {
+            out(&AbiUuid::from_u128(uuid.0));
         }
         Ok(())
     }
@@ -141,22 +143,23 @@ impl PlayersGlobal for Services {
     }
 
     fn name(&self, _caller: &Caller<'_>, player: AbiUuid) -> Result<String> {
-        Ok(self.entry(player)?.name)
+        self.with_entry(player, |p| p.name.clone())
     }
 
     fn info(&self, _caller: &Caller<'_>, player: AbiUuid) -> Result<PlayerInfo> {
         let global = self.live()?;
-        let entry = self.entry(player)?;
+        let (world, game_mode, latency) =
+            self.with_entry(player, |p| (p.world, p.info.game_mode, p.info.latency))?;
         Ok(PlayerInfo {
             size: soulshale_abi::size_of::<PlayerInfo>(),
-            world: super::owners::handle_of(&global, u32::from(entry.world.0))
+            world: super::owners::handle_of(&global, u32::from(world.0))
                 .unwrap_or(WorldHandle::NONE),
-            game_mode: super::plugin_game_mode(entry.info.game_mode),
+            game_mode: super::plugin_game_mode(game_mode),
             op_level: global
                 .access
                 .op_level(player.to_u128())
                 .map_or(0, u32::from),
-            ping: i32::try_from(entry.info.latency).unwrap_or(i32::MAX),
+            ping: i32::try_from(latency).unwrap_or(i32::MAX),
         })
     }
 
@@ -416,7 +419,7 @@ impl PlayersGlobal for Services {
             return Err(Error::invalid("the location is not finite"));
         }
         let global = self.live()?;
-        let from = self.entry(player)?.world;
+        let from = self.with_entry(player, |p| p.world)?;
         let dest = crate::commands::exec::plugin_world(&global, to.world.index)
             .ok_or_else(|| Error::invalid("unknown world"))?;
         if !crate::commands::exec::in_spawnable_bounds(pos) {
@@ -627,6 +630,7 @@ pub(super) fn state(w: &impl ReadWorld, player: AbiUuid) -> Result<PlayerState> 
         // The acting player, its data out of the level while its packets are handled: its
         // keys come with the hook (anti-cheats read them in its move events).
         state.input = input_bits(lent.input);
+        state.fall_distance = lent.fall_distance;
     }
     Ok(state)
 }

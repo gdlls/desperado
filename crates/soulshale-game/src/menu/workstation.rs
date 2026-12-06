@@ -734,7 +734,12 @@ impl ContainerView<'_> {
             MenuKind::Grindstone => {
                 let xp = grindstone_experience(self);
                 let at = crate::block::furnace::center(pos);
-                self.level.award_experience(at, xp);
+                let cause = crate::paper_more::orb_cause(
+                    soulshale_abi::v2::entities::xp_orb_reason::GRINDSTONE,
+                    0,
+                    self.menu.player,
+                );
+                self.level.award_experience_by(at, xp, cause);
                 self.level.level_event(None, 1042, pos, 0);
                 self.set_local(0, ItemStack::EMPTY);
                 self.set_local(1, ItemStack::EMPTY);

@@ -70,6 +70,14 @@ pub(super) fn float(f: f64) -> Value {
     }
 }
 
+/// Paper's origin: where the entity was added, or where a player first joined.
+fn origin(ents: &Entities, id: EntityId) -> Option<GameVec3> {
+    match ents.player(id) {
+        Some(p) => p.survival.origin,
+        None => ents.spawn_info(id).and_then(|i| i.origin),
+    }
+}
+
 fn vec3(v: GameVec3) -> Value {
     Value {
         v: Vec3 {
@@ -133,7 +141,7 @@ pub(super) fn boolean(v: &Value) -> Result<bool> {
     clippy::cast_precision_loss,
     reason = "property values are far inside f64's exact integers"
 )]
-fn number(v: &Value) -> Result<f64> {
+pub(super) fn number(v: &Value) -> Result<f64> {
     let n = match v.tag {
         value_tag::BOOL | value_tag::INT => v.i as f64,
         value_tag::FLOAT => v.f,
@@ -181,7 +189,7 @@ fn mob(ents: &Entities, id: EntityId) -> Result<&MobData> {
     ents.mob(id).ok_or(status::INVALID_ARGUMENT)
 }
 
-fn bobber(ents: &Entities, id: EntityId) -> Result<()> {
+pub(super) fn bobber(ents: &Entities, id: EntityId) -> Result<()> {
     ents.missile(id)
         .filter(|d| d.kind == MissileKind::FishingBobber)
         .map(|_| ())
@@ -207,11 +215,11 @@ fn read(w: &impl ReadWorld, entity: u128, p: u32) -> Result<Value> {
     }
     Ok(match p {
         prop::SPAWN_REASON => int(ents.spawn_info(id).map_or(0, |i| i64::from(i.reason))),
-        prop::ORIGIN => match ents.spawn_info(id).and_then(|i| i.origin) {
+        prop::ORIGIN => match origin(ents, id) {
             Some(o) => vec3(o),
             None => value(value_tag::NONE),
         },
-        prop::ORIGIN_WORLD => match ents.spawn_info(id).and_then(|i| i.origin) {
+        prop::ORIGIN_WORLD => match origin(ents, id) {
             Some(_) => uuid(world_uuid(&w.level()?.settings.dimension)),
             None => uuid(0),
         },

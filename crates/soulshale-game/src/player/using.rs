@@ -89,7 +89,7 @@ fn class_use_duration(stack: &ItemStack) -> i32 {
 /// `getUseDuration` of a stack, 0 when it is not used over time: the item's own, else
 /// `Item.getUseDuration` (the `consumable` ticks, or 72000 with `blocks_attacks` or
 /// `kinetic_weapon`).
-fn use_duration(stack: &ItemStack) -> i32 {
+pub(crate) fn use_duration(stack: &ItemStack) -> i32 {
     let class = class_use_duration(stack);
     if class > 0 {
         return class;
@@ -423,8 +423,7 @@ fn is_brush(stack: &ItemStack) -> bool {
 pub fn tick_brushes(level: &mut crate::level::Level) {
     let users: Vec<(EntityId, UsingItem)> = level
         .entities
-        .players
-        .iter()
+        .all_players()
         .filter_map(|(id, p)| p.survival.using_item.map(|u| (id, u)))
         .collect();
     for (player, u) in users {
@@ -701,10 +700,7 @@ fn with_host(
     player: EntityId,
     f: impl FnOnce(&mut crate::effect::living::PlayerHost<'_, '_, '_>),
 ) {
-    let Entities { store, players, .. } = &mut *ents;
-    if let Some(mut entity) = store.get_mut(player)
-        && let Some(data) = players.get_mut(entity.as_ref().kind_row())
-    {
+    if let Some((mut entity, data)) = ents.player_entity_mut(player) {
         let mut host = crate::effect::living::PlayerHost {
             entity: &mut entity,
             player: data,
@@ -764,11 +760,16 @@ fn consume(
         .player(player)
         .is_some_and(|p| p.game_mode == GameMode::Creative);
     emit(ents, env, player, c, 16);
+    let me = ents.store.get(player).map_or(0, |e| e.uuid());
     if let Some(p) = ents.player_mut(player) {
         p.stats.award(
             crate::stats::Stat::of(crate::stats::StatType::Used, stack.item),
             1,
         );
+        // As Paper: the statistic's event before the food's.
+        if env.hooks.wants(soulshale_abi::event::PLAYER_STATISTIC) {
+            p.stats.fire_new(env.hooks, me);
+        }
         p.advancements.trigger_item(
             crate::advancements::trigger::TriggerKind::CONSUME_ITEM,
             stack,

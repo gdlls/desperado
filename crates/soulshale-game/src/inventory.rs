@@ -979,7 +979,10 @@ impl PlayerInventory {
                 equipment.insert(key, stack_to_nbt(stack));
             }
         }
-        out.insert("equipment", equipment);
+        // `LivingEntity.addAdditionalSaveData`: only equipment that is there.
+        if !equipment.is_empty() {
+            out.insert("equipment", equipment);
+        }
         let mut ender = Compound::new();
         crate::block::container::save_items(&self.ender_chest, &mut ender);
         out.insert(

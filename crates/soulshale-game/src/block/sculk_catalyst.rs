@@ -243,6 +243,17 @@ pub fn on_mob_death(level: &mut Level, position: Vec3, experience: i32) -> bool 
     true
 }
 
+/// Paper's `SculkCatalyst.bloom(block, charge)`: `charge` at `at` goes to the spreader of the
+/// catalyst at `pos` and it blooms. False for a block that is no sculk catalyst.
+pub fn plugin_bloom(level: &mut Level, pos: BlockPos, at: BlockPos, charge: i32) -> bool {
+    let Some(BlockEntity::SculkCatalyst(c)) = level.block_entity_mut(pos) else {
+        return false;
+    };
+    c.add_cursors(at, charge);
+    bloom(level, pos);
+    true
+}
+
 /// `CatalystListener.bloom`.
 fn bloom(level: &mut Level, pos: BlockPos) {
     let state = level.block(pos);

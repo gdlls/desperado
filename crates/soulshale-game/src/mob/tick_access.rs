@@ -12,15 +12,17 @@ impl Tick<'_, '_> {
         clippy::expect_used,
         reason = "the ticking mob stays in the store for its whole tick; callers check `exists` first"
     )]
+    #[inline]
     pub fn mob(&mut self) -> &mut MobData {
-        let row = self
-            .ents
-            .store
-            .get(self.id)
-            .map_or(u32::MAX, |e| e.kind_row());
-        self.ents
-            .mobs
-            .get_mut(row)
+        let ents = &mut *self.ents;
+        ents.store
+            .loc(self.id)
+            .and_then(|loc| {
+                ents.parts
+                    .get_mut(loc.part as usize)?
+                    .mobs
+                    .get_mut(loc.kind_row)
+            })
             .expect("the ticking mob is in the mob store")
     }
 
@@ -29,15 +31,12 @@ impl Tick<'_, '_> {
         clippy::expect_used,
         reason = "the ticking mob stays in the store for its whole tick; callers check `exists` first"
     )]
+    #[inline]
     pub fn mob_ref(&self) -> &MobData {
-        let row = self
-            .ents
-            .store
-            .get(self.id)
-            .map_or(u32::MAX, |e| e.kind_row());
-        self.ents
-            .mobs
-            .get(row)
+        let ents = &*self.ents;
+        ents.store
+            .loc(self.id)
+            .and_then(|loc| ents.parts.get(loc.part as usize)?.mobs.get(loc.kind_row))
             .expect("the ticking mob is in the mob store")
     }
 

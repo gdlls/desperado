@@ -41,7 +41,7 @@ pub(crate) fn created(
 ) -> bool {
     // Bukkit's `EntityPlaceEvent` of a player's boat or minecart, against the block below it.
     if player.is_some() && !placed(ents, id, player) {
-        ents.despawn(id);
+        ents.despawn_unspawned(id);
         return false;
     }
     let Some(hooks) = ents.hooks_for(v2::VEHICLE_CREATE) else {
@@ -54,7 +54,7 @@ pub(crate) fn created(
     if events::vehicle_create(&*hooks, HookWorld::split(level, ents), uuid, kind, player) {
         return true;
     }
-    ents.despawn(id);
+    ents.despawn_unspawned(id);
     false
 }
 

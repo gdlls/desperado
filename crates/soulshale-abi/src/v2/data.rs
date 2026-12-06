@@ -4,7 +4,19 @@
 use super::prelude::*;
 
 decl! {
-    types {}
+    types {
+        /// Since 2.7. Changes an entry of a data-driven registry while the server loads its data
+        /// packs (`modify_registry`): `json` is the entry as merged from every pack; a handler
+        /// writes its replacement to `out` (an empty text: unchanged). An error status keeps
+        /// the entry.
+        pub type RegistryEntryFn = unsafe extern "C" fn(
+            user: *mut c_void,
+            registry: Str,
+            entry: Str,
+            json: Str,
+            out: *const TextOut,
+        ) -> Status;
+    }
     consts {
         /// Flags of [`BlockTypeInfo`].
         pub mod block_type_flag: u32 {
@@ -102,6 +114,21 @@ decl! {
         }
     }
     structs {
+        /// Since 2.7. A change of registry entries (`modify_registry`).
+        pub struct RegistryModifierSpec {
+            /// Size of this record in bytes.
+            pub size: u32,
+            /// The data-driven registry (`minecraft:enchantment`).
+            pub registry: Str,
+            /// The one entry it changes (`minecraft:sharpness`); empty for every entry.
+            pub entry: Str,
+            /// Called once per entry.
+            pub run: RegistryEntryFn,
+            /// Frees `user` when the plugin is unloaded.
+            pub drop: Option<DropFn>,
+            /// Passed to `run` and `drop`.
+            pub user: *mut c_void,
+        }
         /// Static facts of an entity type (`entity_type`). Since 2.3.
         pub struct EntityTypeInfo {
             /// Size of this record in bytes.
@@ -211,7 +238,7 @@ output_by_pointer!(
 
 interface! {
     /// Configuration, rules, registries, tags, keys and data packs.
-    pub interface Data = "soulshale.data" (2, 5), export soulshale_data {
+    pub interface Data = "soulshale.data" (2, 7), export soulshale_data {
         /// Loads `config.toml` from the data folder; writes `defaults` there first when the
         /// file does not exist. Keys are read with the `config_*` functions.
         fn config_load(plugin: PluginId, defaults: Str) [host];
@@ -249,7 +276,13 @@ interface! {
         /// "color", "instantaneous", "attribute_modifiers": [{"attribute", "id", "amount",
         /// "operation": "add_value" | "add_multiplied_base" | "add_multiplied_total"}]}`, the
         /// amounts for amplifier 0) and `minecraft:game_event` (`{"notification_radius",
-        /// "vibration_frequency"}`, 0 for events without one).
+        /// "vibration_frequency"}`, 0 for events without one). Since 2.6 also
+        /// `minecraft:attribute` (`{"default", "min", "max", "sentiment": "positive" |
+        /// "neutral" | "negative"}`), `minecraft:point_of_interest_type` (`{"states": [block
+        /// state texts], "max_tickets", "valid_range"}`), `minecraft:item`
+        /// (`{"crafting_remainder"}`: the item key, missing for none), `minecraft:block`
+        /// (`{"instrument"}`: the note block instrument of its default state, e.g. `"harp"`)
+        /// and `minecraft:data_component_type` (`{"persistent"}`: saved with item stacks).
         fn registry_entry(plugin: PluginId, registry: Str, entry: Str) -> Str [global];
         /// The tag names of a registry loaded from the data packs.
         fn registry_tags(plugin: PluginId, registry: Str) -> Each<Str> [global];
@@ -274,6 +307,15 @@ interface! {
         /// Since 2.3. Static facts of an attribute (`minecraft:attribute`);
         /// [`status::NOT_FOUND`] for an unknown attribute.
         fn attribute(plugin: PluginId, attribute: Key) -> AttributeInfo [global];
+        /// Since 2.7. Changes entries of a data-driven registry before it is frozen (Paper's
+        /// `RegistryEntryAddEvent`); in `load` only. Once per server start, after the data
+        /// packs (with the plugins' own) are merged, the host calls `run` for the entry (or
+        /// every entry) on the starting thread, plugins in load order, each seeing the change
+        /// of the one before. A replacement is read like a pack file (broken JSON: a warning,
+        /// the entry stays) and its whole data is sent to clients. `/reload` keeps the
+        /// registries, like Vanilla, so `run` never runs again. [`status::NOT_FOUND`] for a
+        /// registry that is not data-driven.
+        fn modify_registry(plugin: PluginId, spec: In<RegistryModifierSpec>) [host];
     }
 }
 

@@ -284,8 +284,10 @@ fn should_stop(ents: &Entities, bobber: EntityId, owner: EntityId) -> bool {
     let is_rod =
         |s: &ItemStack| !s.is_empty() && item::item_id(s).name() == "minecraft:fishing_rod";
     let holds = is_rod(p.inventory.selected_item()) || is_rod(&p.inventory.offhand);
+    // Paper's `maxFishHookDistance` (Vanilla's 32 blocks).
+    let max = f64::from(ents.hook_mods(bobber).max_distance);
     let near = match (ents.store.get(bobber), ents.store.get(owner)) {
-        (Some(b), Some(o)) => b.pos().distance_to_sqr(o.pos()) <= 1024.0,
+        (Some(b), Some(o)) => b.pos().distance_to_sqr(o.pos()) <= max * max,
         _ => false,
     };
     !(usable && holds && near)
@@ -547,6 +549,81 @@ pub fn pull_hooked(ents: &mut Entities, bobber: EntityId) -> bool {
     true
 }
 
+/// Paper's `Projectile.hitEntity` of a hook: `onHitEntity` hooks `target`; false for no hook.
+pub(crate) fn forced_hit(ents: &mut Entities, bobber: EntityId, target: EntityId) -> bool {
+    let Some(owner) = ents
+        .missile(bobber)
+        .filter(|d| d.bobber.is_some())
+        .map(|d| d.owner)
+    else {
+        return false;
+    };
+    crate::mob::attack::aim_deflect(ents, target, owner, owner);
+    set_hooked(ents, bobber, Some(target))
+}
+
+/// Paper's `FishHook.resetFishingState`: the nibble and the bite countdown end and the next
+/// wait is rolled with the hook's lure (`timeUntilLured`); `false` for no hook.
+pub fn reset_fishing(ents: &mut Entities, bobber: EntityId) -> bool {
+    let mods = ents.hook_mods(bobber);
+    let Some(d) = ents.missile_mut(bobber) else {
+        return false;
+    };
+    let mut own = LegacyRandom::from_state(d.random_state);
+    let Some(b) = d.bobber.as_deref_mut() else {
+        return false;
+    };
+    let was_biting = b.biting;
+    b.nibble = 0;
+    b.time_until_hooked = 0;
+    b.biting = false;
+    b.time_until_lured = mods.wait_time(&mut own, b.lure_speed);
+    d.random_state = own.state();
+    if was_biting && let Some(mut e) = ents.store.get_mut(bobber) {
+        e.mark_data_dirty();
+    }
+    true
+}
+
+/// Paper's `FishHook.retrieve(slot)`: the owner reels the hook in with the rod in `hand`
+/// (`retrieve(rod)`, the fish event included) without the rod taking the damage; the damage
+/// it would take. `None` for no hook, an owner that is no player or holds no rod there.
+#[allow(clippy::too_many_arguments, reason = "split borrows of world state")]
+pub fn plugin_retrieve(
+    level: &Level,
+    ents: &mut Entities,
+    env: &mut Env<'_>,
+    cx: &mut MobContext,
+    network_ids: &NetworkIds,
+    bobber: EntityId,
+    hand: Hand,
+) -> Option<i32> {
+    let owner = ents
+        .missile(bobber)
+        .filter(|d| d.bobber.is_some())
+        .and_then(|d| d.owner)?;
+    let p = ents.player(owner)?;
+    let rod = match hand {
+        Hand::MainHand => p.inventory.selected_item(),
+        Hand::OffHand => &p.inventory.offhand,
+    };
+    if rod.is_empty() || item::item_id(rod).name() != "minecraft:fishing_rod" {
+        return None;
+    }
+    let rod = rod.clone();
+    Some(retrieve(
+        level,
+        ents,
+        env,
+        cx,
+        network_ids,
+        bobber,
+        owner,
+        &rod,
+        hand,
+    ))
+}
+
 /// `setHookedEntity`: the hook's entity and its `DATA_HOOKED_ENTITY`; `false` for no hook.
 pub fn set_hooked(ents: &mut Entities, bobber: EntityId, hooked: Option<EntityId>) -> bool {
     let network = hooked
@@ -656,10 +733,12 @@ fn catching_fish(
 ) -> bool {
     let above = block.above();
     let mut speed = 1;
-    if own.next_float() < 0.25 && (t.env.raining_at)(above) {
+    // Paper's `rainInfluenced` and `skyInfluenced` skip the checks; the rolls stay.
+    let mods = t.ents.hook_mods(t.id);
+    if own.next_float() < 0.25 && mods.rain && (t.env.raining_at)(above) {
         speed += 1;
     }
-    if own.next_float() < 0.5 && !crate::mob::can_see_sky(t.level, above) {
+    if own.next_float() < 0.5 && mods.sky && !crate::mob::can_see_sky(t.level, above) {
         speed -= 1;
     }
     let pos = t.core().map_or(Vec3::ZERO, |e| e.pos());
@@ -840,6 +919,23 @@ fn open_water(level: &Level, pos: BlockPos) -> bool {
     true
 }
 
+/// The experience orb of a catch at `pos`, caused by the fishing `owner` (Paper's `FISHING`).
+fn catch_orb(
+    level: &Level,
+    ents: &mut Entities,
+    network_ids: &NetworkIds,
+    owner: EntityId,
+    pos: Vec3,
+    amount: i32,
+) {
+    let owner_uuid = ents.store.get(owner).map_or(0, |e| e.uuid());
+    let reason = soulshale_abi::v2::entities::xp_orb_reason::FISHING;
+    let cause = crate::paper_more::orb_cause(reason, 0, owner_uuid);
+    ents.with_orb_cause(cause, |ents| {
+        crate::experience_orb::spawn(ents, Some(level), network_ids, pos, Vec3::ZERO, amount);
+    });
+}
+
 /// `FishingHook.retrieve(rod)`: pulls a hooked entity, or catches the loot of a biting fish;
 /// returns the rod damage.
 #[allow(clippy::too_many_arguments, reason = "split borrows of world state")]
@@ -975,14 +1071,8 @@ fn retrieve(
                 stack,
             });
             if amount > 0 {
-                crate::experience_orb::spawn(
-                    ents,
-                    Some(level),
-                    network_ids,
-                    Vec3::new(opos.x, opos.y + 0.5, opos.z + 0.5),
-                    Vec3::ZERO,
-                    amount,
-                );
+                let at = Vec3::new(opos.x, opos.y + 0.5, opos.z + 0.5);
+                catch_orb(level, ents, network_ids, owner, at, amount);
             }
             if fish && let Some(p) = ents.player_mut(owner) {
                 p.stats.award(crate::stats::custom::FISH_CAUGHT, 1);

@@ -223,13 +223,21 @@ impl PluginHost {
         );
     }
 
-    /// A player completed an advancement.
-    pub fn advancement_done(&self, world: u32, player: u128, advancement: &str) {
+    /// A player completed an advancement; `message` is its chat announcement as a JSON text
+    /// component (empty for none). The announcement a plugin set instead.
+    pub fn advancement_done(
+        &self,
+        world: u32,
+        player: u128,
+        advancement: &str,
+        message: &str,
+    ) -> Option<NewText> {
         let kind = abi::event::PLAYER_ADVANCEMENT_DONE;
         if !self.wants(kind) {
-            return;
+            return None;
         }
         let advancement = abi::Str::new(advancement);
+        let slot = TextSlot::new();
         self.inner.fire_kind(
             kind,
             None,
@@ -255,11 +263,14 @@ impl PluginHost {
                         e2::AdvancementEvent {
                             player: id(player),
                             advancement,
+                            message: abi::Str::new(message),
+                            message_out: slot.v2(),
                         }
                     );
                 },
             ),
         );
+        slot.take()
     }
 
     /// A player sends a chat message: whether a plugin cancelled it, and the text players
@@ -432,8 +443,8 @@ impl PluginHost {
         );
     }
 
-    /// An entity is about to take `amount` damage. Returns the damage to apply, `None` when a
-    /// plugin cancelled it.
+    /// An entity is about to take `amount` damage (`protection`: its enchantments' damage
+    /// protection against it). Returns the damage to apply, `None` when a plugin cancelled it.
     #[allow(clippy::too_many_arguments, reason = "one parameter per field")]
     pub fn entity_damage(
         &self,
@@ -443,6 +454,7 @@ impl PluginHost {
         entity_type: &str,
         damage_type: &str,
         amount: f32,
+        protection: f32,
         attacker: Option<u128>,
         direct: Option<u128>,
     ) -> Option<f32> {
@@ -486,6 +498,7 @@ impl PluginHost {
                             amount: amount.get(),
                             attacker: uuid(attacker),
                             direct: uuid(direct),
+                            protection,
                         }
                     );
                     amount.set(r.amount);

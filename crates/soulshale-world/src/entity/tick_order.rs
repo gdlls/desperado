@@ -39,6 +39,11 @@ impl TickOrder {
         }
     }
 
+    /// The ids in order, without the holes.
+    pub(super) fn ids(&self) -> impl Iterator<Item = EntityId> + '_ {
+        self.list.iter().copied().flatten()
+    }
+
     /// Number of slots, holes included.
     pub(super) fn len(&self) -> usize {
         self.list.len()

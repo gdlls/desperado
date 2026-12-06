@@ -46,7 +46,12 @@ pub struct Furnace {
     pub custom_name: Option<Component>,
     /// `lock` (`LockCode`).
     pub lock: Option<soulshale_nbt::Tag>,
+    /// Paper's `cookSpeedMultiplier` (a plugin's, saved as [`COOK_SPEED_KEY`]), 1 by default.
+    pub cook_speed: f64,
 }
+
+/// Paper's saved key of [`Furnace::cook_speed`].
+pub const COOK_SPEED_KEY: &str = "Paper.CookSpeedMultiplier";
 
 impl Furnace {
     /// An empty furnace of `kind`.
@@ -62,6 +67,7 @@ impl Furnace {
             recipes_used: Vec::new(),
             custom_name: None,
             lock: None,
+            cook_speed: 1.0,
         }
     }
 
@@ -80,12 +86,37 @@ impl Furnace {
         matches!(self.kind, CookingKind::Blasting | CookingKind::Smoking)
     }
 
-    /// `getTotalCookTime(recipe)`: the recipe's time divided by the fuel's speed.
+    /// `getTotalCookTime(recipe)`: the recipe's time divided by the fuel's speed, then by
+    /// Paper's cook speed multiplier (0: it never finishes).
     fn total_cook_time(&self, cooking_time: i32) -> i32 {
-        if self.speed > 0.0 {
+        let time = if self.speed > 0.0 {
             (cooking_time as f32 / self.speed).ceil() as i32
         } else {
             cooking_time
+        };
+        if self.cook_speed > 0.0 {
+            (f64::from(time) / self.cook_speed)
+                .ceil()
+                .min(f64::from(i32::MAX)) as i32
+        } else {
+            i32::MAX
+        }
+    }
+
+    /// Sets Paper's cook speed multiplier; a running cooking keeps its progress ratio.
+    pub fn set_cook_speed(&mut self, multiplier: f64) {
+        self.cook_speed = multiplier;
+        if self.items[0].is_empty() {
+            return;
+        }
+        if let Some(data) = crate::player::play::game_data() {
+            let total = self.total_cook_time_for_input(&data.recipes);
+            if self.cooking_total_time > 0 {
+                let ratio = f64::from(self.cooking_timer) / f64::from(self.cooking_total_time);
+                self.cooking_timer =
+                    (ratio * f64::from(total)).ceil().min(f64::from(i32::MAX)) as i32;
+            }
+            self.cooking_total_time = total;
         }
     }
 
@@ -165,6 +196,11 @@ impl Furnace {
         self.lit_total_time = int("lit_total_time").unwrap_or(0);
         self.speed = match nbt.get("speed_multiplier") {
             Some(Tag::Float(v)) => *v,
+            _ => 1.0,
+        };
+        // Paper's key, kept and saved with the other foreign keys of the block entity.
+        self.cook_speed = match nbt.get(COOK_SPEED_KEY) {
+            Some(Tag::Double(v)) if (0.0..=200.0).contains(v) => *v,
             _ => 1.0,
         };
         self.recipes_used.clear();

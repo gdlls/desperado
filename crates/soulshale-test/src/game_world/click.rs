@@ -49,14 +49,17 @@ impl GameWorld {
             (
                 e.pos(),
                 e.rot(),
-                e.kind_row(),
+                self.level
+                    .entities
+                    .player_slot(id)
+                    .ok_or("no player data")?,
                 e.network_id(),
                 e.uuid(),
                 e.flags()
                     .contains(soulshale_world::entity::EntityFlags::ON_GROUND),
             )
         };
-        let mut players = std::mem::take(&mut self.level.entities.players);
+        let mut players = self.level.entities.lend_players();
         let mut bind_fence = None;
         let mut start_using = None;
         let mut hit_block = None;
@@ -102,7 +105,7 @@ impl GameWorld {
                     .as_ref()
                     .filter(|r| r.dimension == "minecraft:overworld")
                     .map(|r| r.pos),
-                leads_mobs: self.level.entities.leashes.values().any(|&h| h == id),
+                leads_mobs: self.level.entities.all_leashes().any(|(_, h)| h == id),
                 ranges: {
                     let ranges = soulshale_game::player::play::interaction_ranges(
                         &player.inventory,
@@ -224,7 +227,7 @@ impl GameWorld {
             hit_block = player.connection.play.hit_block.take();
             Ok::<bool, String>(false)
         })();
-        self.level.entities.players = players;
+        self.level.entities.restore_players(players);
         soulshale_game::block::contact::push_up_deferred(&mut self.level);
         let handled = result?;
         soulshale_game::survival::sleep::run_block_uses(

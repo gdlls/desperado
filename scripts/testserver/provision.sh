@@ -75,8 +75,8 @@ case $role in
 esac
 
 PAPER_VERSION=26.3
-PAPER_BUILD=262
-PAPER_SHA256=b2d24a0abe99f481b35504b119e35ac721013f59d9c670aa9a4d05814a81617b
+PAPER_BUILD=273
+PAPER_SHA256=2279e4e07120679c8847eee24565b37494b8189b7fd9f33767a3757f2f041364
 PAPER_URL="https://fill-data.papermc.io/v1/objects/${PAPER_SHA256}/paper-${PAPER_VERSION}-${PAPER_BUILD}.jar"
 
 # Writes stdin to $1 only when the content changed; prints the path when it did.
@@ -630,6 +630,8 @@ PUMPKIN_COMMIT=eda69440e6369c5f8a05c3f69fc809c40dab93a6
 PUMPKIN_SHA256=3755df414cdece664223388a93421c5c674682f5b9264387416b8a9074cd8d59
 VELOCITY_JAR=velocity-4.3.1-45.jar
 VELOCITY_SHA256=0844bcabdcdb4f5b875906fd4c3365bc1bb76918e42bc595ed88ad195258dd75
+FOLIA_JAR=folia-26.3-30.jar
+FOLIA_SHA256=a49e498c4973edbd1aaac2ca72da72e06ad8d423842f6a9595fab60e33f07cab
 CHUNKY_JAR=Chunky-Paper-1.5.66.jar
 CHUNKY_URL=https://cdn.modrinth.com/data/fALzjamp/versions/RBuKjN4k/Chunky-Paper-1.5.66.jar
 CHUNKY_SHA512=c67b14569b8624d8d4ca550f0a064703e144d388073b4c34a913c3bd34ea39351bef504542101d7f85b499b4de95c24d027a62ee64aad3f9a7051ae4bec80c52
@@ -663,6 +665,8 @@ if [ -f /opt/paper-loadtest/bukkit.yml ]; then
 else
     printf 'settings:\n  connection-throttle: -1\n' > /opt/paper-loadtest/bukkit.yml
 fi
+# Paper saves bukkit.yml at startup: it must belong to the server's user.
+chown minecraft:minecraft /opt/paper-loadtest/bukkit.yml
 # The load test world was flat before the suite (#71): start over with the shared seed.
 if grep -q '^level-type=minecraft\\\?:flat' /opt/paper-loadtest/server.properties 2> /dev/null; then
     rm -rf /opt/paper-loadtest/world*
@@ -676,6 +680,30 @@ After=network-online.target
 User=minecraft
 WorkingDirectory=/opt/paper-loadtest
 ExecStart=/usr/bin/java -Xms1G -Xmx6G -jar paper.jar --nogui
+LimitNOFILE=65536
+SuccessExitStatus=143
+EOF
+
+# Folia (regionised multithreading, internal comparisons only) with the Paper settings; its
+# tick threads (threaded-regions.threads) come from `soulshale-bench folia-threads`.
+install -d -o minecraft -g minecraft /opt/folia-loadtest
+fetch "/opt/folia-loadtest/$FOLIA_JAR" \
+    "https://fill-data.papermc.io/v1/objects/$FOLIA_SHA256/$FOLIA_JAR" sha256 "$FOLIA_SHA256"
+ln -sfn "$FOLIA_JAR" /opt/folia-loadtest/folia.jar
+if [ -f /opt/folia-loadtest/bukkit.yml ]; then
+    sed -i 's/^\(\s*connection-throttle:\).*/\1 -1/' /opt/folia-loadtest/bukkit.yml
+else
+    printf 'settings:\n  connection-throttle: -1\n' > /opt/folia-loadtest/bukkit.yml
+fi
+chown -R minecraft:minecraft /opt/folia-loadtest
+write_if_changed /etc/systemd/system/folia-loadtest.service <<'EOF'
+[Unit]
+Description=Folia benchmark reference (offline mode, port 30900, only during xtask loadtest)
+After=network-online.target
+[Service]
+User=minecraft
+WorkingDirectory=/opt/folia-loadtest
+ExecStart=/usr/bin/java -Xms1G -Xmx6G -jar folia.jar --nogui
 LimitNOFILE=65536
 SuccessExitStatus=143
 EOF
@@ -908,13 +936,15 @@ EOF
 write_if_changed /usr/local/bin/soulshale-bench 755 <<'EOF'
 #!/usr/bin/env bash
 # Usage: soulshale-bench <command> [<target>] ...   (driven by `cargo xtask bench`)
-# Targets: soulshale (soulshale@30901), paper, vanilla, pumpkin (30900), velocity and
+# Targets: soulshale (soulshale@30901), paper, folia, vanilla, pumpkin (30900), velocity and
 # soulshale-proxy (30900, in front of 30901).
 #   props <target>                 write the shared benchmark settings into server.properties
 #   reset <target>                 stop it, delete its world (fresh world with the shared seed) and
 #                                  drop its hardware limits
 #   limit <target> <profile>       fixed hardware limits for its next start, the same for every
-#                                  server: 4c8g (4 CPUs, 8 GiB) or 1c1g (1 CPU, 1 GiB) pins
+#                                  server: 4c8g (4 CPUs, 8 GiB), 10c8g (10 CPUs, 8 GiB; with
+#                                  fewer than 10 physical cores both threads of each core,
+#                                  shared with the bots) or 1c1g (1 CPU, 1 GiB) pins
 #                                  CPUs of this machine (AllowedCPUs; with SMT one thread per
 #                                  physical core, siblings idle) with a CPUQuota of
 #                                  100 % per CPU, MemoryMax and no swap; prints them as JSON.
@@ -942,6 +972,7 @@ write_if_changed /usr/local/bin/soulshale-bench 755 <<'EOF'
 #   chunky on <threads>|off        add the Chunky plugin to paper-loadtest and give its chunk
 #                                  system <threads> worker threads (Paper's default is 1 on 4
 #                                  CPUs), or remove both again
+#   folia-threads <n>|default      Folia's tick threads (threaded-regions.threads; default -1)
 #   install <name>                 binary from stdin into /opt/soulshale/bench/bin/<name>
 #   bots <loadbot args...>         runs bin/loadbot against 127.0.0.1 (stdin/stdout passed through)
 #                                  on the physical cores the 4c8g profile leaves free (all CPUs when none
@@ -963,7 +994,7 @@ target=${1:-}
 unit_of() {
     case $1 in
         soulshale) echo soulshale@30901.service ;;
-        paper | vanilla | pumpkin | velocity | soulshale-proxy) echo "$1-loadtest.service" ;;
+        paper | folia | vanilla | pumpkin | velocity | soulshale-proxy) echo "$1-loadtest.service" ;;
         *) echo "unknown target $1" >&2; exit 2 ;;
     esac
 }
@@ -979,6 +1010,7 @@ rcon_of() {
     case $1 in
         paper) echo 25576 ;;
         vanilla) echo 25578 ;;
+        folia) echo 25579 ;;
         *) echo "" ;;
     esac
 }
@@ -1145,8 +1177,9 @@ hw_profile() {
     local n
     case $1 in
         4c8g) n=4 mib=8192 ;;
+        10c8g) n=10 mib=8192 ;;
         1c1g) n=1 mib=1024 ;;
-        *) echo "unknown hardware profile $1 (4c8g, 1c1g)" >&2; exit 2 ;;
+        *) echo "unknown hardware profile $1 (4c8g, 10c8g, 1c1g)" >&2; exit 2 ;;
     esac
     cpus=$(cpu_layout server "$n")
     quota=$((n * 100))
@@ -1160,7 +1193,7 @@ bot_cpus() { cpu_layout bots; }
 case $cmd in
     props)
         case $target in
-            soulshale | paper | vanilla)
+            soulshale | paper | folia | vanilla)
                 props "$(dir_of "$target")/server.properties" "$(port_of "$target")" "$(rcon_of "$target")"
                 chown "$( [ "$target" = soulshale ] && echo soulshale || echo minecraft)": \
                     "$(dir_of "$target")/server.properties" "$(dir_of "$target")/eula.txt"
@@ -1172,7 +1205,7 @@ case $cmd in
         # The references take turns on 30900: one left running would answer the status ping of
         # the next one, which then cannot bind the port.
         if [ "$(port_of "$target")" = 30900 ]; then
-            for other in paper vanilla pumpkin velocity soulshale-proxy; do
+            for other in paper folia vanilla pumpkin velocity soulshale-proxy; do
                 stop_unit "$(unit_of "$other")"
             done
         fi
@@ -1442,6 +1475,23 @@ print(json.dumps({"chunks": n}))
             *) echo "usage: soulshale-bench chunky on <threads>|off" >&2; exit 2 ;;
         esac
         ;;
+    folia-threads)
+        threads=${target:?usage: soulshale-bench folia-threads <n>|default}
+        [ "$threads" = default ] && threads=-1
+        folia_global=/opt/folia-loadtest/config/paper-global.yml
+        # Folia writes its configuration on the first start.
+        if [ ! -e "$folia_global" ]; then
+            "$0" reset folia
+            systemctl start folia-loadtest.service
+            for _ in $(seq 600); do [ -e "$folia_global" ] && break; sleep 0.5; done
+            stop_unit folia-loadtest.service
+            rm -rf /opt/folia-loadtest/world*
+        fi
+        sed -i "/^threaded-regions:/,/^[a-z]/s/^  threads: .*/  threads: $threads/" "$folia_global"
+        chown minecraft:minecraft "$folia_global"
+        grep -q "^  threads: $threads\$" "$folia_global" \
+            || { echo "could not set threaded-regions.threads in $folia_global" >&2; exit 1; }
+        ;;
     install)
         case $target in
             soulshale-proxy | chunk_bench | loadbot) ;;
@@ -1485,6 +1535,7 @@ esac
 EOF
 "/usr/local/bin/soulshale-bench" props paper
 "/usr/local/bin/soulshale-bench" props vanilla
+"/usr/local/bin/soulshale-bench" props folia
 
 write_if_changed /usr/local/bin/soulshale-loadtest-monitor 755 <<'EOF'
 #!/usr/bin/env bash
@@ -1495,6 +1546,7 @@ write_if_changed /usr/local/bin/soulshale-loadtest-monitor 755 <<'EOF'
 #     <storage write bytes>                                  every second
 #   T <tick nanoseconds>                                     every tick (soulshale@<port>)
 #   Q <output of /tick query>                                every 5 s (paper/vanilla/pumpkin-loadtest)
+#   F <output of /tps>                                       every 5 s (folia-loadtest)
 # Installed by scripts/testserver/provision.sh.
 set -u
 unit=${1:?usage: soulshale-loadtest-monitor <unit>}
@@ -1505,6 +1557,12 @@ case $unit in
         port=${unit#soulshale@}
         port=${port%.service}
         tail -n 0 -F "/opt/soulshale/$port/tick.log" 2> /dev/null | sed -u 's/^/T /' &
+        ;;
+    folia-loadtest*)
+        # Folia has no tick query: its health report (TPS and MSPT per region) instead.
+        while sleep 5; do
+            echo "F $(paper-rcon --port 25579 tps 2> /dev/null | sed 's/\xc2\xa7.//g; s/\xa7.//g' | tr '\n' ' ')"
+        done &
         ;;
     paper-loadtest* | vanilla-loadtest*)
         rcon=25576

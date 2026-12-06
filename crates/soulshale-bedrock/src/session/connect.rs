@@ -63,6 +63,9 @@ impl Session {
             .chars()
             .take(32)
             .collect();
+        self.server_address = field(&verified.client_data, "ServerAddress")
+            .as_str()
+            .and_then(server_address);
         let text = |key: &str| -> String {
             field(&verified.client_data, key)
                 .as_str()
@@ -360,4 +363,47 @@ impl Session {
     }
 
     // ---- Java input ---------------------------------------------------------------------
+}
+
+/// `host:port` of the login data's `ServerAddress` (a host name, an IPv4 address or an IPv6
+/// address in brackets); `None` when it is not one.
+pub(super) fn server_address(text: &str) -> Option<(String, u16)> {
+    let (host, port) = text.rsplit_once(':')?;
+    let port = port.parse::<u16>().ok().filter(|p| *p != 0)?;
+    let host = host
+        .strip_prefix('[')
+        .and_then(|h| h.strip_suffix(']'))
+        .unwrap_or(host);
+    let valid = !host.is_empty()
+        && host.len() <= 253
+        && host
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | ':' | '_'));
+    valid.then(|| (host.to_owned(), port))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::server_address;
+
+    #[test]
+    fn server_address_of_the_login_data() {
+        let host = |h: &str, p: u16| Some((h.to_owned(), p));
+        assert_eq!(
+            server_address("play.example.org:19132"),
+            host("play.example.org", 19132)
+        );
+        assert_eq!(
+            server_address("203.0.113.7:19133"),
+            host("203.0.113.7", 19133)
+        );
+        assert_eq!(
+            server_address("[2001:db8::1]:19132"),
+            host("2001:db8::1", 19132)
+        );
+        assert_eq!(server_address("example.org"), None);
+        assert_eq!(server_address("example.org:0"), None);
+        assert_eq!(server_address(":19132"), None);
+        assert_eq!(server_address("bad host:19132"), None);
+    }
 }

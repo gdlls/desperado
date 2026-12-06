@@ -36,7 +36,7 @@ impl ScenarioWorld for GameWorld {
     /// tickets come back and `prepareLevels` runs the chunk system until their chunks are full.
     /// The game time is kept like `level.dat` keeps it.
     fn restart(&mut self) -> Result<(), String> {
-        if !self.names.is_empty() || !self.level.entities.players.is_empty() {
+        if !self.names.is_empty() || !self.level.entities.no_players() {
             return Err("scenarios with entities cannot restart".to_owned());
         }
         self.level.save(true);
@@ -236,9 +236,12 @@ impl ScenarioWorld for GameWorld {
     }
 
     fn entities(&self, min: BlockPos, max: BlockPos, out: &mut Vec<EntityObs>) {
-        let core = self.level.entities.store.columns();
-        for row in 0..core.id.len() {
-            let pos = core.pos[row];
+        let store = &self.level.entities.store;
+        for id in store.ids() {
+            let Some(e) = store.get(id) else {
+                continue;
+            };
+            let pos = e.pos();
             let block = BlockPos::new(
                 pos.x.floor() as i32,
                 pos.y.floor() as i32,
@@ -248,16 +251,16 @@ impl ScenarioWorld for GameWorld {
                 continue;
             }
             // A player moves by its client: its server-side motion is not part of the trace.
-            let v = if core.kind[row] == ids::PLAYER {
+            let v = if e.kind() == ids::PLAYER {
                 Vec3::ZERO
             } else {
-                core.velocity[row]
+                e.velocity()
             };
             out.push(EntityObs {
-                kind: core.kind[row].name().to_owned(),
+                kind: e.kind().name().to_owned(),
                 pos: [pos.x, pos.y, pos.z],
                 motion: [v.x, v.y, v.z],
-                detail: self.detail(row),
+                detail: self.detail(id),
             });
         }
     }

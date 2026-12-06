@@ -62,13 +62,24 @@ pub fn render() -> String {
          Every key of both files can also be set with an environment variable for one run \
          (it is not written to the files): `SOULSHALE_` plus the key in upper case, `-` \
          becomes `_` and `.` becomes `__`, e.g. `SOULSHALE_MAX_PLAYERS=50` or \
-         `SOULSHALE_PERFORMANCE__TICK__PARALLEL_DIMENSIONS=false`. Empty variables are \
-         ignored. `SOULSHALE_EULA=true` accepts the \
+         `SOULSHALE_PERFORMANCE__TICK__PARALLEL_DIMENSIONS=false`. A variable wins over the \
+         file, the file over the profile. Empty variables are ignored, and so is `default` for \
+         `SOULSHALE_PROFILE` and for keys with a fixed set of values: that is how the variables \
+         of hosting panels (the Pterodactyl eggs) let the files decide. Every start logs each \
+         key where a variable replaces a different value of a file (a warning when the \
+         variable only holds the default, as a panel may have filled in), and a change that \
+         an in-game command saves to `server.properties` (`/whitelist on`) warns when a \
+         variable will replace it again on the next start: clear the variable to let the file \
+         decide. With Bedrock on the Java port (`bedrock.port` = `server-port`, the eggs' \
+         default) Bedrock uses UDP there and the Java listener hands the Bedrock handshake \
+         (HTTP over TCP) on. `SOULSHALE_EULA=true` accepts the \
          [Minecraft EULA](https://aka.ms/MinecraftEULA). `SOULSHALE_LOG` sets the log level \
-         (`error` to `trace`, default `info`). The console shows colours (WARN yellow, ERROR \
-         red, `§` colour codes of chat, plugin messages and command output) on a terminal and \
-         in Pterodactyl's console, otherwise plain text; `SOULSHALE_COLOR=always` or `never` \
-         overrides that, and `NO_COLOR` turns colours off.\n\n\
+         (`error` to `trace`, default `info`). The console shows colours (time and thread dim, \
+         WARN yellow, ERROR red, the start, plugins, logins and the stop marked like the \
+         commands, `§` colour codes of chat, plugin messages and command output) on a terminal \
+         and in Pterodactyl's console, otherwise plain text; `logs/latest.log` is always plain. \
+         `SOULSHALE_COLOR=always` or `never` overrides that, `NO_COLOR` or `TERM=dumb` turns \
+         colours off, `FORCE_COLOR` or `CLICOLOR_FORCE` on (a panel that reads a pipe).\n\n\
          ## Profiles\n\n\
          `profile` in `soulshale.toml` presets every rule; single keys override it. The \
          default is `paper`; set `profile = \"vanilla\"` for the most exact Vanilla behaviour. \

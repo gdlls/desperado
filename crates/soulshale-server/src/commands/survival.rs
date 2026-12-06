@@ -169,14 +169,26 @@ pub(crate) fn time_set_marker(
     } else {
         format!("minecraft:{marker}")
     };
-    let (result, total) = {
+    let (result, before, mut total) = {
         let mut clocks = global.level.clocks();
+        let before = clocks.clocks.get(clock).map_or(0, |c| c.total_ticks);
         let result = clocks.move_to_marker(clock, &marker);
         (
             result,
+            before,
             clocks.clocks.get(clock).map_or(0, |c| c.total_ticks),
         )
     };
+    // Paper's `TimeSkipEvent` of the move: cancelled, the clock stays; changed, it moves by the
+    // plugin's amount.
+    if matches!(result, MoveResult::Moved) {
+        let moved = total.saturating_sub(before);
+        let skip = time_skip_event(source, global, moved).unwrap_or(0);
+        if skip != moved {
+            total = before.saturating_add(skip);
+            global.level.clocks().set_total_ticks(clock, total);
+        }
+    }
     // `ServerClockManager.modifyClock` sends the clock whatever the marker did.
     clock_changed(global, clock);
     match result {
@@ -372,9 +384,45 @@ pub(crate) fn weather(
     };
     let ticks =
         duration.or_else(|| (source.world == env.world).then(|| sample(range, env.level.random())));
+    let before = global.level.weather().clone();
     set_weather(global, kind, ticks);
+    weather_command_event(source, global, &before);
     source.send_success(global, Component::translatable(key, vec![]), true);
     duration.unwrap_or(-1)
+}
+
+/// Bukkit's `WeatherChangeEvent` and `ThunderChangeEvent` (cause `COMMAND`) of `weather`,
+/// fired after the change as Paper's `setRaining` and `setThundering` do: cancelled, the old
+/// weather comes back.
+fn weather_command_event(
+    source: &CommandSource,
+    global: &Global,
+    before: &soulshale_game::survival::weather::WeatherData,
+) {
+    if !global.plugins.wants(soulshale_abi::event::WEATHER_CHANGE) {
+        return;
+    }
+    let (raining, thundering) = {
+        let now = global.level.weather();
+        (now.raining, now.thundering)
+    };
+    if (raining, thundering) == (before.raining, before.thundering) {
+        return;
+    }
+    let mut ev = soulshale_game::hooks::Event {
+        cause: crate::survival::weather_code(raining, thundering),
+        extra: i64::from(crate::survival::weather_code(
+            before.raining,
+            before.thundering,
+        )),
+        value: i64::from(soulshale_abi::v2::events::weather_cause::COMMAND),
+        flags: crate::survival::thunder_bits(before.thundering, thundering),
+        ..soulshale_game::hooks::Event::new(soulshale_abi::event::WEATHER_CHANGE)
+    };
+    crate::plugins::fire_detached(global, source.world, &mut ev);
+    if ev.cancelled {
+        *global.level.weather() = before.clone();
+    }
 }
 
 /// `setWeatherParameters` as `/weather` sets them: `None` samples Vanilla's duration.
@@ -489,7 +537,7 @@ pub(crate) fn on_game_rule_changed(global: &Global, rule: Rule, value: i32) {
         for index in global.dimensions.worlds().map(|w| w.0) {
             global.run_in_world(crate::world::WorldId(index), move |w| {
                 let entities = w.entities();
-                for (id, player) in entities.players.iter() {
+                for (id, player) in entities.all_players() {
                     if let Some(e) = entities.store.get(id) {
                         player.connection.sink.send(
                             &soulshale_protocol::packets::play::clientbound::EntityEvent {

@@ -418,7 +418,7 @@ impl SessionRecording {
         let _ = session.out.flush();
         let tick = session.tick;
         let mut players = String::new();
-        for (id, player) in entities.players.iter() {
+        for (id, player) in entities.all_players() {
             let (Some(entity), Some(anonymous)) = (
                 entities.store.get(id),
                 session.players.iter().find(|p| p.0 == id).map(|p| &p.2),
@@ -485,7 +485,7 @@ impl SessionRecording {
     pub(crate) fn wants_start(&self, entities: &Entities) -> bool {
         self.dir.is_some()
             && self.session.is_none()
-            && entities.players.iter().any(|(_, p)| counts(p))
+            && entities.all_players().any(|(_, p)| counts(p))
     }
 
     /// Starts a session on the saved world `info` (the caller saved it with flush): copies its
@@ -520,8 +520,8 @@ impl SessionRecording {
             return;
         };
         session.leaves(entities);
-        let Entities { store, players, .. } = entities;
-        for (id, player) in players.iter_mut() {
+        let (store, parts) = entities.split_parts();
+        for (id, player) in parts.iter_mut().flat_map(|p| p.players.iter_mut()) {
             if session.players.iter().any(|p| p.0 == id) {
                 continue;
             }
@@ -705,7 +705,7 @@ impl SessionRecording {
             session.activity.moving_ticks += 1;
         }
         session.tick += 1;
-        let running = entities.players.iter().any(|(_, p)| counts(p));
+        let running = entities.all_players().any(|(_, p)| counts(p));
         if !running {
             let _ = session.out.flush();
             session.write_meta(true);
@@ -858,7 +858,7 @@ impl Session {
         let tick = self.tick;
         let mut gone = Vec::new();
         self.players.retain(|(id, _, anonymous)| {
-            let here = entities.players.iter().any(|(p, _)| p == *id);
+            let here = entities.all_players().any(|(p, _)| p == *id);
             if !here {
                 gone.push(format!("{{\"tick\":{tick},\"leave\":\"{anonymous}\"}}"));
             }
@@ -876,8 +876,7 @@ impl Session {
             return None;
         }
         let names: Vec<(&str, String)> = entities
-            .players
-            .iter()
+            .all_players()
             .map(|(id, p)| {
                 let anonymous = self
                     .players

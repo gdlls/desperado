@@ -283,6 +283,23 @@ impl v2::BlocksWrite for FakeWorld {
 }
 
 impl v2::WorldsRead for FakeWorld {
+    fn poi(
+        &self,
+        _: soulshale_abi::v2::WorldHandle,
+        _: soulshale_abi::BlockPos,
+        _: i32,
+        _: u32,
+        _: &mut dyn FnMut(&soulshale_abi::v2::worlds::PoiHit),
+    ) -> soulshale_plugin_host::v2::Result<()> {
+        Err(soulshale_plugin_host::v2::Error::unsupported())
+    }
+    fn clock(
+        &self,
+        _: soulshale_abi::v2::WorldHandle,
+        _: u32,
+    ) -> soulshale_plugin_host::v2::Result<soulshale_abi::v2::worlds::ClockInfo> {
+        Err(soulshale_plugin_host::v2::Error::unsupported())
+    }
     fn prop(
         &self,
         _: soulshale_abi::v2::WorldHandle,

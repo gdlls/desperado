@@ -79,6 +79,9 @@ pub enum SoulshaleOp {
     Restart,
     /// `soulshale restart cancel`.
     RestartCancel,
+    /// `soulshale restart update [<seconds> [<reason>]]`: a restart onto the new server
+    /// program waiting next to the running one.
+    RestartUpdate,
     /// `soulshale backup status`.
     BackupStatus,
     /// `soulshale backup [now] [<name>]`.

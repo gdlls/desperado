@@ -183,7 +183,7 @@ pub(crate) fn send_recipe_books(global: &Global) {
                 return;
             };
             let entities = w.entities_mut();
-            let ids: Vec<_> = entities.players.iter().map(|(id, _)| id).collect();
+            let ids: Vec<_> = entities.all_players().map(|(id, _)| id).collect();
             for id in ids {
                 if let Some(p) = entities.player(id) {
                     let (settings, book) = p.recipe_book.initial(&data.recipes.book);

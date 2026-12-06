@@ -282,11 +282,7 @@ pub fn start_spin_attack(
     item: ItemStack,
     index: usize,
 ) {
-    let Entities { store, players, .. } = ents;
-    let Some(mut entity) = store.get_mut(player) else {
-        return;
-    };
-    let Some(data) = players.get_mut(entity.as_ref().kind_row()) else {
+    let Some((mut entity, data)) = ents.player_entity_mut(player) else {
         return;
     };
     let swept = entity.as_ref().aabb();
@@ -312,8 +308,7 @@ pub fn tick_spin_attacks(
     cx: &mut MobContext,
 ) {
     let spinning: Vec<EntityId> = ents
-        .players
-        .iter()
+        .all_players()
         .filter(|(_, p)| p.survival.spin_attack.is_some())
         .map(|(id, _)| id)
         .collect();
@@ -341,6 +336,17 @@ pub fn tick_spin_attacks(
         let hit = found
             .into_iter()
             .find(|&e| ents.mob(e).is_some() || ents.player(e).is_some());
+        // Paper's `EntityAttemptSpinAttackEvent`: a cancelled one leaves the target and the
+        // spin as they are.
+        let hit = hit.filter(|&target| {
+            let all: &Entities = ents;
+            crate::gameplay_actions::allowed(
+                all,
+                crate::gameplay_actions::action::SPIN_ATTACK,
+                player,
+                |a| a.other_of(all, Some(target)),
+            )
+        });
         if let Some(target) = hit {
             // `doAutoAttackOnTouch`: `Player.attack(target)` with the riptide trident.
             crate::player::item_use::attack_entity(level, ents, env, cx, player, target);
@@ -352,11 +358,11 @@ pub fn tick_spin_attacks(
         } else if !any && spin.horizontal_collision {
             ticks = 0;
         }
-        let Entities { store, players, .. } = &mut *ents;
-        let Some(mut entity) = store.get_mut(player) else {
-            continue;
-        };
-        let Some(data) = players.get_mut(entity.as_ref().kind_row()) else {
+        if ticks <= 0 && ents.plugin_riptide(player) {
+            // The living flag a plugin set ends with the spin too.
+            ents.change_paper(player, |s| s.riptide = false);
+        }
+        let Some((mut entity, data)) = ents.player_entity_mut(player) else {
             continue;
         };
         if ticks <= 0 {

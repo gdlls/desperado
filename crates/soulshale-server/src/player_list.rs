@@ -413,6 +413,17 @@ impl PlayerList {
             .collect()
     }
 
+    /// `f` on an online player's entry, under the list's lock (`f` must not call back into the
+    /// list); `None` when the player is not online.
+    pub fn with<R>(&self, uuid: Uuid, f: impl FnOnce(&PlayerEntry) -> R) -> Option<R> {
+        self.lock().iter().find(|p| p.uuid == uuid).map(f)
+    }
+
+    /// The UUIDs of the online players.
+    pub fn uuids(&self) -> Vec<Uuid> {
+        self.lock().iter().map(|p| p.uuid).collect()
+    }
+
     /// The world an online player is in.
     pub fn world_of(&self, uuid: Uuid) -> Option<WorldId> {
         self.lock().iter().find(|p| p.uuid == uuid).map(|p| p.world)

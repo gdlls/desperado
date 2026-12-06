@@ -255,20 +255,18 @@ impl FanOut {
             return;
         }
         let threshold = entities
-            .players
-            .iter()
+            .all_players()
             .next()
             .and_then(|(_, player)| player.connection.sink.frame_threshold());
 
         // Viewer slots: the players of this world with their sinks.
         let sinks: Vec<&Arc<dyn PacketSink>> = entities
-            .players
-            .iter()
+            .all_players()
             .map(|(_, player)| &player.connection.sink)
             .collect();
         let viewers_n = sinks.len();
         self.slot_of.fill((0, u32::MAX));
-        for (slot, (id, _)) in entities.players.iter().enumerate() {
+        for (slot, (id, _)) in entities.all_players().enumerate() {
             let index = id.raw().index() as usize;
             if self.slot_of.len() <= index {
                 self.slot_of.resize(index + 1, (0, u32::MAX));
@@ -519,6 +517,25 @@ pub(crate) struct Arrival {
     pub(crate) spawn_at: Option<SpawnAt>,
 }
 
+impl Arrival {
+    /// A player the previous server process handed over (`restart.keep-players`): how long
+    /// the restart took for it. It joins without a join message.
+    pub(crate) fn resumed(&self) -> Option<std::time::Duration> {
+        self.details.as_ref().and_then(|d| d.resumed())
+    }
+}
+
+/// "<name> joined the game" with the player's display name.
+pub(crate) fn joined_message(
+    global: &crate::global::Global,
+    name: &str,
+    uuid: u128,
+) -> soulshale_protocol::text::Component {
+    soulshale_game::player::join::joined_message(crate::scoreboard::display_name(
+        global, name, uuid,
+    ))
+}
+
 /// The players' side of a world.
 pub(crate) struct WorldPlayers {
     pub(crate) level: LevelInfo,
@@ -547,6 +564,8 @@ pub(crate) struct WorldPlayers {
     /// The collisions of the players' moves, worked out ahead on the tick phase threads (by
     /// player row; empty while the packets are handled on one thread).
     moves_ahead: Vec<soulshale_game::player::movement::MovesAhead>,
+    /// The structure lookups of the advancement checks, kept from tick to tick.
+    structures: crate::progress::StructureCaches,
 }
 
 fn chunk_of(pos: Vec3) -> ChunkPos {
@@ -569,6 +588,7 @@ impl WorldPlayers {
             respawns: Vec::new(),
             dirty_attributes: Vec::new(),
             moves_ahead: Vec::new(),
+            structures: crate::progress::StructureCaches::default(),
             recording: crate::session_recording::SessionRecording::default(),
             waypoints: crate::waypoints::Waypoints::default(),
         }
@@ -608,8 +628,7 @@ impl WorldPlayers {
         }
         let operators = level
             .entities
-            .players
-            .iter()
+            .all_players()
             .map(|(id, _)| id)
             .filter(|&id| {
                 level
@@ -627,7 +646,7 @@ impl WorldPlayers {
 
     /// The player part of the entity tick (`ServerPlayer.tick`).
     pub(crate) fn tick_entities(&mut self, entities: &mut Entities) {
-        for (_, player) in entities.players.iter_mut() {
+        for (_, player) in entities.all_players_mut() {
             player.connection.movement.tick_client_load_timeout();
         }
         crate::spectator::tick(entities);
@@ -641,8 +660,7 @@ impl WorldPlayers {
         compute: &Compute,
     ) {
         let mut players: Vec<(_, &dyn PacketSink)> = entities
-            .players
-            .iter_mut()
+            .all_players_mut()
             .map(|(_, player)| {
                 let connection = &mut player.connection;
                 (&mut connection.chunks, connection.sink.as_ref())
@@ -714,8 +732,9 @@ impl WorldPlayers {
 
 /// The keys of a player data file that only exist for some live states: dropped before the
 /// live state is written, so a stale value never stays.
-const LIVE_KEYS: [&str; 16] = [
+const LIVE_KEYS: [&str; 17] = [
     "Tags",
+    "equipment",
     PERSISTENT_DATA,
     "previousPlayerGameType",
     "LastDeathLocation",

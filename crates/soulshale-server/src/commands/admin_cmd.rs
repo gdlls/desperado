@@ -40,8 +40,8 @@ pub(crate) fn run(
         | SoulshaleOp::MaintenanceOn
         | SoulshaleOp::MaintenanceKick
         | SoulshaleOp::MaintenanceOff => maintenance_cmd(op, parsed, source, global),
-        SoulshaleOp::Restart | SoulshaleOp::RestartCancel => {
-            restart_cmd(op, parsed, source, global)
+        SoulshaleOp::Restart | SoulshaleOp::RestartCancel | SoulshaleOp::RestartUpdate => {
+            super::restart_cmd::run(op, parsed, source, global)
         }
         SoulshaleOp::BackupNow
         | SoulshaleOp::BackupStatus
@@ -244,7 +244,7 @@ fn world_facts(w: &mut crate::world::ServerWorld) -> WorldFacts {
         chunks: level.chunks.loaded(),
         full_chunks: level.chunks.full(),
         entities: level.entities.store.len(),
-        players: level.entities.players.len(),
+        players: level.entities.player_count(),
         center: (
             soulshale_base::math::floor(level.border.center_x()),
             soulshale_base::math::floor(level.border.center_z()),
@@ -498,60 +498,6 @@ fn maintenance_cmd(
             maintenance::Outcome::Changed(_) => {
                 style::success(t("maintenance.disabled", "Maintenance mode is off", vec![]))
             }
-        };
-        reply(source, line);
-    })
-}
-
-/// `soulshale restart [<seconds> [<reason>]]` and `soulshale restart cancel`.
-fn restart_cmd(
-    op: SoulshaleOp,
-    parsed: &Parsed<CommandId>,
-    source: &CommandSource,
-    global: &Global,
-) -> Result<i32, CommandError> {
-    if op == SoulshaleOp::RestartCancel {
-        return on_server(global, source, |server, source| {
-            let line = match restart::cancel(server.global()) {
-                Some(_) => {
-                    style::success(t("restart.cancelled", "The restart was cancelled", vec![]))
-                }
-                None => style::error(t("restart.none", "No restart is scheduled", vec![])),
-            };
-            reply(source, line);
-        });
-    }
-    let seconds = parsed.args.int("seconds").copied();
-    let reason = parsed.args.string("reason").cloned().unwrap_or_default();
-    on_server(global, source, move |server, source| {
-        let seconds = seconds.map_or_else(
-            || u64::from(server.config().server.restart.countdown),
-            |s| u64::try_from(s).unwrap_or(0),
-        );
-        let line = if restart::schedule(server.global(), seconds, &reason) {
-            style::hover(
-                style::success(t(
-                    "restart.scheduled",
-                    "The server restarts in %s",
-                    vec![value(restart::duration_text(seconds))],
-                )),
-                Component::text(format!(
-                    "Exit code: {}",
-                    server.config().server.restart.exit_code
-                )),
-            )
-            .append(Component::text(" "))
-            .append(style::button(
-                Component::text("Cancel"),
-                Component::text("/soulshale restart cancel"),
-                ClickEvent::RunCommand("/soulshale restart cancel".to_owned()),
-            ))
-        } else {
-            style::error(t(
-                "restart.prevented",
-                "A plugin prevented the restart",
-                vec![],
-            ))
         };
         reply(source, line);
     })

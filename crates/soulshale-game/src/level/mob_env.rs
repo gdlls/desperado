@@ -97,6 +97,9 @@ fn apply(level: &mut Level, out: Vec<Effect>, mut cx: MobContext) {
                     level.output().nearby_packets.push((pos, 160.0, packet));
                 }
             }
+            Effect::TrackingAt { pos, packet, .. } => {
+                level.output().nearby_packets.push((pos, 160.0, packet));
+            }
             Effect::Nearby {
                 pos, range, packet, ..
             } => level.output().nearby_packets.push((pos, range, packet)),
@@ -120,7 +123,7 @@ fn apply(level: &mut Level, out: Vec<Effect>, mut cx: MobContext) {
                 );
                 level.spawned(id, soulshale_abi::spawn_reason::DEFAULT, 0);
             }
-            Effect::Experience { pos, amount } => level.output().experience.push((pos, amount)),
+            Effect::Experience { pos, amount, .. } => level.output().experience.push((pos, amount)),
             Effect::GameEvent {
                 event,
                 pos,
@@ -136,7 +139,5 @@ fn apply(level: &mut Level, out: Vec<Effect>, mut cx: MobContext) {
             action.apply_to_level(level);
         }
     }
-    for id in std::mem::take(&mut cx.discarded) {
-        level.entities.despawn(id);
-    }
+    cx.despawn_removed(&mut level.entities);
 }

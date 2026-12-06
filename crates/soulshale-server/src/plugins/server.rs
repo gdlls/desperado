@@ -419,6 +419,15 @@ impl ServerGlobal for Services {
         crate::packs::reload(&global, ids, source);
         Ok(())
     }
+
+    fn next_entity_id(&self, _caller: &Caller<'_>) -> Result<i32> {
+        Ok(self.live()?.network_ids.next().0)
+    }
+
+    fn frozen_ticks_to_run(&self, _caller: &Caller<'_>) -> Result<i32> {
+        let steps = self.live()?.tick_rate().frozen_ticks_to_run();
+        Ok(i32::try_from(steps).unwrap_or(i32::MAX))
+    }
 }
 
 /// Runs `task` on the global owner with the next tick.

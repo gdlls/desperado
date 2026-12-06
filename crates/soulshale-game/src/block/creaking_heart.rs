@@ -342,23 +342,7 @@ pub fn server_tick(level: &mut Level, pos: BlockPos, state: BlockState) {
             && nearest_player_near(level, pos)
             && let Some(id) = spawn_protector(level, pos)
         {
-            let uuid = level.entities.store.get(id).map_or(0, |e| e.uuid());
-            if let Some(h) = heart_mut(level, pos) {
-                h.creaking = Some(Link {
-                    uuid,
-                    entity: Some(id),
-                });
-            }
-            level.block_entities.touch(pos.chunk());
-            creaking_sound(level, id, "minecraft:entity.creaking.spawn");
-            level.play_block_sound(
-                None,
-                pos,
-                sound_id("block.creaking_heart.spawn"),
-                SOUND_BLOCKS,
-                1.0,
-                1.0,
-            );
+            bind_spawned(level, pos, id);
         }
     } else if let Some(id) = protector(level, pos) {
         let persistent = level.entities.mob(id).is_some_and(|m| m.persistent);
@@ -369,6 +353,84 @@ pub fn server_tick(level: &mut Level, pos: BlockPos, state: BlockState) {
             remove_protector(level, pos, None);
         }
     }
+}
+
+/// A creaking `spawnProtector` added becomes the heart's (`setCreakingInfo`), with the spawn
+/// sounds.
+fn bind_spawned(level: &mut Level, pos: BlockPos, id: EntityId) {
+    let uuid = level.entities.store.get(id).map_or(0, |e| e.uuid());
+    if let Some(h) = heart_mut(level, pos) {
+        h.creaking = Some(Link {
+            uuid,
+            entity: Some(id),
+        });
+    }
+    level.block_entities.touch(pos.chunk());
+    creaking_sound(level, id, "minecraft:entity.creaking.spawn");
+    level.play_block_sound(
+        None,
+        pos,
+        sound_id("block.creaking_heart.spawn"),
+        SOUND_BLOCKS,
+        1.0,
+        1.0,
+    );
+}
+
+/// The UUID of the creaking the heart at `pos` knows (`creakingInfo`); `None` for a block
+/// that is no creaking heart.
+pub fn creaking_of(level: &Level, pos: BlockPos) -> Option<Option<u128>> {
+    heart(level, pos).map(|h| h.creaking.map(|l| l.uuid))
+}
+
+/// Binds the creaking `id` to the heart at `pos` (Paper's `setCreaking`: `setCreakingInfo`,
+/// the creaking's home becomes the heart), `None` forgets the old one (`clearCreakingInfo`).
+/// False for a block that is no creaking heart or an entity that is no creaking.
+pub fn set_creaking(level: &mut Level, pos: BlockPos, id: Option<EntityId>) -> bool {
+    if heart(level, pos).is_none() {
+        return false;
+    }
+    let link = match id {
+        Some(id) => {
+            let Some(m) = level.entities.mob_mut(id) else {
+                return false;
+            };
+            if m.kind != Kind::Creaking {
+                return false;
+            }
+            creaking::set_transient(m, pos);
+            let uuid = level.entities.store.get(id).map_or(0, |e| e.uuid());
+            Some(Link {
+                uuid,
+                entity: Some(id),
+            })
+        }
+        None => None,
+    };
+    if let Some(h) = heart_mut(level, pos) {
+        h.creaking = link;
+        h.ticks_existed = 0;
+    }
+    level.block_entities.touch(pos.chunk());
+    true
+}
+
+/// Paper's `spawnCreaking`: `spawnProtector` now, the creaking bound to the heart. `None` for
+/// a block that is no creaking heart, `Some(None)` when none could spawn.
+pub fn spawn_creaking(level: &mut Level, pos: BlockPos) -> Option<Option<EntityId>> {
+    heart(level, pos)?;
+    let id = spawn_protector(level, pos);
+    if let Some(id) = id {
+        bind_spawned(level, pos, id);
+    }
+    Some(id)
+}
+
+/// Paper's `spreadResin`: one resin clump around the heart at `pos`. `None` for a block that
+/// is no creaking heart, `Some(None)` when it went nowhere.
+pub fn plugin_spread_resin(level: &mut Level, pos: BlockPos) -> Option<Option<BlockPos>> {
+    heart(level, pos)?;
+    Some(spread_resin(level, pos))
 }
 
 /// The hurt effect of the last player hit: trail particles and the heart's sound wandering
@@ -442,7 +504,7 @@ fn update_creaking_state(level: &Level, state: BlockState, pos: BlockPos) -> Blo
 fn nearest_player_near(level: &Level, pos: BlockPos) -> bool {
     let at = Vec3::new(f64::from(pos.x), f64::from(pos.y), f64::from(pos.z));
     let range = PLAYER_DETECTION_RANGE * PLAYER_DETECTION_RANGE;
-    level.entities.players.iter().any(|(id, p)| {
+    level.entities.all_players().any(|(id, p)| {
         !p.unseen()
             && level
                 .entities

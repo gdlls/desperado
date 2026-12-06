@@ -337,6 +337,17 @@ rules! {
             /// Edge of a tile in chunks. Smaller tiles balance better over the cores, larger
             /// ones cost less bookkeeping.
             tile_size: u8 = "tile-size", Performance, range = [8, 32], vanilla = 16;
+            /// Also ticks the entities per tile on several cores (needs `enabled`). Mobs well
+            /// inside a tile tick in parallel, each tile on its own copy of the tick's state;
+            /// mobs near a tile edge, riding, leashed or of kinds that act beyond their
+            /// surroundings (villagers, raiders, bosses, endermen, tamed animals, …), and all
+            /// other entities tick serially afterwards in Vanilla's order. Only while every
+            /// plugin with an event handler is region-safe; otherwise the entities tick
+            /// serially. Deviations: the parallel mobs tick before the serial ones and tile by
+            /// tile instead of in the world's order; they draw random numbers per tile; their
+            /// block changes and sounds apply after all tiles ticked; a mob does not see
+            /// entities of another tile. `false` keeps the serial entity tick at no cost.
+            entities: bool = "entities", Performance, vanilla = false;
         }
         /// World simulation: scheduled ticks, neighbour updates and light after block changes.
         /// Work over a budget waits for the next tick.

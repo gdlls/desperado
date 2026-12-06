@@ -43,7 +43,7 @@ pub const PROXY_VANISH_CHANNEL: &str = "soulshale:proxy_vanish";
 pub use auth::{
     AuthResult, Authenticator, KeyPair, SessionServer, is_valid_player_name, off_io, server_hash,
 };
-pub use config::{IdleHook, NetConfig, RateLimit, ResourcePackInfo};
+pub use config::{HttpReceiver, HttpSender, IdleHook, NetConfig, RateLimit, ResourcePackInfo};
 pub use configuration::{ConfigurationData, json_to_nbt, network_tags};
 pub use conn::rand_bytes;
 pub use connections::{ConnectionError, Connections};
@@ -55,7 +55,7 @@ pub use player::{ClientDetails, Injector, Joined, Latency, LoginCheck};
 pub use soulshale_protocol::{Inbound, SharedPacket};
 pub use status::{StatusCache, StatusInfo};
 
-use soulshale_protocol::text::Component;
+use soulshale_protocol::text::{Component, style};
 use soulshale_protocol::types::{GameProfile, Uuid};
 use std::net::SocketAddr;
 
@@ -109,6 +109,8 @@ pub(crate) struct Shared {
     /// `handed`, the others are kicked with this message.
     pub(crate) detach: tokio::sync::watch::Sender<Option<Component>>,
     pub(crate) handed: std::sync::Mutex<Vec<handover::Handed>>,
+    /// Players a previous server process handed over that have not joined (or left) yet.
+    pub(crate) adopting: std::sync::atomic::AtomicUsize,
     /// Connections in play (their [`Conn`](conn::Conn) has not ended yet).
     pub(crate) in_play: std::sync::atomic::AtomicUsize,
 }
@@ -271,6 +273,49 @@ pub struct Network {
     listener: std::os::fd::OwnedFd,
 }
 
+/// The players a server took over from the previous process ([`Network::adopt`]) while it
+/// starts: dropped before [`Adoption::finish`] (the start failed), it disconnects those that
+/// have not joined yet with a message instead of closing their connections.
+pub struct Adoption {
+    shared: Option<Arc<Shared>>,
+    runtime: tokio::runtime::Handle,
+}
+
+impl std::fmt::Debug for Adoption {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Adoption").finish_non_exhaustive()
+    }
+}
+
+impl Adoption {
+    /// The server started (or stops normally): nothing more to do.
+    pub fn finish(mut self) {
+        self.shared = None;
+    }
+}
+
+impl Drop for Adoption {
+    fn drop(&mut self) {
+        let Some(shared) = self.shared.take() else {
+            return;
+        };
+        if shared.adopting.load(std::sync::atomic::Ordering::Acquire) == 0 {
+            return;
+        }
+        shared.detach.send_replace(Some(handover::failed_message()));
+        self.runtime.block_on(async move {
+            let started = tokio::time::Instant::now();
+            while shared.adopting.load(std::sync::atomic::Ordering::Acquire) > 0
+                && started.elapsed() < std::time::Duration::from_secs(2)
+            {
+                tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+            }
+            // The writers send the `disconnect` after the connection ended.
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        });
+    }
+}
+
 /// A listening socket and maybe a first connection that an earlier server of this process
 /// handed over (sleep mode): nothing of the connection has been read yet.
 #[derive(Debug)]
@@ -378,6 +423,7 @@ impl Network {
             connections: Connections::default(),
             detach: tokio::sync::watch::Sender::new(None),
             handed: std::sync::Mutex::new(Vec::new()),
+            adopting: std::sync::atomic::AtomicUsize::new(0),
             in_play: std::sync::atomic::AtomicUsize::new(0),
             config,
         });
@@ -413,7 +459,7 @@ impl Network {
         let accept = runtime
             .spawn(accept_loop(listener, Arc::clone(&shared)))
             .abort_handle();
-        log::info!("Listening on {local_addr}");
+        log::info!("Listening on {}", style::console(style::VALUE, local_addr));
         Ok((
             Self {
                 runtime,
@@ -527,17 +573,23 @@ impl Network {
     /// Takes over the players a previous server process handed over
     /// ([`handover::Package::inherited`]); its listening socket goes to
     /// [`Network::start_inherited`].
-    pub fn adopt(&self, package: handover::Package) {
-        if package.connections.is_empty() {
-            return;
+    /// The returned guard disconnects the players that have not joined yet with a message
+    /// if it is dropped (the server failed to start); [`Adoption::finish`] ends it.
+    pub fn adopt(&self, mut package: handover::Package) -> Adoption {
+        let connections = std::mem::take(&mut package.connections);
+        if !connections.is_empty() {
+            log::info!(
+                "Taking over {} players from the previous server process",
+                connections.len()
+            );
+            let _runtime = self.runtime.enter();
+            for handed in connections {
+                conn::adopt(&self.shared, handed, package.started);
+            }
         }
-        log::info!(
-            "Taking over {} players from the previous server process",
-            package.connections.len()
-        );
-        let _runtime = self.runtime.enter();
-        for handed in package.connections {
-            conn::adopt(&self.shared, handed);
+        Adoption {
+            shared: Some(Arc::clone(&self.shared)),
+            runtime: self.runtime.handle().clone(),
         }
     }
 
@@ -555,6 +607,7 @@ impl Network {
             .map(std::net::TcpListener::from);
         #[cfg(not(unix))]
         let listener = None;
+        let started = conn::unix_millis();
         self.shared.detach.send_replace(Some(message));
         let shared = Arc::clone(&self.shared);
         self.runtime.block_on(async move {
@@ -575,6 +628,8 @@ impl Network {
         handover::Package {
             listener,
             connections,
+            started,
+            bedrock: None,
         }
     }
 
@@ -691,6 +746,78 @@ fn serve(socket: tokio::net::TcpStream, addr: SocketAddr, shared: &Arc<Shared>) 
         // reading anything.
         return;
     };
-    let (read, out) = open_tcp(shared, socket, addr, guard.slot());
-    tokio::spawn(conn::Conn::tcp(Arc::clone(shared), addr, read, out, guard).run());
+    let Some(http) = shared.config.http.clone() else {
+        let (read, out) = open_tcp(shared, socket, addr, guard.slot());
+        tokio::spawn(conn::Conn::tcp(Arc::clone(shared), addr, read, out, guard).run());
+        return;
+    };
+    let shared = Arc::clone(shared);
+    tokio::spawn(async move {
+        if starts_with_http(&socket, shared.config.status_timeout).await {
+            // Over the HTTP listener's own limits; the Java slot is free again.
+            drop(guard);
+            if let Ok(socket) = socket.into_std() {
+                let _ = http.try_send((socket, addr));
+            }
+            return;
+        }
+        let (read, out) = open_tcp(&shared, socket, addr, guard.slot());
+        conn::Conn::tcp(Arc::clone(&shared), addr, read, out, guard)
+            .run()
+            .await;
+    });
+}
+
+/// Whether a connection starts with `GET ` or `POST`, without reading it. No Minecraft
+/// connection does: its second byte would be packet id 0x45 or 0x4f of the handshake (0x00) or
+/// of the legacy ping (0xfe). A client that sends nothing in time is left to the Minecraft
+/// timeouts.
+async fn starts_with_http(socket: &tokio::net::TcpStream, wait: std::time::Duration) -> bool {
+    let sniff = async {
+        let mut head = [0u8; 2];
+        loop {
+            match socket.peek(&mut head).await {
+                Ok(n) if n >= 2 => return matches!(&head, b"GE" | b"PO"),
+                Ok(1) if matches!(head[0], b'G' | b'P') => {
+                    // The second byte is still on its way.
+                    tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+                }
+                _ => return false,
+            }
+        }
+    };
+    tokio::time::timeout(wait, sniff).await.unwrap_or(false)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use tokio::io::AsyncWriteExt;
+
+    /// What a client sends first, and whether the game port hands it to [`NetConfig::http`].
+    #[tokio::test]
+    async fn http_is_told_apart_from_minecraft() {
+        let cases: [(&[u8], bool); 5] = [
+            (b"GET /v1/join HTTP/1.1\r\n", true),
+            (b"POST /v1/join/1 HTTP/1.1\r\n", true),
+            // A handshake of length 71 ('G') and the legacy ping.
+            (&[0x47, 0x00, 0xff, 0x05], false),
+            (&[0xfe, 0x01, 0xfa], false),
+            (b"PROXY TCP4 ", false),
+        ];
+        for (first, http) in cases {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let mut client = tokio::net::TcpStream::connect(listener.local_addr().unwrap())
+                .await
+                .unwrap();
+            let (server, _) = listener.accept().await.unwrap();
+            client.write_all(first).await.unwrap();
+            assert_eq!(
+                super::starts_with_http(&server, Duration::from_secs(5)).await,
+                http,
+                "{first:?}"
+            );
+        }
+    }
 }

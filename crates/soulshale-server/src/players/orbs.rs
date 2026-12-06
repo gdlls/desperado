@@ -31,16 +31,23 @@ pub(super) fn touch_orb(
     if survival.take_xp_delay != 0 {
         return;
     }
-    // Paper's `PlayerPickupExperienceEvent`: cancelled, the orb stays.
-    if !soulshale_game::gameplay_actions::allowed(
+    // Paper's `PlayerPickupExperienceEvent`: cancelled, the orb stays; then the cooldown
+    // (`PlayerExpCooldownChangeEvent`, which a plugin may change).
+    let fired = soulshale_game::gameplay_actions::fire(
         &level.entities,
         soulshale_game::gameplay_actions::action::PICKUP_EXPERIENCE,
         id,
-        |a| a.other_of(&level.entities, Some(orb)),
-    ) {
+        |a| {
+            a.other_of(&level.entities, Some(orb))
+                .value(i64::from(orbs::TAKE_XP_DELAY))
+        },
+    );
+    if fired.as_ref().is_some_and(|f| f.cancelled) {
         return;
     }
-    survival.take_xp_delay = orbs::TAKE_XP_DELAY;
+    survival.take_xp_delay = fired.map_or(orbs::TAKE_XP_DELAY, |f| {
+        i32::try_from(f.value.max(0)).unwrap_or(i32::MAX)
+    });
     let random = &mut survival.random;
     let Some(value) = orbs::take(&mut level.entities, orb) else {
         return;

@@ -24,6 +24,9 @@ use crate::{GlobalWorlds, Inner, Plugin, SendPtr};
 
 /// A stop-the-world task slower than this is logged as a warning.
 const SLOW_EXCLUSIVE: Duration = Duration::from_millis(50);
+/// After a plugin's slow stop-the-world task is logged, its further ones are counted for this
+/// long and logged as one line (#763).
+const SLOW_REPORT: Duration = Duration::from_secs(30);
 
 thread_local! {
     /// Set while a background task runs on this thread.
@@ -248,6 +251,17 @@ pub(crate) struct Tasks {
     cancelled_count: AtomicUsize,
     /// Tasks that run once their chunk request ended, by task id ([`Tasks::request_chunk`]).
     chunk_requests: Mutex<HashMap<u64, Task>>,
+    /// Slow stop-the-world tasks per plugin id since its last warning ([`SLOW_REPORT`]).
+    slow: Mutex<HashMap<String, SlowTasks>>,
+}
+
+/// A plugin's slow stop-the-world tasks since its last warning.
+#[derive(Debug)]
+struct SlowTasks {
+    since: Instant,
+    count: u32,
+    longest: Duration,
+    total: Duration,
 }
 
 /// Frees a task's user data through the plugin.
@@ -413,6 +427,7 @@ impl Tasks {
             let ran = run_with(inner, &task, task.run, None);
             self.finish(inner, task, Queue::Global, tick, ran);
         }
+        self.report_slow(false);
         let mut lent = false;
         for task in self.take_due(Queue::Exclusive, tick) {
             if !lent {
@@ -424,13 +439,73 @@ impl Tasks {
                     let start = Instant::now();
                     let mut ctx = CallCtx::global(worlds, &plugin);
                     let ran = call_task(&plugin, &task, task.run, &mut ctx);
-                    log_exclusive(&plugin, start.elapsed());
+                    self.log_exclusive(&plugin, start.elapsed());
                     ran
                 }
                 None => status::NOT_FOUND,
             };
             self.finish(inner, task, Queue::Exclusive, tick, ran);
         }
+    }
+
+    /// Logs a slow stop-the-world task: a plugin's first at once, its further ones within
+    /// [`SLOW_REPORT`] as one line when that ends, so a plugin that stalls the server often
+    /// does not flood the console.
+    fn log_exclusive(&self, plugin: &Plugin, took: Duration) {
+        if took < SLOW_EXCLUSIVE {
+            log::trace!(
+                "Plugin {} stopped every world for {} µs (an exclusive task)",
+                plugin.id(),
+                took.as_micros()
+            );
+            return;
+        }
+        let mut slow = self.slow.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(seen) = slow.get_mut(plugin.id()) {
+            seen.count += 1;
+            seen.longest = seen.longest.max(took);
+            seen.total += took;
+            return;
+        }
+        log::warn!(
+            "Plugin {} stopped every world for {} ms (an exclusive task); further ones within \
+             {} s are counted",
+            plugin.id(),
+            took.as_millis(),
+            SLOW_REPORT.as_secs()
+        );
+        slow.insert(
+            plugin.id().to_owned(),
+            SlowTasks {
+                since: Instant::now(),
+                count: 0,
+                longest: Duration::ZERO,
+                total: Duration::ZERO,
+            },
+        );
+    }
+
+    /// Logs the counted slow stop-the-world tasks of every plugin whose [`SLOW_REPORT`] ended
+    /// (`all`: also the running ones, when the server stops).
+    pub(crate) fn report_slow(&self, all: bool) {
+        let mut slow = self.slow.lock().unwrap_or_else(PoisonError::into_inner);
+        if slow.is_empty() {
+            return;
+        }
+        slow.retain(|plugin, seen| {
+            let ended = all || seen.since.elapsed() >= SLOW_REPORT;
+            if ended && seen.count > 0 {
+                log::warn!(
+                    "Plugin {plugin} stopped every world {} more times in {} s (exclusive \
+                     tasks): {} ms in total, the longest {} ms",
+                    seen.count,
+                    seen.since.elapsed().as_secs(),
+                    seen.total.as_millis(),
+                    seen.longest.as_millis()
+                );
+            }
+            !ended
+        });
     }
 
     pub(crate) fn run_world(&self, inner: &Inner, world: &mut dyn crate::v2::World, tick: u64) {
@@ -576,22 +651,6 @@ impl Tasks {
 }
 
 /// Logs a stop-the-world task: a warning when it held the worlds long.
-fn log_exclusive(plugin: &Plugin, took: Duration) {
-    if took >= SLOW_EXCLUSIVE {
-        log::warn!(
-            "Plugin {} stopped every world for {} ms (an exclusive task)",
-            plugin.id(),
-            took.as_millis()
-        );
-    } else {
-        log::trace!(
-            "Plugin {} stopped every world for {} µs (an exclusive task)",
-            plugin.id(),
-            took.as_micros()
-        );
-    }
-}
-
 /// Runs one of a task's functions (`run` or `retired`).
 fn run_with(
     inner: &Inner,

@@ -1425,7 +1425,7 @@ mod tests {
         // Every third copper golem holds the chest open; some name it as the second half of a
         // double chest, which counts too.
         let mut golems = 0;
-        for (_, m) in level.entities.mobs.iter_mut() {
+        for (_, m) in level.entities.all_mobs_mut() {
             if m.kind != Kind::CopperGolem {
                 continue;
             }
@@ -1442,7 +1442,7 @@ mod tests {
         assert!(golems > 100, "{golems} copper golems");
         let area = viewer_box(chest);
         let mut expected = 0;
-        for (id, m) in level.entities.mobs.iter() {
+        for (id, m) in level.entities.all_mobs() {
             if m.kind != Kind::CopperGolem {
                 continue;
             }

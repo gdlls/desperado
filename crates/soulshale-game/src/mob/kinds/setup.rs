@@ -363,7 +363,7 @@ pub fn zombie_chicken_jockey(m: &mut MobData, ctx: &mut fam::SpawnContext<'_>) {
             ents.store.for_each_in(&area, false, |id| {
                 if found.is_none()
                     && ents.mob(id).is_some_and(|c| c.kind == Kind::Chicken)
-                    && ents.riding.passengers_of(id).is_empty()
+                    && ents.passengers_of(id).is_empty()
                 {
                     found = Some(id);
                 }

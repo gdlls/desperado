@@ -108,7 +108,7 @@ fn float_in_liquid_while_ridden(t: &mut Tick<'_, '_>) {
         kind,
         Kind::Horse | Kind::ZombieHorse | Kind::Mule | Kind::Donkey | Kind::Camel | Kind::CamelHusk
     ));
-    if !floats || t.ents.riding.passengers_of(t.id).is_empty() {
+    if !floats || t.ents.passengers_of(t.id).is_empty() {
         return;
     }
     if t.mob_ref().fluids.water_height > fluid_jump_threshold(t) {
@@ -333,6 +333,30 @@ fn fluid_falling_adjusted(gravity: f64, falling: bool, movement: Vec3) -> Vec3 {
     Vec3::new(movement.x, y, movement.z)
 }
 
+/// Bukkit's `VehicleBlockCollisionEvent` (fired in `Entity.move`) of the mobs Bukkit counts as
+/// vehicles (pigs, striders, horses and their kin, camels, happy ghasts, nautiluses) that ran
+/// into a block sideways.
+fn vehicle_block_collision(t: &mut Tick<'_, '_>, delta: Vec3, movement: Vec3) {
+    use crate::mob::Kind;
+    let kind = t.mob_ref().kind;
+    if !(kind.is_abstract_horse()
+        || matches!(
+            kind,
+            Kind::Pig | Kind::Strider | Kind::HappyGhast | Kind::Nautilus | Kind::ZombieNautilus
+        ))
+    {
+        return;
+    }
+    let Some(hooks) = t
+        .ents
+        .hooks_for(soulshale_abi::v2::events::event::VEHICLE_BLOCK_COLLISION)
+    else {
+        return;
+    };
+    let pos = t.pos();
+    crate::minecart::hooks::block_collision(&*hooks, t.level, t.ents, t.id, pos, delta, movement);
+}
+
 /// The part of `Entity.move` after the mover's own adjustments: collide, move, the collision
 /// flags, fall damage, restitution, step effects and the block speed factor.
 pub(super) fn move_and_collide(t: &mut Tick<'_, '_>, delta: Vec3) {
@@ -391,6 +415,9 @@ pub(super) fn move_and_collide(t: &mut Tick<'_, '_>, delta: Vec3) {
     let z_collision = !java_equal(delta.z, movement.z);
     let horizontal = x_collision || z_collision;
     t.mob().horizontal_collision = horizontal;
+    if horizontal {
+        vehicle_block_collision(t, delta, movement);
+    }
     let moved_vertically = delta.y.abs() > 0.0;
     let mut vertical = t.mob_ref().vertical_collision;
     // `isLocalInstanceAuthoritative`: always, unless a player steers the mob.

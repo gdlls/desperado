@@ -79,6 +79,9 @@ pub struct PaperState {
     /// Paper's `frictionState`: `None` Vanilla's friction, `Some(false)` none, `Some(true)`
     /// the ground friction also in the air.
     pub friction: Option<bool>,
+    /// More of Paper's state (entities 2.13): wandering traders, withers, bees, cubes,
+    /// falling blocks, phantoms and piglins.
+    pub more: crate::paper_more::PaperMore,
 }
 
 /// The speed and motion factors Bukkit adds to a minecart; the default is Vanilla's.
@@ -129,6 +132,7 @@ impl Default for PaperState {
             burns_in_day: true,
             affects_spawning: true,
             friction: None,
+            more: crate::paper_more::PaperMore::default(),
         }
     }
 }
@@ -157,13 +161,19 @@ impl Entities {
         self.paper(id).and_then(|s| s.friction)
     }
 
+    /// Whether no entity has a plugin's Paper state.
+    #[inline]
+    pub(crate) fn paper_empty(&self) -> bool {
+        !self.any_part(|p| !p.paper.is_empty())
+    }
+
     /// The Paper state of an entity a plugin changed.
     #[inline]
     pub fn paper(&self, id: EntityId) -> Option<&PaperState> {
-        if self.paper.is_empty() {
+        if self.paper_empty() {
             return None;
         }
-        self.paper.get(&id)
+        self.part_of(id)?.paper.get(&id)
     }
 
     /// `Mob.aware` (true without a plugin's change).
@@ -220,18 +230,18 @@ impl Entities {
     /// Keeps the entities of `ids` `id` may push and be pushed by as far as the plugins'
     /// collidable state goes (`canCollideWithBukkit` both ways).
     pub fn retain_collidable(&self, id: EntityId, ids: &mut Vec<EntityId>) {
-        if self.paper.is_empty() {
+        if !self.any_part(|p| !p.paper.is_empty()) {
             return;
         }
         let uuid = |e: EntityId| self.store.get(e).map_or(0, |e| e.uuid());
-        let own = self.paper.get(&id);
+        let own = self.paper(id);
         if own.is_some_and(|p| !p.collidable) {
             ids.clear();
             return;
         }
         let me = uuid(id);
         ids.retain(|&o| {
-            let other = self.paper.get(&o);
+            let other = self.paper(o);
             !(other.is_some_and(|p| !p.collidable || p.exemptions.contains(&me))
                 || own.is_some_and(|p| p.exemptions.contains(&uuid(o))))
         });
@@ -240,13 +250,13 @@ impl Entities {
     /// Changes the Paper state of a living entity, fireball or TNT (`false` when it is gone);
     /// an entry back at the defaults goes.
     pub fn change_paper(&mut self, id: EntityId, change: impl FnOnce(&mut PaperState)) -> bool {
-        if !self.store.contains(id) {
+        let Some(part) = self.part_of_mut(id) else {
             return false;
-        }
-        let state = self.paper.entry(id).or_default();
+        };
+        let state = part.paper.entry(id).or_default();
         change(state);
         if *state == PaperState::default() {
-            self.paper.remove(&id);
+            part.paper.remove(&id);
         }
         true
     }
@@ -292,7 +302,7 @@ impl Entities {
         true
     }
 
-    fn set_foreign_key(&mut self, id: EntityId, key: &str, value: Option<Tag>) {
+    pub(crate) fn set_foreign_key(&mut self, id: EntityId, key: &str, value: Option<Tag>) {
         let mut foreign = self.foreign_data(id).cloned().unwrap_or_default();
         match value {
             Some(v) => foreign.insert(key, v),
@@ -320,7 +330,14 @@ impl Entities {
             _ => None,
         };
         let ticks = !matches!(foreign.get(CAN_TICK_KEY), Some(Tag::Byte(0)));
-        if aware && max_air.is_none() && max_domestication.is_none() && ticks {
+        self.load_piglin_items(id, foreign);
+        let more = crate::paper_more::PaperMore::load(foreign);
+        if aware
+            && max_air.is_none()
+            && max_domestication.is_none()
+            && ticks
+            && more == crate::paper_more::PaperMore::default()
+        {
             return;
         }
         self.change_paper(id, |p| {
@@ -328,6 +345,7 @@ impl Entities {
             p.max_air = max_air;
             p.max_domestication = max_domestication;
             p.ticks = ticks;
+            p.more = more;
         });
     }
 }

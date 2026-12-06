@@ -857,7 +857,7 @@ pub fn tick_framed_map(level: &Level, ents: &mut Entities, env: &Env<'_>, id: En
         entity_id: network_id,
     };
     let statics = crate::map::static_decorations(&f.item);
-    let players: Vec<EntityId> = ents.players.iter().map(|(p, _)| p).collect();
+    let players: Vec<EntityId> = ents.all_players().map(|(p, _)| p).collect();
     for p in players {
         let Some(e) = ents.store.get(p) else {
             continue;

@@ -739,7 +739,7 @@ pub(crate) fn resend_biomes(level: &Level, changed: &[ChunkPos]) {
             })
         })
         .collect();
-    for (_, player) in level.entities.players.iter() {
+    for (_, player) in level.entities.all_players() {
         let chunks = &player.connection.chunks;
         let Some(view) = chunks.view() else {
             continue;

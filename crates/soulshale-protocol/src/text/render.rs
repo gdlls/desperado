@@ -6,7 +6,7 @@
 //! argument expansion counts), the way the Vanilla client caps text it lays out; ordinary text
 //! stays far below both.
 
-use super::{Arg, Color, Component, Content, NamedColor, Style, java_double, java_float};
+use super::{Arg, Color, Component, Content, Style, java_double, java_float};
 
 /// Most bytes one render writes; the output is cut at a character boundary there.
 pub const MAX_RENDER_BYTES: usize = 32 * 1024;
@@ -98,14 +98,8 @@ impl Legacy {
         out.push_str("§r");
         match self.color {
             Some(Color::Named(named)) => {
-                let index = NamedColor::ALL.iter().position(|c| *c == named);
-                if let Some(code) = index
-                    .and_then(|i| u32::try_from(i).ok())
-                    .and_then(|i| char::from_digit(i, 16))
-                {
-                    out.push('§');
-                    out.push(code);
-                }
+                out.push('§');
+                out.push(named.legacy_code());
             }
             Some(Color::Rgb(rgb)) => {
                 out.push_str("§x");

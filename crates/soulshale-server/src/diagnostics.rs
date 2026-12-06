@@ -277,11 +277,13 @@ pub(crate) fn snapshot(world: &ServerWorld, detail: Detail) -> WorldSnapshot {
         entities: store.len(),
         block_entities: level.block_entities.len(),
         ticking_block_entities: level.block_entities.ticking(),
-        players: entities.players.len(),
+        players: entities.player_count(),
         ..WorldSnapshot::default()
     };
-    let columns = store.columns();
-    let kinds = columns.kind.iter().zip(&columns.pos);
+    let kinds = store
+        .parts()
+        .iter()
+        .flat_map(|p| p.columns().kind.iter().zip(&p.columns().pos));
     match detail {
         Detail::Counts => {}
         Detail::Memory => {
@@ -355,34 +357,39 @@ fn entity_bytes(entities: &soulshale_game::entities::Entities) -> usize {
     fn vec<T>(v: &[T]) -> usize {
         std::mem::size_of_val(v)
     }
-    let c = entities.store.columns();
-    let columns = vec(&c.id)
-        + vec(&c.network_id)
-        + vec(&c.uuid)
-        + vec(&c.kind)
-        + vec(&c.kind_row)
-        + vec(&c.pos)
-        + vec(&c.old_pos)
-        + vec(&c.velocity)
-        + vec(&c.rot)
-        + vec(&c.dims)
-        + vec(&c.aabb)
-        + vec(&c.flags)
-        + vec(&c.pose)
-        + vec(&c.section);
     fn dense<T>(d: &soulshale_world::entity::Dense<T>) -> usize {
         d.len() * size_of::<T>()
     }
-    columns
-        + dense(&entities.players)
-        + dense(&entities.items)
-        + dense(&entities.falling_blocks)
-        + dense(&entities.mobs)
-        + dense(&entities.arrows)
-        + dense(&entities.primed_tnts)
-        + dense(&entities.clouds)
-        + dense(&entities.experience_orbs)
-        + dense(&entities.specials)
+    let columns = entities.store.parts().iter().map(|p| {
+        let c = p.columns();
+        vec(&c.id)
+            + vec(&c.network_id)
+            + vec(&c.uuid)
+            + vec(&c.kind)
+            + vec(&c.kind_row)
+            + vec(&c.pos)
+            + vec(&c.old_pos)
+            + vec(&c.velocity)
+            + vec(&c.rot)
+            + vec(&c.dims)
+            + vec(&c.aabb)
+            + vec(&c.flags)
+            + vec(&c.pose)
+            + vec(&c.section)
+            + vec(&c.tick_seq)
+    });
+    let kinds = entities.parts().iter().map(|p| {
+        dense(&p.players)
+            + dense(&p.items)
+            + dense(&p.falling_blocks)
+            + dense(&p.mobs)
+            + dense(&p.arrows)
+            + dense(&p.primed_tnts)
+            + dense(&p.clouds)
+            + dense(&p.experience_orbs)
+            + dense(&p.specials)
+    });
+    columns.sum::<usize>() + kinds.sum::<usize>()
 }
 
 /// Bytes as `12.3 MiB`.

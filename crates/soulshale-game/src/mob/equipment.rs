@@ -432,7 +432,7 @@ pub fn changed_event(t: &mut Tick<'_, '_>) {
     let Some(m) = t.ents.mob(id) else {
         return;
     };
-    let seen = t.ents.equipment_seen.get(&id);
+    let seen = t.ents.part_of(id).and_then(|p| p.equipment_seen.get(&id));
     let mut changes = Vec::new();
     for ordinal in 0..8u8 {
         let Some(slot) = EquipmentSlot::from_ordinal(ordinal) else {
@@ -449,7 +449,9 @@ pub fn changed_event(t: &mut Tick<'_, '_>) {
         return;
     }
     if m.equipment.is_empty() {
-        t.ents.equipment_seen.remove(&id);
+        t.ents
+            .part_of_mut(id)
+            .and_then(|p| p.equipment_seen.remove(&id));
     } else {
         let now = std::array::from_fn(|o| {
             u8::try_from(o)
@@ -457,7 +459,9 @@ pub fn changed_event(t: &mut Tick<'_, '_>) {
                 .and_then(EquipmentSlot::from_ordinal)
                 .map_or(ItemStack::EMPTY, |slot| m.equipment.get(slot).clone())
         });
-        t.ents.equipment_seen.insert(id, Box::new(now));
+        if let Some(part) = t.ents.part_of_mut(id) {
+            part.equipment_seen.insert(id, Box::new(now));
+        }
     }
     let Some(e) = t.ents.store.get(id) else {
         return;

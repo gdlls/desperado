@@ -436,6 +436,7 @@ impl GameWorld {
             )?;
         }
         let (mut level, network_ids) = open_level(spec, Arc::clone(&store))?;
+        level.entities.set_partitioned(crate::entity_island());
         let mut rules = GameRules::default();
         apply_rules(&mut LevelSettings::default(), &mut rules, &spec.rules)?;
         let difficulty = match spec.difficulty.as_str() {
@@ -498,7 +499,7 @@ impl GameWorld {
             .map_err(|_| "the scenario region does not become ticking".to_owned())?;
         if spec.snapshot.is_some() && !spec.snapshot_entities {
             // What chunk generation spawned (see the scenario documentation).
-            let spawned = world.level.entities.store.columns().id.clone();
+            let spawned: Vec<EntityId> = world.level.entities.store.ids().collect();
             for id in spawned {
                 world.level.entities.despawn(id);
             }
@@ -603,9 +604,11 @@ impl GameWorld {
 
     /// The loaded entity with UUID `uuid`.
     fn by_uuid(&self, uuid: u128) -> Option<EntityId> {
-        let core = self.level.entities.store.columns();
-        let row = core.uuid.iter().position(|&u| u == uuid)?;
-        core.id.get(row).copied()
+        self.level.entities.store.parts().iter().find_map(|p| {
+            let core = p.columns();
+            let row = core.uuid.iter().position(|&u| u == uuid)?;
+            core.id.get(row).copied()
+        })
     }
 
     /// Adds a player of the scenario's entities (`index` is its position there).
@@ -723,11 +726,11 @@ impl GameWorld {
     }
 
     /// The trace detail of an entity (see [`crate::trace`]).
-    fn detail(&self, row: usize) -> Option<Map<String, Value>> {
+    fn detail(&self, id: EntityId) -> Option<Map<String, Value>> {
         let name_of = |id| self.name_of(id).map(str::to_owned);
         entity_detail(
             &self.level.entities,
-            row,
+            id,
             &name_of,
             &|id| self.clients.iter().any(|c| c.id == id),
             self.spec.player_state,

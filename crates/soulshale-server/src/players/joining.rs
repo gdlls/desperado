@@ -33,7 +33,8 @@ use soulshale_nbt::Tag;
 use soulshale_protocol::SharedPacket;
 use soulshale_protocol::packets::play::clientbound::{SetHeldSlot, SwingAnimation};
 use soulshale_protocol::packets::play::serverbound::Hand;
-use soulshale_world::entity::{Dimensions, EntityFlags, EntityId, Pose, Rotation};
+use soulshale_protocol::text::style;
+use soulshale_world::entity::{Dimensions, EntityFlags, EntityId, Rotation};
 use std::sync::Arc;
 
 impl WorldPlayers {
@@ -83,6 +84,7 @@ impl WorldPlayers {
         let view_distance = effective_view_distance(&arrival.client, self.view_distance);
         let sink = arrival.sink;
         let name = arrival.profile.name.clone();
+        let resumed = arrival.details.as_ref().and_then(|d| d.resumed());
         let inventory = arrival
             .saved
             .as_ref()
@@ -188,6 +190,7 @@ impl WorldPlayers {
         );
         entities.set_tags(id, tags);
         entities.set_persistent_data(id, persistent);
+        entities.record_player_origin(id);
         let Some(mut entity) = entities.store.get_mut(id) else {
             return;
         };
@@ -199,7 +202,8 @@ impl WorldPlayers {
             return;
         };
         log::info!(
-            "{name}[{}] logged in with entity id {network_id} at ({}, {}, {})",
+            "{}[{}] logged in with entity id {network_id} at ({}, {}, {})",
+            style::console(style::NAME, &name),
             arrival.address,
             pos.x,
             pos.y,
@@ -251,7 +255,19 @@ impl WorldPlayers {
         }
         // With join listeners the message goes out after them (they may change it).
         let quiet = crate::operator::vanish::on_join(global, arrival.uuid, &mut player.connection);
-        if !quiet && !global.plugins.wants(soulshale_abi::event::PLAYER_JOIN) {
+        if let Some(pause) = resumed {
+            log::info!(
+                "{name} is back after the restart ({:.1}s)",
+                pause.as_secs_f64()
+            );
+            sink.send(
+                &soulshale_protocol::packets::play::clientbound::SystemChat {
+                    content: crate::operator::restart::resumed_message(pause),
+                    overlay: false,
+                },
+            );
+        }
+        if !quiet && resumed.is_none() && !global.plugins.wants(soulshale_abi::event::PLAYER_JOIN) {
             global.players.broadcast_system(
                 join::joined_message(crate::scoreboard::display_name(global, &name, arrival.uuid)),
                 false,
@@ -355,6 +371,8 @@ impl WorldPlayers {
             may_fly: false,
             chunks: None,
             sleeping: false,
+            fail_move: None,
+            solids: None,
         };
         let protection = self.spawn_protection(global, level);
         let dimension_name = self.level.dimension.clone();
@@ -363,10 +381,11 @@ impl WorldPlayers {
         // handlers can change the level (`setBlock` with its updates) meanwhile. Nothing in
         // between adds or removes players.
         self.recording.begin_tick(&mut level.entities);
-        let mut players = std::mem::take(&mut level.entities.players);
+        let mut players = level.entities.lend_players();
         let ahead = self.collide_ahead(&mut players, level, ctx, compute);
         // The holders of leads (`FenceBlock.useWithoutItem` ties their mobs to fences).
-        let lead_holders: FxHashSet<EntityId> = level.entities.leashes.values().copied().collect();
+        let lead_holders: FxHashSet<EntityId> =
+            level.entities.all_leashes().map(|(_, h)| h).collect();
         let spectators: FxHashSet<EntityId> = players
             .iter()
             .filter(|(_, p)| p.unseen())
@@ -459,6 +478,7 @@ impl WorldPlayers {
                         own: &player.survival.effects.modifiers,
                         equipment: &player.survival.equipment_modifiers,
                         input: player.connection.vehicle.input,
+                        fall_distance: player.survival.fall_distance,
                     }),
                 };
                 let handled = player.connection.handle_packets(
@@ -512,6 +532,13 @@ impl WorldPlayers {
                             Ok(()) => {
                                 player.stats.award(Stat::of(StatType::Dropped, item), count);
                                 player.stats.award(custom::DROP, 1);
+                                // As Paper: the statistic events right after the drop's.
+                                if soulshale_game::hooks::GameHooks::wants(
+                                    &hooks,
+                                    soulshale_abi::event::PLAYER_STATISTIC,
+                                ) {
+                                    player.stats.fire_new(&hooks, player_uuid);
+                                }
                                 continue;
                             }
                             Err(mut back) => {
@@ -593,22 +620,10 @@ impl WorldPlayers {
             entity.set_flags(EntityFlags::ON_GROUND, body.on_ground);
             entity.set_flags(EntityFlags::SPRINTING, state.sprinting);
             player.survival.flying = state.flying;
-            if state.shift_key_down != before.shift_key_down || state.flying != before.flying {
-                // `setShiftKeyDown`, and the pose `Player.updatePlayerPose` picks (without the
-                // collision test, which needs blocks): flying players do not crouch.
+            if state.shift_key_down != before.shift_key_down {
+                // `setShiftKeyDown`; the pose follows in the player's tick
+                // (`Player.updatePlayerPose`, with Bukkit's `EntityPoseChangeEvent`).
                 entity.set_flags(EntityFlags::CROUCHING, state.shift_key_down);
-                let pose = if state.shift_key_down && !state.flying {
-                    Pose::Crouching
-                } else {
-                    Pose::Standing
-                };
-                entity.set_pose(pose);
-                entity.set_dims(soulshale_game::player::scaled_dimensions(
-                    pose,
-                    soulshale_game::effect::attribute_map::scale_of(
-                        &player.survival.effects.modifiers,
-                    ),
-                ));
             }
             if let Some(client) = state.client {
                 if client.model_customisation != player.client.model_customisation
@@ -645,7 +660,7 @@ impl WorldPlayers {
                 );
             }
         }
-        level.entities.players = players;
+        level.entities.restore_players(players);
         soulshale_game::block::contact::push_up_deferred(level);
         // The bed and anchor clicks, then `STOP_SLEEPING`.
         {
@@ -653,8 +668,7 @@ impl WorldPlayers {
             soulshale_game::survival::sleep::run_block_uses(level, &hooks);
             let leaving: Vec<EntityId> = level
                 .entities
-                .players
-                .iter_mut()
+                .all_players_mut()
                 .filter_map(|(id, p)| std::mem::take(&mut p.connection.leave_bed).then_some(id))
                 .collect();
             for id in leaving {
@@ -716,7 +730,7 @@ impl WorldPlayers {
     /// [`Connection::take_ahead`]: soulshale_game::player::connection::Connection::take_ahead
     fn collide_ahead(
         &mut self,
-        players: &mut soulshale_world::entity::Dense<PlayerData>,
+        players: &mut soulshale_game::entities::LentPlayers,
         level: &Level,
         ctx: MoveContext<'_>,
         compute: &Compute,
@@ -729,51 +743,68 @@ impl WorldPlayers {
         }
         self.moves_ahead.clear();
         self.moves_ahead.resize(players.len(), Default::default());
-        let (ids, rows) = players.rows_mut();
         let store = &level.entities.store;
-        compute.parts_zip(
-            rows,
-            &mut self.moves_ahead,
-            ahead_part(),
-            |offset, rows, out| {
-                // Summed here and added to the counters once per part: a part that touched a
-                // shared atomic per player would measure its own contention.
-                let mut cost = super::AheadPartCost::default();
-                for (i, (player, out)) in rows.iter_mut().zip(out).enumerate() {
-                    let Some(entity) = ids.get(offset + i).and_then(|&id| store.get(id)) else {
-                        continue;
-                    };
-                    let flags = entity.flags();
-                    let rot = entity.rot();
-                    let body = Body {
-                        pos: entity.pos(),
-                        velocity: entity.velocity(),
-                        y_rot: rot.y_rot,
-                        x_rot: rot.x_rot,
-                        on_ground: flags.contains(EntityFlags::ON_GROUND),
-                        horizontal_collision: false,
-                        fall_flying: flags.contains(EntityFlags::FALL_FLYING),
-                    };
-                    let ctx = MoveContext {
-                        no_wrong_move_check: matches!(
-                            player.game_mode,
-                            GameMode::Spectator | GameMode::Creative
-                        ),
-                        no_physics: player.game_mode == GameMode::Spectator,
-                        dims: entity.dims(),
-                        blocks: Some(level),
-                        sleeping: player.survival.sleeping_pos.is_some(),
-                        ..ctx
-                    };
-                    let spent = player
-                        .connection
-                        .take_ahead(PACKETS_PER_TICK, &body, ctx, out);
-                    let worked_out = out.len() as u64;
-                    cost.add(spent, worked_out);
-                }
-                super::note_ahead_cost(cost);
-            },
-        );
+        // Partition by partition, in the order the handling walks the players.
+        let mut base = 0;
+        for part in players.parts_mut() {
+            let n = part.len();
+            let (ids, rows) = part.rows_mut();
+            let Some(moves) = self.moves_ahead.get_mut(base..base + n) else {
+                break;
+            };
+            base += n;
+            collide_part(compute, store, level, ctx, ids, rows, moves);
+        }
         true
     }
+}
+
+/// The collisions ahead (`collide_ahead`) of the players of one partition.
+fn collide_part(
+    compute: &Compute,
+    store: &soulshale_world::entity::EntityStore,
+    level: &Level,
+    ctx: MoveContext<'_>,
+    ids: &[EntityId],
+    rows: &mut [PlayerData],
+    moves: &mut [soulshale_game::player::movement::MovesAhead],
+) {
+    compute.parts_zip(rows, moves, ahead_part(), |offset, rows, out| {
+        // Summed here and added to the counters once per part: a part that touched a shared
+        // atomic per player would measure its own contention.
+        let mut cost = super::AheadPartCost::default();
+        for (i, (player, out)) in rows.iter_mut().zip(out).enumerate() {
+            let Some(entity) = ids.get(offset + i).and_then(|&id| store.get(id)) else {
+                continue;
+            };
+            let flags = entity.flags();
+            let rot = entity.rot();
+            let body = Body {
+                pos: entity.pos(),
+                velocity: entity.velocity(),
+                y_rot: rot.y_rot,
+                x_rot: rot.x_rot,
+                on_ground: flags.contains(EntityFlags::ON_GROUND),
+                horizontal_collision: false,
+                fall_flying: flags.contains(EntityFlags::FALL_FLYING),
+            };
+            let ctx = MoveContext {
+                no_wrong_move_check: matches!(
+                    player.game_mode,
+                    GameMode::Spectator | GameMode::Creative
+                ),
+                no_physics: player.game_mode == GameMode::Spectator,
+                dims: entity.dims(),
+                blocks: Some(level),
+                sleeping: player.survival.sleeping_pos.is_some(),
+                ..ctx
+            };
+            let spent = player
+                .connection
+                .take_ahead(PACKETS_PER_TICK, &body, ctx, out);
+            let worked_out = out.len() as u64;
+            cost.add(spent, worked_out);
+        }
+        super::note_ahead_cost(cost);
+    });
 }

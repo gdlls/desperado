@@ -1034,9 +1034,27 @@ pub fn register_server(d: &mut Dispatcher<CommandId>, bukkit: bool) {
             "version"
         },
     );
+    let vanilla = d.command_names();
     system::register_plugins(d);
     if bukkit {
         system::register_bukkit_version(d);
+        // As on Paper: every Vanilla command also as `minecraft:<name>`, Bukkit's as
+        // `bukkit:<name>`, and `?` for `help`.
+        for name in vanilla.iter().filter(|n| !n.contains(':')) {
+            d.alias(name, &format!("minecraft:{name}"));
+        }
+        for (name, alias) in [
+            ("help", "?"),
+            ("help", "bukkit:help"),
+            ("help", "bukkit:?"),
+            ("plugins", "bukkit:plugins"),
+            ("pl", "bukkit:pl"),
+            ("version", "bukkit:version"),
+            ("ver", "bukkit:ver"),
+            ("about", "bukkit:about"),
+        ] {
+            d.alias(name, alias);
+        }
     }
     system::register_soulshale(d, bukkit);
 }

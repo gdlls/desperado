@@ -13,6 +13,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use soulshale_abi::{self as abi, Status, status};
+use soulshale_protocol::text::style;
 
 use crate::{GlobalWorlds, Inner, Plugin, PluginHost, Sender, context};
 
@@ -271,7 +272,12 @@ impl PluginHost {
             // SAFETY: validated entry; the context lives for the call.
             let enabled = plugin.call("enable", || unsafe { (plugin.info.enable)(ctx.as_raw()) });
             if enabled == status::OK {
-                log::info!("Enabled plugin {id} {}", plugin.manifest.version);
+                log::info!(
+                    "{} plugin {} {}",
+                    style::console(style::SUCCESS, "Enabled"),
+                    style::console(style::NAME, &id),
+                    plugin.manifest.version
+                );
                 Ok(())
             } else {
                 Err(format!("enabling it failed (status {enabled})"))

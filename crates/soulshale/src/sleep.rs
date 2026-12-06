@@ -24,7 +24,7 @@ const SLEEP_STATUS: &str = "SOULSHALE_SLEEP_STATUS";
 const SLEEP_PROTOCOLS: &str = "SOULSHALE_SLEEP_PROTOCOLS";
 /// `<listener>[,<connection>|,schedule]`: set for the server that a login, the console or a
 /// scheduled task woke.
-const WAKE: &str = "SOULSHALE_WAKE";
+pub const WAKE: &str = "SOULSHALE_WAKE";
 /// The Unix second the sleeping listener wakes the server at (a scheduled task with `wake`).
 const SLEEP_WAKE_AT: &str = "SOULSHALE_SLEEP_WAKE_AT";
 /// The marker of a wake for a scheduled task in [`WAKE`].

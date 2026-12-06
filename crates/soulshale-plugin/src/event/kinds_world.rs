@@ -80,7 +80,9 @@ impl EventKind for VehicleUpdate {
 }
 
 ///  Since 2.5. A boat or minecart ran into a block
-///  (`VehicleBlockEvent`). Read-only context.
+///  (`VehicleBlockEvent`); since 2.22 also
+///  the mobs Bukkit counts as vehicles (pigs, striders, horses and their kin,
+///  camels, happy ghasts, nautiluses). Read-only context.
 #[derive(Debug)]
 pub enum VehicleBlockCollision {}
 

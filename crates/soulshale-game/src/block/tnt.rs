@@ -461,7 +461,9 @@ pub fn tick_entity(level: &mut Level, id: EntityId) {
         // Vanilla discards the TNT before `explode`; it leaves the store only afterwards so the
         // plugins' prime and explode events name it (an explosion never touches its source).
         explode(level, id, new_pos, data, fire);
-        level.entities.despawn(id);
+        level
+            .entities
+            .despawn_for(id, crate::gameplay_actions::remove_cause::EXPLODE);
     }
 }
 

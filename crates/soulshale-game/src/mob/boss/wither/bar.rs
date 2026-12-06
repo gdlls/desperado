@@ -59,7 +59,7 @@ pub(super) fn sync_bar(t: &mut Tick<'_, '_>) {
     let chunk = t.block_pos().chunk();
     let range = f64::from(t.core().kind().info().tracking_range) * 16.0;
     let mut wanted = Vec::new();
-    for (player, p) in t.ents.players.iter() {
+    for (player, p) in t.ents.all_players() {
         let Some(e) = t.ents.store.get(player) else {
             continue;
         };

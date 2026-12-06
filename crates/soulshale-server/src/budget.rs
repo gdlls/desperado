@@ -10,8 +10,9 @@
 //!   [`Budget::set_blocked`]), and only while the process stays below its CPU quota in the
 //!   current 100 ms period, so the kernel never throttles the tick.
 //! - The compute workers (one per core by default) run at a lower OS priority than the tick
-//!   threads ([`Budget::worker_started`]): the tick wins a core whenever both want it, and
-//!   generation still gets every core the tick leaves.
+//!   threads ([`Budget::worker_started`]; with two cores or more in the idle scheduling class):
+//!   the tick wins a core whenever both want it, and generation still gets every core the tick
+//!   leaves.
 //! - Caches size themselves from [`Budget::cache_bytes`].
 //! - [`Budget::release_memory`] hands freed memory back to the system (allocator specific,
 //!   registered by the binary).
@@ -105,6 +106,8 @@ pub struct Budget {
     paced: bool,
     /// Nice value of the compute workers.
     worker_nice: i32,
+    /// The compute workers run in the idle scheduling class (`compute-idle`, not scarce).
+    worker_idle: bool,
     /// A tick is running.
     in_tick: AtomicBool,
     /// When the running tick started, in nanoseconds since `epoch`.
@@ -147,10 +150,12 @@ impl std::fmt::Debug for Budget {
 }
 
 impl Budget {
-    /// A budget for `limits` whose compute workers run at nice value `worker_nice`.
-    pub fn new(limits: Limits, worker_nice: u8) -> Self {
+    /// A budget for `limits` whose compute workers run at nice value `worker_nice`, and in
+    /// the idle scheduling class with `worker_idle` unless the cores are scarce.
+    pub fn new(limits: Limits, worker_nice: u8, worker_idle: bool) -> Self {
         Budget {
             worker_nice: i32::from(worker_nice),
+            worker_idle: worker_idle && limits.cpu >= SCARCE_CORES,
             scarce: limits.cpu < SCARCE_CORES,
             paced: limits.cpu_source != AVAILABLE_CORES,
             limits,
@@ -370,6 +375,11 @@ impl Budget {
     pub(crate) fn worker_started(&self) {
         if self.worker_nice > 0 {
             lower_thread_priority(self.worker_nice);
+        }
+        if self.worker_idle
+            && let Err(e) = soulshale_base::thread::set_idle_class()
+        {
+            log::debug!("Compute worker scheduling class unchanged: {e}");
         }
     }
 

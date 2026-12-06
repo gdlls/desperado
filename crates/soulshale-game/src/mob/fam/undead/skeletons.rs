@@ -326,6 +326,12 @@ fn in_powder_snow(t: &Tick<'_, '_>) -> bool {
     false
 }
 
+/// `inPowderSnowTime` of a skeleton (`Skeleton`): the ticks it has been in powder snow, -1
+/// outside; `None` for other mobs.
+pub fn powder_snow_ticks(m: &MobData) -> Option<i32> {
+    (m.kind == Kind::Skeleton).then(|| ss(m).map_or(0, |s| s.freeze_time))
+}
+
 /// `Skeleton.tick`'s freezing conversion (`ConversionTracker`, before `Mob.tick`).
 pub fn freezing_tick(t: &mut Tick<'_, '_>) {
     if !t.mob_ref().is_alive() || t.mob_ref().no_ai {

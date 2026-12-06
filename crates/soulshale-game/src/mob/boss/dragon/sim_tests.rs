@@ -306,16 +306,14 @@ fn respawn_stages_take_604_ticks() {
     let dragons = w
         .level
         .entities
-        .mobs
-        .iter()
+        .all_mobs()
         .filter(|(_, m)| m.kind == Kind::EnderDragon)
         .count();
     assert_eq!(dragons, 1);
     let crystals = w
         .level
         .entities
-        .specials
-        .iter()
+        .all_specials()
         .filter(|(_, d)| matches!(d, crate::mob::boss::special::SpecialData::EndCrystal(_)))
         .count();
     // The four respawn crystals exploded; the ten pillars got new ones.
@@ -376,8 +374,7 @@ fn a_player_in_a_new_end_starts_the_fight_and_leaves_its_bar() {
     let dragons = |level: &Level| {
         level
             .entities
-            .mobs
-            .iter()
+            .all_mobs()
             .filter(|(_, m)| m.kind == Kind::EnderDragon)
             .count()
     };
@@ -420,8 +417,7 @@ fn kill_removes_the_fight_dragon_at_once_and_ends_the_fight() {
     let dragon = |level: &Level| {
         level
             .entities
-            .mobs
-            .iter()
+            .all_mobs()
             .find(|(_, m)| m.kind == Kind::EnderDragon)
             .map(|(id, _)| id)
     };

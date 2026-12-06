@@ -35,10 +35,7 @@ fn run(world: &mut GameWorld, line: &str) {
 fn all_of(world: &mut GameWorld, kind: EntityTypeId) -> Vec<EntityId> {
     let store = &world.level().entities.store;
     store
-        .columns()
-        .id
-        .iter()
-        .copied()
+        .ids()
         .filter(|&id| store.get(id).is_some_and(|e| e.kind() == kind))
         .collect()
 }
@@ -135,7 +132,7 @@ fn entity_flags_act_and_survive_a_reload() {
         assert!(synched(&mut world, id, 5).1);
         // The server does not burn it.
         assert!(!has_flag(&mut world, id, EntityFlags::ON_FIRE));
-        assert!(world.level().entities.portals[&id].cooldown > 0);
+        assert!(world.level().entities.part_of(id).unwrap().portals[&id].cooldown > 0);
         run(&mut world, "damage @e[type=sheep,limit=1] 5");
         assert_eq!(health(&mut world, id), 8.0, "round {round}");
         let nbt = saved(&mut world, id);
@@ -165,8 +162,8 @@ fn entity_flags_act_and_survive_a_reload() {
         world
             .level()
             .entities
-            .portals
-            .get(&id)
+            .part_of(id)
+            .and_then(|p| p.portals.get(&id))
             .map_or(0, |p| p.cooldown),
         0
     );
