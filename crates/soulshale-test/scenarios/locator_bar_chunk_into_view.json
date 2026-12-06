@@ -1,0 +1,24 @@
+{
+  "description": "Locator bar where a source's chunk connection is kept while its chunk moves into the receiver's view: bob's chunk connection to ann is made outside ann's view (chunk 3 against a view of 2), bob then moves one chunk to chunk 2, which ann sees. Connection.isBroken compares with the source's chunk of the last tick, so the connection stays a chunk connection that tick and breaks at its next judgment: ann moving inside her own chunk judges it and Vanilla remakes it as a block connection. Carol moving in between is a judgment of her own pairs only: bob's pending connection stays a chunk connection until ann moves.",
+  "tier": "fast",
+  "dimensions": true,
+  "client_view": true,
+  "client_waypoints": true,
+  "difficulty": "normal",
+  "rules": {"spawn_monsters": "false"},
+  "region": [[-16, -61, -16], [63, -58, 31]],
+  "ticks": 12,
+  "entities": [
+    {"name": "ann", "type": "minecraft:player", "pos": [1.5, -60.0, 2.5]},
+    {"name": "bob", "type": "minecraft:player", "pos": [49.5, -60.0, 2.5]},
+    {"name": "carol", "type": "minecraft:player", "pos": [49.5, -60.0, 18.5]}
+  ],
+  "actions": [
+    {"tick": 1, "op": "command", "command": "attribute bob minecraft:waypoint_transmit_range base set 4096"},
+    {"tick": 5, "op": "command", "command": "tp bob 33.5 -60 2.5"},
+    {"tick": 6, "op": "command", "command": "tp carol 50.5 -60 18.5"},
+    {"tick": 7, "op": "command", "command": "tp ann 2.5 -60 2.5"},
+    {"tick": 9, "op": "command", "command": "tp ann 3.5 -60 2.5"},
+    {"tick": 11, "op": "command", "command": "tp bob 34.5 -60 2.5"}
+  ]
+}

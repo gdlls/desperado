@@ -68,7 +68,7 @@ impl WorldPlayers {
         self.kick_floating(level, global, world, floating);
         let entities = &mut level.entities;
         self.waypoints
-            .tick(entities, global, compute, global.plugins.packet_tap(), tick);
+            .tick(entities, global, compute, global.plugins.packet_tap(), tick, false);
         // `PlayerList.tick`: latencies for the tab list. The first world sends them for all.
         if tick.is_multiple_of(LATENCY_UPDATE_TICKS)
             && self.level.dimension.as_str() == "minecraft:overworld"
@@ -83,6 +83,21 @@ impl WorldPlayers {
                 global.players.broadcast_info(&update, None);
             }
         }
+    }
+
+    /// The locator bar of the players that moved before this tick's entity tracking
+    /// (`Entity.setPos` -> `updateWaypoint` / `updatePlayer`): their packets go out before the
+    /// tracking packets, judged by the chunk views of the last tracking pass.
+    pub(crate) fn tick_waypoints_before_tracking(
+        &mut self,
+        level: &mut Level,
+        tick: u64,
+        global: &Global,
+        compute: &Compute,
+    ) {
+        let entities = &mut level.entities;
+        self.waypoints
+            .tick(entities, global, compute, global.plugins.packet_tap(), tick, true);
     }
 
     /// The floating part of the connection tick for the players that float

@@ -92,10 +92,11 @@ impl Snapshot {
         self.transmit_range > 0.0
     }
 
-    /// Whether anything a connection depends on changed since `before`.
+    /// Whether anything a connection depends on changed since `before`. The chunk view is not
+    /// one of them: Vanilla evaluates a pair when its source or its receiver moves (or an
+    /// attribute or a team changes), never because a view moved.
     fn changed(&self, before: &Snapshot) -> bool {
         self.pos != before.pos
-            || self.view != before.view
             || self.transmit_range.to_bits() != before.transmit_range.to_bits()
             || self.spectator != before.spectator
             || self.vehicles != before.vehicles
@@ -161,6 +162,18 @@ pub(crate) struct Waypoints {
     /// connection was made (a team change keeps a mob's connections as they are), by source
     /// slot.
     icons: Vec<FxHashMap<u32, Icon>>,
+    /// Per receiver slot: the chunk view its chunk connections were last judged under, `None`
+    /// where that is not known. A chunk connection breaks as soon as the receiver sees the
+    /// source's chunk of the last tick, which a view that moved since the judgment flips
+    /// without anything else changing; [`Fast`] may skip a chunk connection by its kind alone
+    /// only while the view is still the one it was judged under.
+    judged: Vec<Option<Option<ChunkView>>>,
+    /// Per receiver slot: the source slots whose chunk connection was kept while the source's
+    /// chunk moved into the receiver's view, as masks over slots in the layout of
+    /// [`Waypoints::kinds`]. `Connection.isBroken` compares with the source's chunk of the last
+    /// tick, so such a connection breaks at its next judgment whatever the view does; it is
+    /// judged even where [`Fast`] would skip it.
+    pending: Vec<Vec<u64>>,
     /// Ticks between two position updates of a player (`performance.crowd.waypoint-interval`;
     /// 0 and 1 = every tick).
     pub(crate) interval: u8,
@@ -257,6 +270,17 @@ fn ignores_at(source: &Source, receiver: &Snapshot, d: f64) -> bool {
         return true;
     }
     d >= source.transmit_range.min(receiver.receive_range)
+}
+
+/// Whether an existing connection of `kind` to `source`, the source being unchanged, needs
+/// nothing this tick: it is not broken (`Connection.isBroken`) and sends no update. A chunk
+/// connection is also broken when the receiver sees the source's chunk of the last tick, which
+/// a receiver whose view moved since the connection was judged flips without anything else
+/// changing; an azimuth is always updated.
+fn keeps(kind: Kind, source: &Source, receiver: &Snapshot) -> bool {
+    kind != Kind::Azimuth
+        && (kind == Kind::None) == source.ignores(receiver)
+        && (kind != Kind::Chunk || !receiver.sees_chunk(source.prev_chunk))
 }
 
 /// The distance between two positions.
@@ -572,6 +596,29 @@ struct Row<'a> {
     kinds: &'a mut Vec<u64>,
     angles: &'a mut FxHashMap<u32, f32>,
     icons: &'a mut FxHashMap<u32, Icon>,
+    judged: &'a mut Option<Option<ChunkView>>,
+    pending: &'a mut Vec<u64>,
+}
+
+/// The bit of `slot` in the masks of [`Waypoints::kinds`] and [`Waypoints::pending`].
+fn slot_bit(slot: u32) -> (usize, u64) {
+    ((slot / 32) as usize, 1u64 << (slot % 32 * 2 + 1))
+}
+
+/// Sets or clears `slot` in `masks`, growing it as needed.
+fn set_mask(masks: &mut Vec<u64>, slot: u32, on: bool) {
+    let (word, bit) = slot_bit(slot);
+    if masks.len() <= word {
+        if !on {
+            return;
+        }
+        masks.resize(word + 1, 0);
+    }
+    if on {
+        masks[word] |= bit;
+    } else {
+        masks[word] &= !bit;
+    }
 }
 
 /// What the pair updates of one tick read.
@@ -595,6 +642,12 @@ impl Waypoints {
     /// receiver gets its packets as one batch, built in parallel over the receivers. With an
     /// [`Self::interval`] above 1 (crowd mode), a player's position counts only every
     /// `interval` ticks.
+    ///
+    /// Vanilla evaluates a pair in `Entity`'s position setter, so a tick has two of these:
+    /// `pre` before this tick's entity tracking (the moves of the commands and the server,
+    /// which read the chunk views of the last tracking pass) and the call after the players'
+    /// ticks (which reads this tick's). The packets of the first go out before the tracking
+    /// packets.
     pub(crate) fn tick(
         &mut self,
         entities: &mut Entities,
@@ -602,6 +655,7 @@ impl Waypoints {
         compute: &Compute,
         tap: &PacketTap,
         tick: u64,
+        pre: bool,
     ) {
         let interval = self.interval;
         let retrack = std::mem::take(&mut entities.waypoint_retrack);
@@ -667,6 +721,8 @@ impl Waypoints {
                 self.kinds.resize_with(i + 1, Vec::new);
                 self.angles.resize_with(i + 1, FxHashMap::default);
                 self.icons.resize_with(i + 1, FxHashMap::default);
+                self.judged.resize_with(i + 1, || None);
+                self.pending.resize_with(i + 1, Vec::new);
             }
             if now.len() <= i {
                 now.resize_with(i + 1, || None);
@@ -679,6 +735,17 @@ impl Waypoints {
                     && !(tick + slot).is_multiple_of(u64::from(interval))
                 {
                     now.hold_position(before);
+                }
+            }
+        }
+        if pre {
+            // `ChunkMap.tick` has not run since the move, so every receiver still has the chunk
+            // view of the last tracking pass: `Entity.setPos` reads `getChunkTrackingView` as
+            // it is. A view that a server-side move updated at once (`World::move_player`) is
+            // not the one Vanilla judges by.
+            for (now, before) in now.iter_mut().zip(&self.players) {
+                if let (Some((_, now)), Some((_, before))) = (now, before) {
+                    now.view = before.view;
                 }
             }
         }
@@ -748,22 +815,28 @@ impl Waypoints {
         };
         let mut rows: Vec<(u32, Row<'_>)> = (0u32..)
             .zip(
-                self.kinds
-                    .iter_mut()
-                    .zip(self.angles.iter_mut().zip(self.icons.iter_mut())),
+                self.kinds.iter_mut().zip(
+                    self.angles.iter_mut().zip(
+                        self.icons
+                            .iter_mut()
+                            .zip(self.judged.iter_mut().zip(self.pending.iter_mut())),
+                    ),
+                ),
             )
             .filter(|(slot, _)| {
                 now.get(*slot as usize)
                     .and_then(Option::as_ref)
                     .is_some_and(|(_, s)| s.sink.is_some())
             })
-            .map(|(slot, (kinds, (angles, icons)))| {
+            .map(|(slot, (kinds, (angles, (icons, (judged, pending)))))| {
                 (
                     slot,
                     Row {
                         kinds,
                         angles,
                         icons,
+                        judged,
+                        pending,
                     },
                 )
             })
@@ -815,11 +888,16 @@ impl Waypoints {
                 if let Some(icons) = self.icons.get_mut(source as usize) {
                     icons.remove(&slot);
                 }
+                if let Some(pending) = self.pending.get_mut(source as usize) {
+                    set_mask(pending, slot, false);
+                }
             }
         }
         self.kinds[slot as usize].clear();
         self.angles[slot as usize].clear();
         self.icons[slot as usize].clear();
+        self.judged[slot as usize] = None;
+        self.pending[slot as usize].clear();
         self.free.push(slot);
     }
 }
@@ -837,6 +915,7 @@ impl PairCtx<'_> {
                     self.pair(receiver, s, row, codec, batch);
                 }
             }
+            *row.judged = Some(receiver.view);
             return;
         };
         let moved_only = before.view == receiver.view
@@ -844,15 +923,23 @@ impl PairCtx<'_> {
             && before.vehicles == receiver.vehicles
             && before.receive_range.to_bits() == receiver.receive_range.to_bits();
         let unchanged = !self.changed[r as usize];
-        if (unchanged || moved_only) && self.fast.covers(receiver) {
+        // [`Fast`] skips a chunk connection by its kind alone, which is only right while the
+        // view is the one the row's chunk connections were judged under.
+        let judged = row.judged.is_some_and(|v| v == receiver.view);
+        if judged && (unchanged || moved_only) && self.fast.covers(receiver) {
             self.receiver_fast(r, receiver, unchanged, row, codec, batch);
             return;
         }
         if unchanged {
+            // A partial judgment: the sources that did not change keep what they had, so the
+            // row stays judged under this view and stops being under any other.
             for &s in self.changed_slots {
                 if s != r {
                     self.pair(receiver, s, row, codec, batch);
                 }
+            }
+            if !judged {
+                *row.judged = None;
             }
             return;
         }
@@ -865,12 +952,13 @@ impl PairCtx<'_> {
             };
             if moved_only && !self.changed[s as usize] {
                 let kind = kind_at(row.kinds, s);
-                if kind != Kind::Azimuth && (kind == Kind::None) == source.ignores(receiver) {
+                if keeps(kind, &source, receiver) {
                     continue;
                 }
             }
             self.pair(receiver, s, row, codec, batch);
         }
+        *row.judged = Some(receiver.view);
     }
 
     /// [`Self::receiver`] for a receiver that is unchanged or only moved and that
@@ -898,8 +986,16 @@ impl PairCtx<'_> {
                     fast.slow_unchanged[word],
                 )
             };
+            // A pending connection breaks at its next judgment, and only a pair that is
+            // judged at all (its receiver or its source moved) is.
+            let due = if unchanged {
+                fast.changed[word] | fast.slow_changed[word]
+            } else {
+                !0
+            };
             let mut todo = fast.slow_changed[word]
                 | checked
+                | (row.pending.get(word).copied().unwrap_or(0) & due)
                 | (fast_sources & (azimuth | (none & fast.transmitting[word])));
             while todo != 0 {
                 let bit = todo.trailing_zeros();
@@ -912,7 +1008,7 @@ impl PairCtx<'_> {
                     && let Some(source) = self.sources[s as usize]
                 {
                     let kind = kind_at(row.kinds, s);
-                    if kind != Kind::Azimuth && (kind == Kind::None) == source.ignores(receiver) {
+                    if keeps(kind, &source, receiver) {
                         continue;
                     }
                 }
@@ -941,6 +1037,8 @@ impl PairCtx<'_> {
         codec: &mut Codec,
         batch: &mut Vec<u8>,
     ) {
+        // Judged now, whatever it was.
+        set_mask(row.pending, s, false);
         let Some(source) = self.sources[s as usize] else {
             return;
         };
@@ -1056,6 +1154,13 @@ impl PairCtx<'_> {
                         }
                     }
                     _ => {
+                        // `isBroken` compares with the source's chunk of the last tick, so a
+                        // chunk that moved into the receiver's view breaks the connection only
+                        // at its next judgment: it has to be judged then even where [`Fast`]
+                        // would skip it.
+                        if receiver.sees_chunk(source.chunk) {
+                            set_mask(row.pending, s, true);
+                        }
                         if source.flags & F_CHUNK_MOVED != 0 {
                             if let Some(icon) = kept {
                                 let Some((_, src)) = &self.now[s as usize] else {

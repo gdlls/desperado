@@ -1158,6 +1158,16 @@ impl ServerWorld {
         self.packets.recompress(ctx.compute);
         self.updates.broadcast(&mut self.level, ctx.global, self.id);
         lap!(self, Chunks);
+        // The moves of the commands and the server ran before this tick's tracking: their
+        // locator bar packets go out before the tracking packets (`Entity.setPos`).
+        self.players
+            .set_waypoint_interval(self.rules.crowd.waypoint_interval);
+        self.players.tick_waypoints_before_tracking(
+            &mut self.level,
+            ctx.tick,
+            ctx.global,
+            ctx.compute,
+        );
         self.track_entities(ctx.compute);
         WorldPlayers::send_entity_updates(
             &self.level.entities,
