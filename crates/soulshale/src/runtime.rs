@@ -1,14 +1,14 @@
 //! Plugin runtime dispatch: the static (musl) Linux builds of the release archives and the
-//! Docker image cannot load libraries, so they cannot load plugins. They ship `soulshale-gnu`,
+//! Docker image cannot load libraries, so they cannot load plugins. They ship `desperado-gnu`,
 //! built from the same commit against glibc, next to them and start it in their place when
 //! `plugins/` holds plugins (`plugins.runtime`). Without plugins the static build runs.
 
 use std::path::Path;
 
 /// File name of the glibc build next to the static binary.
-const GNU_BINARY: &str = "soulshale-gnu";
+const GNU_BINARY: &str = "desperado-gnu";
 
-/// Set for `soulshale-gnu` when the static build started it: the dispatch never repeats.
+/// Set for `desperado-gnu` when the static build started it: the dispatch never repeats.
 const DISPATCHED: &str = "SOULSHALE_RUNTIME_DISPATCHED";
 
 /// What to log about the runtime once the logger runs.
@@ -40,7 +40,7 @@ impl Outcome {
     }
 }
 
-/// Replaces this static build with `soulshale-gnu` when the server folder `dir` has plugins and
+/// Replaces this static build with `desperado-gnu` when the server folder `dir` has plugins and
 /// `plugins.runtime` allows it. Where that is not possible the server starts without plugins.
 /// Runs first in `run`, while the process has one thread.
 #[cfg(all(target_os = "linux", target_env = "musl"))]
@@ -91,7 +91,7 @@ pub fn dispatch(dir: &Path, version: &str) -> Outcome {
     // Both builds must come from the same commit.
     let gnu_version = std::process::Command::new(&gnu).arg("version").output();
     match gnu_version {
-        // The first line of `soulshale version` names the build.
+        // The first line of `desperado version` names the build.
         Ok(out)
             if out.status.success()
                 && String::from_utf8_lossy(&out.stdout)

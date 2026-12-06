@@ -10,6 +10,12 @@ repository.workspace = true
 homepage.workspace = true
 publish = false
 
+# The executable is `desperado-proxy`; the package keeps the upstream name (Desperado is a fork
+# of Soulshale).
+[[bin]]
+name = "desperado-proxy"
+path = "src/main.rs"
+
 [dependencies]
 soulshale-config.workspace = true
 soulshale-protocol.workspace = true

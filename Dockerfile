@@ -10,7 +10,7 @@
 # The build stage runs on the build machine and cross-compiles for each target platform with
 # cargo-zigbuild, so multi-arch builds (linux/amd64, linux/arm64) need no emulation.
 #
-# Plugins: a static binary cannot load libraries, so the image also has `soulshale-gnu` (the same
+# Plugins: a static binary cannot load libraries, so the image also has `desperado-gnu` (the same
 # commit linked against glibc 2.28) and the glibc files it and a Java runtime need. The static
 # binary starts it in its place only when plugins/ holds plugins (crates/soulshale/src/runtime.rs);
 # without plugins nothing of it runs.
@@ -55,7 +55,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends curl xz-utils c
 WORKDIR /src
 COPY . .
 ARG TARGETARCH
-# The commit shown by `soulshale --version` (the build context has no .git).
+# The commit shown by `desperado --version` (the build context has no .git).
 ARG SOULSHALE_COMMIT=
 ENV SOULSHALE_COMMIT=${SOULSHALE_COMMIT}
 # The build extracts the Vanilla data from Mojang's server jars (and downloads a JDK for that)
@@ -75,15 +75,15 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry,sharing=locked \
     && export SOULSHALE_THIRD_PARTY_LICENSES=/out/licenses/THIRD-PARTY-LICENSES \
     # zig's clang turns off evex512 for the x86-64 baseline; libdeflate's AVX-512 code needs it.
     && CFLAGS_x86_64_unknown_linux_musl=-mevex512 cargo zigbuild --release --locked -p soulshale --target "${triple}" \
-    && mkdir -p /out && cp "target/${triple}/release/soulshale" /out/soulshale \
+    && mkdir -p /out && cp "target/${triple}/release/desperado" /out/desperado \
     # Only for the x86-64 target: for arm64 the variable reaches the host's gcc (build scripts).
     && CFLAGS_x86_64_unknown_linux_gnu="${evex}" cargo zigbuild --release --locked -p soulshale --features release-allocator --target "${gnu}.2.28" \
-    && cp "target/${gnu}/release/soulshale" /out/soulshale-gnu \
+    && cp "target/${gnu}/release/desperado" /out/desperado-gnu \
     # amd64: also the x86-64-v3 build (AVX2), which the baseline binary starts where the CPU has it.
     && if [ "${TARGETARCH}" = amd64 ]; then \
          RUSTFLAGS="-C target-cpu=x86-64-v3" CFLAGS_x86_64_unknown_linux_musl=-mevex512 \
            cargo zigbuild --release --locked -p soulshale --target "${triple}" --target-dir target/v3 \
-         && cp "target/v3/${triple}/release/soulshale" /out/soulshale-x86-64-v3; \
+         && cp "target/v3/${triple}/release/desperado" /out/desperado-x86-64-v3; \
        fi
 
 FROM scratch AS binary-build
@@ -105,7 +105,7 @@ RUN mkdir -p /rootfs/data /rootfs/tmp /rootfs/bin && chown 10001:10001 /rootfs/d
 
 FROM busybox:stable-musl@sha256:3c6ae8008e2c2eedd141725c30b20d9c36b026eb796688f88205845ef17aa213 AS busybox
 
-# The glibc files soulshale-gnu and the Bukkit layer's Java runtime load, from Debian of the
+# The glibc files desperado-gnu and the Bukkit layer's Java runtime load, from Debian of the
 # target platform. Only copied, nothing runs, so no emulation.
 FROM debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e AS debian
 FROM scratch AS glibc-amd64
@@ -150,7 +150,7 @@ EXPOSE 25565/tcp
 ENV SOULSHALE_LOG=info
 # The first start downloads the Vanilla jar and generates the spawn area.
 HEALTHCHECK --interval=30s --timeout=10s --start-period=5m --retries=3 \
-    CMD ["/soulshale", "health", "--dir", "/data"]
+    CMD ["/desperado", "health", "--dir", "/data"]
 # SIGTERM saves all worlds and players, then exits; give it time (docker stop -t 60).
 STOPSIGNAL SIGTERM
 ENTRYPOINT ["/entrypoint.sh"]

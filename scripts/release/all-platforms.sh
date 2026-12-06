@@ -7,8 +7,8 @@
 #
 #   scripts/release/all-platforms.sh <dist dir>
 #
-# Reads <dist dir>/soulshale-<version>-mc<minecraft>-<os>-<arch>.<tar.xz|zip> and writes
-# <dist dir>/soulshale-<version>-mc<minecraft>-all-platforms.zip.
+# Reads <dist dir>/desperado-<version>-mc<minecraft>-<os>-<arch>.<tar.xz|zip> and writes
+# <dist dir>/desperado-<version>-mc<minecraft>-all-platforms.zip.
 set -euo pipefail
 root="$(cd "$(dirname "$0")/../.." && pwd)"
 dist="$(cd "$1" && pwd)"
@@ -45,12 +45,12 @@ done
 
 cp "$root/LICENSE" "$root/NOTICE" "$top/"
 chmod 644 "$top/LICENSE" "$top/NOTICE"
-readme="$(sed -e "s/@VERSION@/$version/g" -e "s/@MC@/$mc/g" -e 's|@START@|./soulshale|g' \
+readme="$(sed -e "s/@VERSION@/$version/g" -e "s/@MC@/$mc/g" -e 's|@START@|./desperado|g' \
     "$root/scripts/release/README.txt")"
 {
     # The title and its underline, then which folder is for which system.
     head -n 3 <<<"$readme"
-    echo "This archive holds Soulshale for every supported system, one folder each:"
+    echo "This archive holds Desperado for every supported system, one folder each:"
     echo
     echo "    windows-x86_64   Windows (64-bit)"
     echo "    linux-x86_64     Linux (x86-64)"
@@ -60,9 +60,9 @@ readme="$(sed -e "s/@VERSION@/$version/g" -e "s/@MC@/$mc/g" -e 's|@START@|./soul
     echo
     echo "Copy the files of the folder for your system into a new folder and start the"
     echo "server there as described below. Each folder holds the THIRD-PARTY-LICENSES of"
-    echo "its programs. The Linux folders also hold soulshale-gnu (started for plugins)"
-    echo "and linux-x86_64 soulshale-x86-64-v3 (started in place of soulshale on CPUs with"
-    echo "AVX2): keep them next to soulshale."
+    echo "its programs. The Linux folders also hold desperado-gnu (started for plugins)"
+    echo "and linux-x86_64 desperado-x86-64-v3 (started in place of desperado on CPUs with"
+    echo "AVX2): keep them next to desperado."
     echo
     tail -n +4 <<<"$readme"
 } > "$top/README.txt"

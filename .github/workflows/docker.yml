@@ -67,14 +67,14 @@ jobs:
             BINARY=build
             SOULSHALE_COMMIT=${{ github.sha }}
           load: true
-          tags: soulshale:dry-run
+          tags: desperado:dry-run
           cache-from: type=gha
       - name: Check the image
         run: |
-          docker run --rm --entrypoint /soulshale soulshale:dry-run --version
-          docker run --rm --entrypoint /soulshale soulshale:dry-run license --third-party > embedded.txt
-          head -n 1 embedded.txt | grep -qx 'Third-party software in Soulshale'
-          id="$(docker create soulshale:dry-run)"
+          docker run --rm --entrypoint /desperado desperado:dry-run --version
+          docker run --rm --entrypoint /desperado desperado:dry-run license --third-party > embedded.txt
+          head -n 1 embedded.txt | grep -qx 'Third-party software in Desperado'
+          id="$(docker create desperado:dry-run)"
           docker cp "$id:/licenses" licenses
           docker rm "$id" > /dev/null
           find licenses -type f | sort
@@ -161,7 +161,7 @@ jobs:
       - name: The version tag is not published yet
         if: env.HAS_SECRETS == 'true' && !inputs.retag && steps.release.outputs.list != ''
         env:
-          IMAGE: ${{ secrets.DOCKERHUB_USERNAME }}/soulshale
+          IMAGE: ${{ secrets.DOCKERHUB_USERNAME }}/desperado
           TAGS: ${{ steps.release.outputs.list }}
         run: |
           read -r version _ <<< "$TAGS"
@@ -174,7 +174,7 @@ jobs:
       - name: Point the moving tags at the published release image
         if: env.HAS_SECRETS == 'true' && inputs.retag && inputs.release_tag != ''
         env:
-          IMAGE: ${{ secrets.DOCKERHUB_USERNAME }}/soulshale
+          IMAGE: ${{ secrets.DOCKERHUB_USERNAME }}/desperado
           TAGS: ${{ steps.release.outputs.list }}
         run: |
           read -r source rest <<< "$TAGS"
@@ -186,7 +186,7 @@ jobs:
         uses: docker/metadata-action@c299e40c65443455700f0fdfc63efafe5b349051 # v5.10.0
         if: env.HAS_SECRETS == 'true' && !inputs.retag
         with:
-          images: ${{ secrets.DOCKERHUB_USERNAME }}/soulshale
+          images: ${{ secrets.DOCKERHUB_USERNAME }}/desperado
           tags: |
             ${{ steps.release.outputs.tags }}
             type=sha,format=short,enable=${{ github.event_name == 'workflow_dispatch' && inputs.release_tag == '' }}
@@ -211,6 +211,6 @@ jobs:
       - name: Sign the image
         if: env.HAS_SECRETS == 'true' && !inputs.retag
         env:
-          IMAGE: ${{ secrets.DOCKERHUB_USERNAME }}/soulshale
+          IMAGE: ${{ secrets.DOCKERHUB_USERNAME }}/desperado
           DIGEST: ${{ steps.push.outputs.digest }}
         run: cosign sign --yes "$IMAGE@$DIGEST"

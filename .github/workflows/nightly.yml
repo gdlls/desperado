@@ -131,7 +131,7 @@ jobs:
         with:
           save-if: false
       - run: cargo build --release --locked -p soulshale
-      - run: ls -l target/release/soulshale
+      - run: ls -l target/release/desperado
 
   fuzz:
     name: Fuzzing

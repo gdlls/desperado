@@ -24,7 +24,7 @@ pub(crate) fn apply(net: &mut NetState, config: &Config, dir: &Path) {
         fingerprint: rules.relay_fingerprint.trim().to_owned(),
         pin: rules.relay_pin.trim().to_ascii_lowercase(),
         dir: dir.to_owned(),
-        software: format!("Soulshale {}", env!("CARGO_PKG_VERSION")),
+        software: format!("Desperado {}", env!("CARGO_PKG_VERSION")),
     };
     if net
         .tunnel

@@ -177,7 +177,7 @@ pub fn run(root: &Path, args: &[&str]) -> Result<()> {
     let server_bin = o
         .binary
         .clone()
-        .unwrap_or_else(|| bin_dir.join("soulshale"));
+        .unwrap_or_else(|| bin_dir.join("desperado"));
     let server_bin =
         std::fs::canonicalize(&server_bin).map_err(|e| format!("{}: {e}", server_bin.display()))?;
     let loadbot = bin_dir.join("loadbot");

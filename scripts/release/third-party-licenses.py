@@ -107,10 +107,10 @@ def main():
         key=lambda c: (c["package"]["name"], c["package"]["version"]),
     )
     out = [
-        "Third-party software in Soulshale\n\n"
-        "The Soulshale server binary contains the following third-party software. Each part is\n"
+        "Third-party software in Desperado\n\n"
+        "The Desperado server binary contains the following third-party software. Each part is\n"
         "used under the licence named for it; the licence texts and notices follow below.\n"
-        "Soulshale itself is licensed under the Apache License, Version 2.0 (LICENSE, NOTICE).\n\n"
+        "Desperado itself is licensed under the Apache License, Version 2.0 (LICENSE, NOTICE).\n\n"
         f"Built for: {', '.join(targets)}\n\n"
     ]
 

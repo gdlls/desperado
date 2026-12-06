@@ -4,13 +4,13 @@ name: Release
 # tag v<version>+mc<minecraft version> (e.g. v0.1.0-beta.1+mc26.3; docs/development.md,
 # "Releases"). Pre-release versions become GitHub pre-releases. A manual run is a dry run: it
 # builds and uploads the archives as workflow artifacts and publishes nothing. The Docker Hub
-# image is built from the same Linux binaries (job docker; pushed on a tag). On a tag, soulshale.exe is code-signed before the
-# release is published (in the zip and as the bare soulshale-<version>-mc<mc>-windows-x86_64.exe;
+# image is built from the same Linux binaries (job docker; pushed on a tag). On a tag, desperado.exe is code-signed before the
+# release is published (in the zip and as the bare desperado-<version>-mc<mc>-windows-x86_64.exe;
 # every platform also gets its bare binary next to its archive) when the release-signing environment holds the signing secrets
 # (docs/development.md, "Signing the Windows build"); without them it is published unsigned.
 # A tag also gets build provenance attestations of every release file and a keyless Sigstore
 # signature of SHA256SUMS (SHA256SUMS.sigstore.json) and of the Docker image. Next to the
-# per-platform files, soulshale-<version>-mc<mc>-all-platforms.zip holds the binaries of every
+# per-platform files, desperado-<version>-mc<mc>-all-platforms.zip holds the binaries of every
 # platform (Windows signed) in one download (scripts/release/all-platforms.sh).
 #
 # Only a pushed v* tag publishes, signs or pushes (meta's output `publish`); a manual run is a dry
@@ -58,7 +58,7 @@ jobs:
   # the other; `package` packs them. Linux: static musl binaries (jemalloc on x86_64, mimalloc on aarch64), cross-compiled with
   # cargo-zigbuild, so they run on any distribution; x86_64 also the x86-64-v3 build (AVX2),
   # which the baseline binary starts on CPUs that have it (crates/soulshale/src/cpu.rs); plus
-  # soulshale-gnu (glibc 2.28), which loads plugins (crates/soulshale/src/runtime.rs). Every binary
+  # desperado-gnu (glibc 2.28), which loads plugins (crates/soulshale/src/runtime.rs). Every binary
   # of a platform embeds the third-party licences of all of that platform's targets (`licences`).
   build:
     name: Build ${{ matrix.os }}-${{ matrix.arch }} ${{ matrix.file }}
@@ -71,14 +71,14 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { os: linux, arch: x86_64, file: soulshale, runner: ubuntu-latest, target: x86_64-unknown-linux-musl, zig: true, smoke: true, licences: x86_64-unknown-linux-musl x86_64-unknown-linux-gnu }
-          - { os: linux, arch: x86_64, file: soulshale-x86-64-v3, runner: ubuntu-latest, target: x86_64-unknown-linux-musl, zig: true, rustflags: -C target-cpu=x86-64-v3, licences: x86_64-unknown-linux-musl x86_64-unknown-linux-gnu }
-          - { os: linux, arch: x86_64, file: soulshale-gnu, runner: ubuntu-latest, target: x86_64-unknown-linux-gnu, glibc: ".2.28", features: release-allocator, zig: true, smoke: true, licences: x86_64-unknown-linux-musl x86_64-unknown-linux-gnu }
-          - { os: linux, arch: aarch64, file: soulshale, runner: ubuntu-latest, target: aarch64-unknown-linux-musl, zig: true, licences: aarch64-unknown-linux-musl aarch64-unknown-linux-gnu }
-          - { os: linux, arch: aarch64, file: soulshale-gnu, runner: ubuntu-latest, target: aarch64-unknown-linux-gnu, glibc: ".2.28", features: release-allocator, zig: true, licences: aarch64-unknown-linux-musl aarch64-unknown-linux-gnu }
-          - { os: windows, arch: x86_64, file: soulshale.exe, runner: windows-latest, target: x86_64-pc-windows-msvc, smoke: true, licences: x86_64-pc-windows-msvc }
-          - { os: macos, arch: aarch64, file: soulshale, runner: macos-latest, target: aarch64-apple-darwin, smoke: true, licences: aarch64-apple-darwin }
-          - { os: macos, arch: x86_64, file: soulshale, runner: macos-latest, target: x86_64-apple-darwin, licences: x86_64-apple-darwin }
+          - { os: linux, arch: x86_64, file: desperado, runner: ubuntu-latest, target: x86_64-unknown-linux-musl, zig: true, smoke: true, licences: x86_64-unknown-linux-musl x86_64-unknown-linux-gnu }
+          - { os: linux, arch: x86_64, file: desperado-x86-64-v3, runner: ubuntu-latest, target: x86_64-unknown-linux-musl, zig: true, rustflags: -C target-cpu=x86-64-v3, licences: x86_64-unknown-linux-musl x86_64-unknown-linux-gnu }
+          - { os: linux, arch: x86_64, file: desperado-gnu, runner: ubuntu-latest, target: x86_64-unknown-linux-gnu, glibc: ".2.28", features: release-allocator, zig: true, smoke: true, licences: x86_64-unknown-linux-musl x86_64-unknown-linux-gnu }
+          - { os: linux, arch: aarch64, file: desperado, runner: ubuntu-latest, target: aarch64-unknown-linux-musl, zig: true, licences: aarch64-unknown-linux-musl aarch64-unknown-linux-gnu }
+          - { os: linux, arch: aarch64, file: desperado-gnu, runner: ubuntu-latest, target: aarch64-unknown-linux-gnu, glibc: ".2.28", features: release-allocator, zig: true, licences: aarch64-unknown-linux-musl aarch64-unknown-linux-gnu }
+          - { os: windows, arch: x86_64, file: desperado.exe, runner: windows-latest, target: x86_64-pc-windows-msvc, smoke: true, licences: x86_64-pc-windows-msvc }
+          - { os: macos, arch: aarch64, file: desperado, runner: macos-latest, target: aarch64-apple-darwin, smoke: true, licences: aarch64-apple-darwin }
+          - { os: macos, arch: x86_64, file: desperado, runner: macos-latest, target: x86_64-apple-darwin, licences: x86_64-apple-darwin }
     defaults:
       run:
         shell: bash
@@ -158,8 +158,8 @@ jobs:
           [[ -n "$EXTRA_RUSTFLAGS" ]] && export RUSTFLAGS="$EXTRA_RUSTFLAGS"
           cargo "$build" --release --locked -p soulshale ${features[@]+"${features[@]}"} \
               --target "${{ matrix.target }}${{ matrix.glibc }}"
-          exe=soulshale
-          [[ "${{ matrix.os }}" == windows ]] && exe=soulshale.exe
+          exe=desperado
+          [[ "${{ matrix.os }}" == windows ]] && exe=desperado.exe
           mkdir -p bin
           cp "target/${{ matrix.target }}/release/$exe" "bin/${{ matrix.file }}"
           cp "$SOULSHALE_THIRD_PARTY_LICENSES" bin/THIRD-PARTY-LICENSES
@@ -192,11 +192,11 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { os: linux, arch: x86_64, main: soulshale }
-          - { os: linux, arch: aarch64, main: soulshale }
-          - { os: windows, arch: x86_64, main: soulshale.exe }
-          - { os: macos, arch: aarch64, main: soulshale }
-          - { os: macos, arch: x86_64, main: soulshale }
+          - { os: linux, arch: x86_64, main: desperado }
+          - { os: linux, arch: aarch64, main: desperado }
+          - { os: windows, arch: x86_64, main: desperado.exe }
+          - { os: macos, arch: aarch64, main: desperado }
+          - { os: macos, arch: x86_64, main: desperado }
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
@@ -221,7 +221,7 @@ jobs:
           ls -l dist
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: soulshale-${{ matrix.os }}-${{ matrix.arch }}
+          name: desperado-${{ matrix.os }}-${{ matrix.arch }}
           path: dist/*
           if-no-files-found: error
 
@@ -281,7 +281,7 @@ jobs:
           for pair in amd64:x86_64 arm64:aarch64; do
             dest="target/docker/${pair%%:*}" arch="${pair#*:}"
             mkdir -p "$dest/licenses"
-            cp "bin/bin-linux-$arch-soulshale/THIRD-PARTY-LICENSES" "$dest/licenses/"
+            cp "bin/bin-linux-$arch-desperado/THIRD-PARTY-LICENSES" "$dest/licenses/"
             for dir in bin/bin-linux-"$arch"-*; do
               file="${dir#bin/bin-linux-"$arch"-}"
               cmp "$dest/licenses/THIRD-PARTY-LICENSES" "$dir/THIRD-PARTY-LICENSES"
@@ -307,7 +307,7 @@ jobs:
       - name: The version tag is not published yet
         if: env.PUSH == 'true'
         env:
-          IMAGE: ${{ secrets.DOCKERHUB_USERNAME }}/soulshale
+          IMAGE: ${{ secrets.DOCKERHUB_USERNAME }}/desperado
           TAGS: ${{ steps.release.outputs.list }}
         run: |
           read -r version _ <<< "$TAGS"
@@ -319,7 +319,7 @@ jobs:
       - id: meta
         uses: docker/metadata-action@c299e40c65443455700f0fdfc63efafe5b349051 # v5.10.0
         with:
-          images: ${{ env.PUSH == 'true' && secrets.DOCKERHUB_USERNAME || 'soulshale' }}/soulshale
+          images: ${{ env.PUSH == 'true' && secrets.DOCKERHUB_USERNAME || 'desperado' }}/desperado
           tags: |
             ${{ steps.release.outputs.tags }}
             type=sha,format=short,enable=${{ env.PUSH != 'true' }}
@@ -331,13 +331,13 @@ jobs:
           platforms: linux/amd64
           build-args: BINARY=prebuilt
           load: true
-          tags: soulshale:check
+          tags: desperado:check
       - name: Check the image
         run: |
-          docker run --rm --entrypoint /soulshale soulshale:check --version
-          docker run --rm --entrypoint /soulshale soulshale:check license --third-party > embedded.txt
-          head -n 1 embedded.txt | grep -qx 'Third-party software in Soulshale'
-          id="$(docker create soulshale:check)"
+          docker run --rm --entrypoint /desperado desperado:check --version
+          docker run --rm --entrypoint /desperado desperado:check license --third-party > embedded.txt
+          head -n 1 embedded.txt | grep -qx 'Third-party software in Desperado'
+          id="$(docker create desperado:check)"
           docker cp "$id:/licenses" licenses
           docker rm "$id" > /dev/null
           find licenses -type f | sort
@@ -367,11 +367,11 @@ jobs:
       - name: Sign the image
         if: env.PUSH == 'true'
         env:
-          IMAGE: ${{ secrets.DOCKERHUB_USERNAME }}/soulshale
+          IMAGE: ${{ secrets.DOCKERHUB_USERNAME }}/desperado
           DIGEST: ${{ steps.push.outputs.digest }}
         run: cosign sign --yes "$IMAGE@$DIGEST"
 
-  # Signs soulshale.exe in the Windows archive (and puts the signed one in place of the bare
+  # Signs desperado.exe in the Windows archive (and puts the signed one in place of the bare
   # executable asset) with the Certum cloud certificate (SimplySign
   # Desktop, logged in unattended with a TOTP code) and replaces the build's artifact. Only in a
   # publishing run (a pushed v* tag): the release-signing environment admits only v* tags, so pull
@@ -404,7 +404,7 @@ jobs:
         run: |
           $present = @($env:HAS_USER, $env:HAS_TOTP | Where-Object { $_ -eq 'true' }).Count
           if ($present -eq 0) {
-            Write-Host "::notice::No signing secrets in the release-signing environment: soulshale.exe is published unsigned."
+            Write-Host "::notice::No signing secrets in the release-signing environment: desperado.exe is published unsigned."
             "enabled=false" >> $env:GITHUB_OUTPUT
           } elseif ($present -eq 1) {
             Write-Host "::error::Only one of CERTUM_SIMPLYSIGN_USER and CERTUM_TOTP_URI is set in the release-signing environment; set both (or neither for an unsigned release)."
@@ -420,7 +420,7 @@ jobs:
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         if: steps.secrets.outputs.enabled == 'true'
         with:
-          name: soulshale-windows-x86_64
+          name: desperado-windows-x86_64
           path: dist
       - name: Install SimplySign Desktop
         if: steps.secrets.outputs.enabled == 'true'
@@ -440,7 +440,7 @@ jobs:
           CERTUM_SIMPLYSIGN_USER: ${{ secrets.CERTUM_SIMPLYSIGN_USER }}
           CERTUM_TOTP_URI: ${{ secrets.CERTUM_TOTP_URI }}
         run: scripts/release/simplysign-login.ps1
-      - name: Sign and verify soulshale.exe
+      - name: Sign and verify desperado.exe
         if: steps.secrets.outputs.enabled == 'true'
         env:
           CERT_THUMBPRINT: ${{ vars.CERTUM_CERT_THUMBPRINT }}
@@ -451,7 +451,7 @@ jobs:
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: steps.secrets.outputs.enabled == 'true'
         with:
-          name: soulshale-windows-x86_64
+          name: desperado-windows-x86_64
           path: dist/*
           if-no-files-found: error
           overwrite: true
@@ -477,7 +477,7 @@ jobs:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
-          pattern: soulshale-*
+          pattern: desperado-*
           path: dist
           merge-multiple: true
       # One zip with every platform's binaries, from the archives above (Windows signed on a tag).
@@ -502,20 +502,20 @@ jobs:
           TAG: ${{ needs.meta.outputs.tag }}
           REPO: ${{ github.repository }}
         run: |
-          (cd dist && sha256sum soulshale-* > SHA256SUMS && cat SHA256SUMS)
+          (cd dist && sha256sum desperado-* > SHA256SUMS && cat SHA256SUMS)
           {
             if [[ "$PRERELEASE" == true ]]; then
-              echo "**Beta of Soulshale $VERSION for Minecraft Java Edition $MC.** Back up your worlds; please report problems as issues."
+              echo "**Beta of Desperado $VERSION for Minecraft Java Edition $MC.** Back up your worlds; please report problems as issues."
             else
-              echo "**Soulshale $VERSION for Minecraft Java Edition $MC.**"
+              echo "**Desperado $VERSION for Minecraft Java Edition $MC.**"
             fi
             echo
             if [[ "$SIGNED" == true ]]; then
-              signature="\`soulshale.exe\` is code-signed (publisher: Open Source Developer Hannes Thöne)."
+              signature="\`desperado.exe\` is code-signed (publisher: Open Source Developer Hannes Thöne)."
             else
-              signature="\`soulshale.exe\` is not code-signed in this release; Windows SmartScreen may warn on the first start."
+              signature="\`desperado.exe\` is not code-signed in this release; Windows SmartScreen may warn on the first start."
             fi
-            echo "Download the archive for your system, unpack it (Linux and macOS: \`tar -xf <file>.tar.xz\`) and start \`soulshale\` (\`soulshale.exe\` on Windows); the README.txt inside explains the first start. Or download only the program without unpacking (\`${NAME}-<os>-<arch>\`, Windows: \`${NAME}-windows-x86_64.exe\`), put it into its own folder and start it there; the first start writes LICENSE, NOTICE, THIRD-PARTY-LICENSES and README.txt next to it, \`--license\` prints the licence and \`--license --third-party\` the licences of the third-party software in it. On Linux and macOS make it executable once with \`chmod +x <file>\`; on macOS the binary is not signed, so also run \`xattr -d com.apple.quarantine <file>\` (or open it once with right-click > Open). Plugins on Linux need the archive (it holds \`soulshale-gnu\`). All systems in one file: \`${NAME}-all-platforms.zip\` (one folder per system with its programs, README.txt for all). Licence: [LICENSE](https://github.com/${REPO}/blob/${TAG}/LICENSE), [NOTICE](https://github.com/${REPO}/blob/${TAG}/NOTICE). Docker: \`docker pull thoenehannes/soulshale:${VERSION}-mc${MC}\`. Checksums: SHA256SUMS (signed with Sigstore: SHA256SUMS.sigstore.json; build provenance: \`gh attestation verify <file> --repo ${REPO}\`). $signature"
+            echo "Download the archive for your system, unpack it (Linux and macOS: \`tar -xf <file>.tar.xz\`) and start \`desperado\` (\`desperado.exe\` on Windows); the README.txt inside explains the first start. Or download only the program without unpacking (\`${NAME}-<os>-<arch>\`, Windows: \`${NAME}-windows-x86_64.exe\`), put it into its own folder and start it there; the first start writes LICENSE, NOTICE, THIRD-PARTY-LICENSES and README.txt next to it, \`--license\` prints the licence and \`--license --third-party\` the licences of the third-party software in it. On Linux and macOS make it executable once with \`chmod +x <file>\`; on macOS the binary is not signed, so also run \`xattr -d com.apple.quarantine <file>\` (or open it once with right-click > Open). Plugins on Linux need the archive (it holds \`desperado-gnu\`). All systems in one file: \`${NAME}-all-platforms.zip\` (one folder per system with its programs, README.txt for all). Licence: [LICENSE](https://github.com/${REPO}/blob/${TAG}/LICENSE), [NOTICE](https://github.com/${REPO}/blob/${TAG}/NOTICE). Docker: \`docker pull \${DOCKERHUB_USER:-desperado}:${VERSION}-mc${MC}\`. Checksums: SHA256SUMS (signed with Sigstore: SHA256SUMS.sigstore.json; build provenance: \`gh attestation verify <file> --repo ${REPO}\`). Desperado is a fork of Soulshale (https://github.com/hthoene/soulshale). $signature"
             # The version's section of CHANGELOG.md, without its heading.
             changes="$(awk -v v="## $VERSION" '$0 == v { on = 1; next } on && /^## / { exit } on' CHANGELOG.md)"
             if [[ -n "${changes//[[:space:]]/}" ]]; then
@@ -532,7 +532,7 @@ jobs:
         if: needs.meta.outputs.publish == 'true'
         with:
           subject-path: |
-            dist/soulshale-*
+            dist/desperado-*
             dist/SHA256SUMS
       - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
         if: needs.meta.outputs.publish == 'true'

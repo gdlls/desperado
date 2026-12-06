@@ -58,7 +58,7 @@ pub(crate) fn run(shared: &Shared, sender: &Sender<'_>, line: &str) -> Option<Co
                 Err(e) => red(format!("The configuration was not reloaded: {e}")),
             },
             Some("info") => yellow(format!(
-                "Soulshale proxy {} for Minecraft {}: {} players, servers: {}.",
+                "Desperado proxy {} for Minecraft {}: {} players, servers: {}.",
                 env!("CARGO_PKG_VERSION"),
                 soulshale_protocol::VERSION_ID,
                 shared

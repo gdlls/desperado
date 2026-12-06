@@ -166,17 +166,17 @@ fn release_fast_size(root: &Path, target: &str) -> Result<u64> {
     let dir = target_dir.join("release-fast");
     if target.contains("windows") {
         // The symbols are in the .pdb next to it.
-        let exe = dir.join("soulshale.exe");
+        let exe = dir.join("desperado.exe");
         return std::fs::metadata(&exe)
             .map(|m| m.len())
             .map_err(|e| format!("{}: {e}", exe.display()));
     }
     // release-fast keeps the symbols (profiling); the release profile strips them.
-    let stripped = dir.join("soulshale.size-stripped");
+    let stripped = dir.join("desperado.size-stripped");
     let status = Command::new("strip")
         .arg("-o")
         .arg(&stripped)
-        .arg(dir.join("soulshale"))
+        .arg(dir.join("desperado"))
         .status()
         .map_err(|e| format!("strip (binutils): {e}"))?;
     if !status.success() {

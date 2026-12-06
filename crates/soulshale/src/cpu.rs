@@ -1,8 +1,8 @@
 //! CPU level dispatch: the Linux x86-64 release archives and the Docker image ship the baseline
-//! build (`soulshale`, runs on every x86-64 CPU) and an x86-64-v3 build (`soulshale-x86-64-v3`,
+//! build (`desperado`, runs on every x86-64 CPU) and an x86-64-v3 build (`desperado-x86-64-v3`,
 //! AVX2/BMI2/FMA, bit-identical results, fewer instructions). The static baseline build starts the v3
 //! build in its place when the CPU has its features; `SOULSHALE_CPU=baseline` turns that off.
-//! `soulshale-gnu` (plugins, see runtime.rs) never does: it runs as it is.
+//! `desperado-gnu` (plugins, see runtime.rs) never does: it runs as it is.
 
 /// The CPU level this binary was built for.
 pub fn level() -> &'static str {
@@ -28,7 +28,7 @@ pub fn dispatch() -> Option<String> {
     use std::os::unix::process::CommandExt as _;
 
     /// File name of the x86-64-v3 build next to the baseline binary.
-    const V3_BINARY: &str = "soulshale-x86-64-v3";
+    const V3_BINARY: &str = "desperado-x86-64-v3";
 
     let exe = std::env::current_exe().ok()?;
     let v3 = exe.with_file_name(V3_BINARY);

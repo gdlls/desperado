@@ -172,7 +172,7 @@ pub fn run(root: &Path, args: &[&str]) -> Result<()> {
                 "-p",
                 "soulshale",
             ]))?;
-            crate::target_dir(root).join(&o.profile).join("soulshale")
+            crate::target_dir(root).join(&o.profile).join("desperado")
         }
     };
     let binary =

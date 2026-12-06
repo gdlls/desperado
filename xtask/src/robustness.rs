@@ -180,7 +180,7 @@ pub fn run(root: &Path, args: &[&str]) -> Result<()> {
         root: root.to_owned(),
         base: out.join("base"),
         out,
-        soulshale: bin_dir.join("soulshale"),
+        soulshale: bin_dir.join("desperado"),
         loadbot: bin_dir.join("loadbot"),
         java_home: java_home(),
         plugin: None,

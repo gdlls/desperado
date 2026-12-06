@@ -2,7 +2,7 @@
 # Soulshale installer for Linux (x86_64 and aarch64, e.g. Raspberry Pi OS Lite 64-bit, Debian,
 # Ubuntu and other systemd distributions).
 #
-#   curl -fsSL https://raw.githubusercontent.com/hthoene/soulshale/main/scripts/install.sh | sudo sh
+#   curl -fsSL https://raw.githubusercontent.com/gdlls/desperado/main/scripts/install.sh | sudo sh
 #
 # Options go after `sh -s --`, e.g. `... | sudo sh -s -- --accept-eula --port 25566`.
 # Run it again to update: it replaces the program and keeps worlds and settings.
@@ -16,7 +16,7 @@
 
 set -eu
 
-REPO=hthoene/soulshale
+REPO=gdlls/desperado
 API="https://api.github.com/repos/$REPO/releases"
 RAW_URL="https://raw.githubusercontent.com/$REPO/main/scripts/install.sh"
 EULA_URL=https://aka.ms/MinecraftEULA
@@ -234,10 +234,10 @@ find_release() {
     SUMS_URL=$(url_of SHA256SUMS)
     BUNDLE_URL=$(url_of 'SHA256SUMS\.sigstore\.json')
     ASSET_URL=
-    if have xz; then ASSET_URL=$(url_of "soulshale-[^/]*-linux-$ARCH\.tar\.xz"); fi
-    [ -n "$ASSET_URL" ] || ASSET_URL=$(url_of "soulshale-[^/]*-linux-$ARCH\.tar\.gz")
+    if have xz; then ASSET_URL=$(url_of "desperado-[^/]*-linux-$ARCH\.tar\.xz"); fi
+    [ -n "$ASSET_URL" ] || ASSET_URL=$(url_of "desperado-[^/]*-linux-$ARCH\.tar\.gz")
     # Without an archive: the bare program (no plugin build, no AVX2 build).
-    [ -n "$ASSET_URL" ] || ASSET_URL=$(url_of "soulshale-[^/]*-linux-$ARCH")
+    [ -n "$ASSET_URL" ] || ASSET_URL=$(url_of "desperado-[^/]*-linux-$ARCH")
     [ -n "$ASSET_URL" ] || die "release $TAG has no Linux $ARCH download"
     [ -n "$SUMS_URL" ] || die "release $TAG has no SHA256SUMS"
     ASSET=${ASSET_URL##*/}
@@ -267,18 +267,18 @@ download_release() {
             case $ASSET in *.xz) z=-J ;; *) z=-z ;; esac
             tar -C "$TMP" $z -xf "$TMP/$ASSET"
             src=$TMP/${ASSET%.tar.*}
-            [ -x "$src/soulshale" ] || die "$ASSET has no soulshale program"
-            # Every file of the archive: the extra builds (soulshale-gnu for plugins,
-            # soulshale-x86-64-v3) must lie next to soulshale, which starts them.
+            [ -x "$src/desperado" ] || die "$ASSET has no desperado program"
+            # Every file of the archive: the extra builds (desperado-gnu for plugins,
+            # desperado-x86-64-v3) must lie next to desperado, which starts them.
             cp -p "$src"/* "$TMP/new/"
             ;;
         *)
-            cp "$TMP/$ASSET" "$TMP/new/soulshale"
-            chmod 755 "$TMP/new/soulshale"
+            cp "$TMP/$ASSET" "$TMP/new/desperado"
+            chmod 755 "$TMP/new/desperado"
             ;;
     esac
     printf '%s\n' "$TAG" >"$TMP/new/VERSION"
-    "$TMP/new/soulshale" --version >/dev/null 2>&1 || die "the downloaded program does not start on this machine"
+    "$TMP/new/desperado" --version >/dev/null 2>&1 || die "the downloaded program does not start on this machine"
 }
 
 # Swaps bin/ for the new one; a running server keeps its old files until it restarts.
@@ -445,7 +445,7 @@ EOF
     cat >"$UNIT" <<EOF
 # Written by the Soulshale installer; running it again rewrites this file.
 [Unit]
-Description=Soulshale Minecraft server ($SERVICE)
+Description=Desperado Minecraft server ($SERVICE)
 Documentation=https://docs.soulshale.org
 Wants=network-online.target
 After=network-online.target $SERVICE.socket
@@ -456,7 +456,7 @@ Type=simple
 User=$SERVICE
 Group=$(id -gn "$SERVICE")
 WorkingDirectory=$SERVER
-ExecStart=$BIN/soulshale run --dir $SERVER
+ExecStart=$BIN/desperado run --dir $SERVER
 Sockets=$SERVICE.socket
 StandardInput=socket
 StandardOutput=journal
@@ -641,7 +641,7 @@ main() {
     trap 'exit 1' INT TERM
 
     find_release
-    if [ -z "$FORCE" ] && [ -x "$BIN/soulshale" ] && [ "$(cat "$BIN/VERSION" 2>/dev/null)" = "$TAG" ]; then
+    if [ -z "$FORCE" ] && [ -x "$BIN/desperado" ] && [ "$(cat "$BIN/VERSION" 2>/dev/null)" = "$TAG" ]; then
         say "$TAG is installed already (--force downloads it again)."
         UPDATED=
     else

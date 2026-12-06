@@ -101,7 +101,7 @@ lobby = "127.0.0.1:25565"
 # [servers.survival]
 # address = "127.0.0.1:25566"
 # [servers.survival.on-demand]
-# start = { command = "./soulshale", dir = "/srv/survival" }
+# start = { command = "./desperado", dir = "/srv/survival" }
 # stop = { input = "stop" }
 # stop-after-idle = 300
 
@@ -154,7 +154,7 @@ enabled = false
 # max-worlds = 1000
 # delete-after-days = 0
 # [worlds.on-demand]
-# start = { command = "/opt/soulshale/soulshale", output = "console.log" }
+# start = { command = "/opt/soulshale/desperado", output = "console.log" }
 # stop = { input = "stop" }
 
 # "proxy reload" (console or command) reads this file again. It applies to new connections:

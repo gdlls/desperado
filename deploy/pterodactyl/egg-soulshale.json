@@ -5,19 +5,19 @@
     "update_url": null
   },
   "exported_at": "2026-11-24T00:00:00+00:00",
-  "name": "Soulshale",
+  "name": "Desperado",
   "author": "soulshale@hthoene.de",
-  "description": "Soulshale: a Minecraft Java Edition server written in Rust that behaves like Vanilla in game; fast, multithreaded and low on RAM. The startup page shows the essential settings first, then every server.properties and soulshale.toml setting, grouped by area. For only the basic settings use the egg \"Soulshale (Simple)\". The image (Startup page) picks the Minecraft version; the default \"Latest Minecraft\" always runs the newest release (the newest beta while no release exists) and follows new versions on the next restart, other new versions appear after re-importing this egg. https://github.com/hthoene/soulshale",
+  "description": "Desperado: a Minecraft Java Edition server written in Rust that behaves like Vanilla in game; fast, multithreaded and low on RAM. A fork of Soulshale (https://github.com/hthoene/soulshale). The startup page shows the essential settings first, then every server.properties and soulshale.toml setting, grouped by area. For only the basic settings use the egg \"Desperado (Simple)\". The image (Startup page) picks the Minecraft version; the default \"Latest Minecraft\" always runs the newest release (the newest beta while no release exists) and follows new versions on the next restart, other new versions appear after re-importing this egg. https://github.com/gdlls/desperado",
   "features": [
     "eula"
   ],
   "docker_images": {
-    "Latest Minecraft": "thoenehannes/soulshale:latest",
-    "Minecraft 26.3 - Beta": "thoenehannes/soulshale:mc26.3-beta",
-    "Latest Minecraft - Beta": "thoenehannes/soulshale:beta"
+    "Latest Minecraft": "gdlls/desperado:latest",
+    "Minecraft 26.3 - Beta": "gdlls/desperado:mc26.3-beta",
+    "Latest Minecraft - Beta": "gdlls/desperado:beta"
   },
   "file_denylist": [],
-  "startup": "env SOULSHALE_SERVER_PORT={{SERVER_PORT}} SOULSHALE_BEDROCK__PORT=${SOULSHALE_BEDROCK__PORT:-{{SERVER_PORT}}} /soulshale run --dir /home/container",
+  "startup": "env SOULSHALE_SERVER_PORT={{SERVER_PORT}} SOULSHALE_BEDROCK__PORT=${SOULSHALE_BEDROCK__PORT:-{{SERVER_PORT}}} /desperado run --dir /home/container",
   "config": {
     "files": "{}",
     "startup": "{\"done\":\")! For help, type \"}",
@@ -26,7 +26,7 @@
   },
   "scripts": {
     "installation": {
-      "script": "#!/bin/ash\n# Soulshale needs no installation: the image holds the server, and the first start downloads\n# Mojang's server jar for the Vanilla data into cache/.\nmkdir -p /mnt/server\necho \"Nothing to install.\"\n",
+      "script": "#!/bin/ash\n# Desperado needs no installation: the image holds the server, and the first start downloads\n# Mojang's server jar for the Vanilla data into cache/.\nmkdir -p /mnt/server\necho \"Nothing to install.\"\n",
       "container": "ghcr.io/pterodactyl/installers:alpine",
       "entrypoint": "ash"
     }
@@ -2834,7 +2834,7 @@
     },
     {
       "name": "Plugins: Runtime",
-      "description": "Which build loads the plugins. The Linux release archives and the Docker image run a static build, which cannot load libraries, and ship `soulshale-gnu` (built from the same commit against glibc) next to it: `\"auto\"` starts `soulshale-gnu` in its place when `plugins/` holds plugins (packages or Paper/Spigot jars), `\"gnu\"` always, `\"static\"` never (plugins are then not loaded). Other builds load plugins themselves and ignore this. default: the profile's value (paper profile: auto). soulshale.toml: plugins.runtime.",
+      "description": "Which build loads the plugins. The Linux release archives and the Docker image run a static build, which cannot load libraries, and ship `desperado-gnu` (built from the same commit against glibc) next to it: `\"auto\"` starts `desperado-gnu` in its place when `plugins/` holds plugins (packages or Paper/Spigot jars), `\"gnu\"` always, `\"static\"` never (plugins are then not loaded). Other builds load plugins themselves and ignore this. default: the profile's value (paper profile: auto). soulshale.toml: plugins.runtime.",
       "env_variable": "SOULSHALE_PLUGINS__RUNTIME",
       "default_value": "default",
       "user_viewable": true,

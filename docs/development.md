@@ -218,16 +218,16 @@ the short commit hash (needs `PRIVATE_DOCKER_REPO_KEY`). Plain
 `docker build .` builds the binary inside the image instead.
 
 Plugins: the static binaries cannot load libraries, so the image and the Linux release archives
-also ship `soulshale-gnu` (zigbuild `<arch>-unknown-linux-gnu.2.28`, feature `release-allocator`: the same allocator), and the
+also ship `desperado-gnu` (zigbuild `<arch>-unknown-linux-gnu.2.28`, feature `release-allocator`: the same allocator), and the
 image the glibc files it and a Java runtime load (from `debian:bookworm-slim`, copied without
 running anything). The static binary starts it in its place only when `plugins/` holds plugins
 (`crates/soulshale/src/runtime.rs`, `plugins.runtime`).
 
-Linux x86_64 (image and release archive) ships two builds: `soulshale` for every x86-64 CPU and
-`soulshale-x86-64-v3` (AVX2/BMI2/FMA, bit-identical, fewer instructions). The baseline binary
+Linux x86_64 (image and release archive) ships two builds: `desperado` for every x86-64 CPU and
+`desperado-x86-64-v3` (AVX2/BMI2/FMA, bit-identical, fewer instructions). The baseline binary
 starts the v3 build in its place when the CPU supports it (`crates/soulshale/src/cpu.rs`) and the
 log says which one runs (`CPU build: ...`); `SOULSHALE_CPU=baseline` keeps the baseline. The static
-builds and `soulshale-gnu` bring their own allocator (`crates/soulshale/src/alloc.rs`): jemalloc
+builds and `desperado-gnu` bring their own allocator (`crates/soulshale/src/alloc.rs`): jemalloc
 on x86-64 (a background thread returns freed pages after 1 s, `background_thread:true,
 dirty_decay_ms:1000,muzzy_decay_ms:0` as built-in options, which `_RJEM_MALLOC_CONF` overrides;
 #591: 15-35 MiB less RSS with players than mimalloc at the same speed), mimalloc on aarch64
@@ -402,7 +402,7 @@ To release: set the workspace version (and the `version` of every internal crate
 `v<version>+mc<minecraft>` on that commit. The tag starts `.github/workflows/release.yml`:
 
 - It builds the release profile for Linux (static musl, x86_64 and aarch64, cargo-zigbuild,
-  plus `soulshale-x86-64-v3` and `soulshale-gnu` for plugins), Windows (x86_64, static C runtime)
+  plus `desperado-x86-64-v3` and `desperado-gnu` for plugins), Windows (x86_64, static C runtime)
   and macOS (aarch64 and x86_64), one job per binary, packs each platform's binaries with
   LICENSE, NOTICE, THIRD-PARTY-LICENSES and a README.txt (`scripts/release/package.sh`, template
   `scripts/release/README.txt`) and creates the GitHub release with SHA256SUMS and generated
@@ -467,7 +467,7 @@ the download's progress.
 
 ### Signing the Windows build
 
-`soulshale.exe` is signed with a Certum code signing certificate kept in Certum's cloud
+`desperado.exe` is signed with a Certum code signing certificate kept in Certum's cloud
 (SimplySign). SimplySign has no command-line or API login, only the login dialog of SimplySign
 Desktop, so the release workflow does what a person would: the job `sign` (only on tags) runs on
 `windows-latest`, installs SimplySign Desktop (official installer, pinned by version and
@@ -475,15 +475,15 @@ SHA-256 in `.github/workflows/release.yml`), fills its login dialog with the acc
 a TOTP code computed from the secret of the SimplySign app's QR code
 (`scripts/release/simplysign-login.ps1`, TOTP in `scripts/release/totp.ps1`, tested against the
 RFC 6238 vectors by `scripts/release/totp.tests.ps1`, which the job runs first), waits for the
-certificate in the user's certificate store and signs `soulshale.exe` in the Windows archive
+certificate in the user's certificate store and signs `desperado.exe` in the Windows archive
 with `scripts/release/sign-windows.ps1 -ArchiveDir` (signtool, SHA-256 file digest, RFC 3161
 timestamp from `http://time.certum.pl`, `signtool verify /pa`) and puts the signed
-`soulshale.exe` in place of the bare executable asset. The signed files replace the build's
+`desperado.exe` in place of the bare executable asset. The signed files replace the build's
 artifact, so SHA256SUMS and the release are made from it and the notes say
-"`soulshale.exe` is code-signed (publisher: ...)".
+"`desperado.exe` is code-signed (publisher: ...)".
 
 - Without the secrets (forks, or before they are set) the job only notes that, and the release
-  is published unsigned; its notes say that `soulshale.exe` is not code-signed.
+  is published unsigned; its notes say that `desperado.exe` is not code-signed.
 - With the secrets, any failure (login rejected, no certificate, signing or verification
   failed) fails the job and nothing is published: re-run the failed jobs of the workflow run
   (Actions, the run, "Re-run failed jobs"). A rejected login is retried with a code of a later
@@ -519,7 +519,7 @@ Setting it up, once:
    subject contains "Open Source Developer" is in the account.
 
 The next release tag is then signed; check the job "Sign the Windows build" and Properties >
-Digital Signatures of the downloaded `soulshale.exe`.
+Digital Signatures of the downloaded `desperado.exe`.
 
 #### No signing after publishing
 
@@ -546,7 +546,7 @@ The `size` job of ci.yml (`cargo xtask size`) builds the server with the `releas
 for x86_64-unknown-linux-gnu with `release-allocator` and fails when its stripped size is more
 than 5 % above its `[release-fast]` entry in `size-baseline.toml`. The release build (fat LTO,
 one codegen unit) takes too long for every check run; the release-fast binary is larger than
-the release binary (x86_64 glibc, 0.1.0-beta.11: 57.2 MB against 49.1 MB of `soulshale-gnu`),
+the release binary (x86_64 glibc, 0.1.0-beta.11: 57.2 MB against 49.1 MB of `desperado-gnu`),
 but new code, data and dependencies grow both. The release workflow checks
 the real release binaries against the `[release]` entries the same way, warning only
 (`cargo xtask size --binary <file> --key <os-arch/file> --warn`). When the growth is intended,

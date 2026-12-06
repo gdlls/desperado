@@ -1,4 +1,4 @@
-//! The Soulshale server binary: a thin CLI over `soulshale-server`.
+//! The Desperado server binary: a thin CLI over `soulshale-server`.
 
 mod alloc;
 mod cpu;
@@ -20,7 +20,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use soulshale_server::{Ended, ServerBuilder, ServerHandle, StartError};
 
 const USAGE: &str = "\
-Usage: soulshale [command] [options]
+Usage: desperado [command] [options]
 
 Commands:
   run              Start the server (default)
@@ -133,7 +133,7 @@ fn run(mut args: impl Iterator<Item = String>) -> ExitCode {
         }
     }
     // The CPU build first, then the plugin runtime: with plugins, the static build gives way to
-    // `soulshale-gnu`. In this order the process that logs is the one that decided.
+    // `desperado-gnu`. In this order the process that logs is the one that decided.
     let baseline = cpu::dispatch();
     let runtime = runtime::dispatch(&dir, &version());
     // SAFETY: the process has one thread yet (the logger starts below).
@@ -308,17 +308,17 @@ impl Signals {
     }
 }
 
-/// `Soulshale <version> (Minecraft <id>, <commit>)`.
+/// `Desperado <version> (Minecraft <id>, <commit>)`.
 fn version() -> String {
     format!(
-        "Soulshale {} (Minecraft {}, {})",
+        "Desperado {} (Minecraft {}, {})",
         env!("CARGO_PKG_VERSION"),
         soulshale_data::version::VERSION_ID,
         env!("SOULSHALE_COMMIT")
     )
 }
 
-/// The author, website and licence line of `soulshale --version`.
+/// The author, website and licence line of `desperado --version`.
 fn about() -> String {
     format!(
         "by {}, {}, licensed under {}",
@@ -328,7 +328,7 @@ fn about() -> String {
     )
 }
 
-/// `soulshale convert [--to <format>] [--dir <path>]`.
+/// `desperado convert [--to <format>] [--dir <path>]`.
 fn convert(mut args: impl Iterator<Item = String>) -> ExitCode {
     let mut dir = PathBuf::from(".");
     let mut to = None;
@@ -355,7 +355,7 @@ fn convert(mut args: impl Iterator<Item = String>) -> ExitCode {
     }
 }
 
-/// `soulshale upgrade-world [--dir <path>]`.
+/// `desperado upgrade-world [--dir <path>]`.
 fn upgrade_world(mut args: impl Iterator<Item = String>) -> ExitCode {
     let mut dir = PathBuf::from(".");
     while let Some(arg) = args.next() {
@@ -377,7 +377,7 @@ fn upgrade_world(mut args: impl Iterator<Item = String>) -> ExitCode {
     }
 }
 
-/// `soulshale backup list | restore <backup> [--to <folder>] | export <backup> [--to <file>]`
+/// `desperado backup list | restore <backup> [--to <folder>] | export <backup> [--to <file>]`
 /// with `[--dir <path>]`.
 fn backup(mut args: impl Iterator<Item = String>) -> ExitCode {
     let action = args.next();
@@ -446,7 +446,7 @@ fn backup(mut args: impl Iterator<Item = String>) -> ExitCode {
     }
 }
 
-/// `soulshale trim [undo | purge] [--confirm] [--world <dimension>] [--inhabited <seconds>]
+/// `desperado trim [undo | purge] [--confirm] [--world <dimension>] [--inhabited <seconds>]
 /// [--dir <path>]`.
 fn trim(args: impl Iterator<Item = String>) -> ExitCode {
     let mut args = args.peekable();
@@ -491,7 +491,7 @@ fn trim(args: impl Iterator<Item = String>) -> ExitCode {
     }
 }
 
-/// `soulshale export <target> [--to <format>] [--dir <path>]`.
+/// `desperado export <target> [--to <format>] [--dir <path>]`.
 fn export(mut args: impl Iterator<Item = String>) -> ExitCode {
     let mut dir = PathBuf::from(".");
     let mut target = None;

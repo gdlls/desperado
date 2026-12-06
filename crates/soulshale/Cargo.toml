@@ -1,6 +1,6 @@
 [package]
 name = "soulshale"
-description = "The Soulshale server binary."
+description = "The Desperado server binary (a fork of Soulshale)."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -9,6 +9,12 @@ authors.workspace = true
 repository.workspace = true
 publish = false
 homepage.workspace = true
+
+# The executable is `desperado`. The package keeps the upstream name, so `-p soulshale` and
+# every internal reference stay the same (Desperado is a fork of Soulshale).
+[[bin]]
+name = "desperado"
+path = "src/main.rs"
 
 [dependencies]
 soulshale-config.workspace = true
@@ -43,7 +49,7 @@ mimalloc = { version = "0.1", default-features = false, optional = true }
 libc.workspace = true
 
 [features]
-# soulshale-gnu (the glibc build of the release archives and the Docker image that loads
+# desperado-gnu (the glibc build of the release archives and the Docker image that loads
 # plugins): the same allocator as the static build.
 release-allocator = ["dep:mimalloc", "dep:tikv-jemallocator", "dep:tikv-jemalloc-sys"]
 

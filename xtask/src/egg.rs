@@ -52,15 +52,17 @@ impl Egg {
         }
     }
 }
-/// The image repository on Docker Hub (published by `.github/workflows/release.yml`).
-const REPOSITORY: &str = "thoenehannes/soulshale";
+/// The image repository on Docker Hub (published by `.github/workflows/release.yml`). Desperado
+/// has not published images yet: create the repository and set DOCKERHUB_USERNAME/DOCKERHUB_TOKEN
+/// in the fork's release workflow before the eggs can pull an image.
+const REPOSITORY: &str = "gdlls/desperado";
 /// The generated Minecraft version, relative to the repository root.
 const MC_VERSION_PATH: &str = "data/vanilla/version.toml";
 /// The startup command; the image's entrypoint replaces `{{VAR}}` with the variable. Bedrock
 /// listens on the allocation's port (UDP) unless `Bedrock: Port` is set.
 const STARTUP: &str = "env SOULSHALE_SERVER_PORT={{SERVER_PORT}} \
      SOULSHALE_BEDROCK__PORT=${SOULSHALE_BEDROCK__PORT:-{{SERVER_PORT}}} \
-     /soulshale run --dir /home/container";
+     /desperado run --dir /home/container";
 /// The console line that marks a finished start.
 const DONE: &str = ")! For help, type ";
 /// Rule groups that never belong on a hosted server.
@@ -269,7 +271,7 @@ const RESERVED: &[&str] = &[
     "UUID",
 ];
 const INSTALL_SCRIPT: &str = "#!/bin/ash
-# Soulshale needs no installation: the image holds the server, and the first start downloads
+# Desperado needs no installation: the image holds the server, and the first start downloads
 # Mojang's server jar for the Vanilla data into cache/.
 mkdir -p /mnt/server
 echo \"Nothing to install.\"
@@ -486,26 +488,28 @@ pub fn render(root: &Path, kind: Egg) -> Result<String> {
 
     let (name, description) = match kind {
         Egg::Advanced => (
-            "Soulshale",
-            "Soulshale: a Minecraft Java Edition server written in Rust that behaves like \
-             Vanilla in game; fast, multithreaded and low on RAM. The startup page shows the \
+            "Desperado",
+            "Desperado: a Minecraft Java Edition server written in Rust that behaves like \
+             Vanilla in game; fast, multithreaded and low on RAM. A fork of Soulshale \
+             (https://github.com/hthoene/soulshale). The startup page shows the \
              essential settings first, then every server.properties and soulshale.toml \
              setting, grouped by area. For only the basic settings use the egg \
-             \"Soulshale (Simple)\". The image (Startup page) picks the Minecraft version; the default \
+             \"Desperado (Simple)\". The image (Startup page) picks the Minecraft version; the default \
              \"Latest Minecraft\" always runs the newest release (the newest beta while no \
              release exists) and follows new versions on the next restart, other new versions \
-             appear after re-importing this egg. https://github.com/hthoene/soulshale",
+             appear after re-importing this egg. https://github.com/gdlls/desperado",
         ),
         Egg::Simple => (
-            "Soulshale (Simple)",
-            "Soulshale: a Minecraft Java Edition server that plays exactly like the official \
-             one, but is faster and needs less memory. This egg shows only the basic \
+            "Desperado (Simple)",
+            "Desperado: a Minecraft Java Edition server that plays exactly like the official \
+             one, but is faster and needs less memory. A fork of Soulshale \
+             (https://github.com/hthoene/soulshale). This egg shows only the basic \
              settings; everything else uses the defaults of the chosen server type. For every \
-             setting use the egg \"Soulshale\" (servers can switch between the two). The image (Startup page) picks the Minecraft version; the default \
+             setting use the egg \"Desperado\" (servers can switch between the two). The image (Startup page) picks the Minecraft version; the default \
              \"Latest Minecraft\" always runs the newest release (the newest beta while no \
              release exists) and follows new versions on the next restart, other new versions \
              appear after re-importing this egg. \
-             https://github.com/hthoene/soulshale",
+             https://github.com/gdlls/desperado",
         ),
     };
     let config = |value: Value| Value::String(serde_json::to_string(&value).unwrap_or_default());

@@ -15,9 +15,9 @@ const PASSWORD_ENV: &str = "PRIVATE_DOCKER_REPO_KEY";
 /// functions; they are still only used when the CPU has AVX-512.
 const ZIG_X86_CFLAGS: (&str, &str) = ("CFLAGS_x86_64_unknown_linux_musl", "-mevex512");
 /// File name of the x86-64-v3 build (as in crates/soulshale/src/cpu.rs).
-const V3_BINARY: &str = "soulshale-x86-64-v3";
+const V3_BINARY: &str = "desperado-x86-64-v3";
 /// File name of the glibc build that loads plugins (as in crates/soulshale/src/runtime.rs).
-const GNU_BINARY: &str = "soulshale-gnu";
+const GNU_BINARY: &str = "desperado-gnu";
 /// Docker platform architecture, Rust target of each image platform and its glibc target.
 const ARCHES: &[(&str, &str, &str)] = &[
     (
@@ -212,12 +212,12 @@ fn build_binaries(root: &Path) -> Result<()> {
         std::fs::copy(&licenses, dir.join("THIRD-PARTY-LICENSES"))
             .map_err(|e| format!("{}: {e}", licenses.display()))?;
         copy(
-            root.join("target").join(triple).join("release/soulshale"),
+            root.join("target").join(triple).join("release/desperado"),
             arch,
-            "soulshale",
+            "desperado",
         )?;
         copy(
-            root.join("target").join(gnu).join("release/soulshale"),
+            root.join("target").join(gnu).join("release/desperado"),
             arch,
             GNU_BINARY,
         )?;
@@ -225,7 +225,7 @@ fn build_binaries(root: &Path) -> Result<()> {
     copy(
         root.join("target/v3")
             .join(ARCHES[0].1)
-            .join("release/soulshale"),
+            .join("release/desperado"),
         ARCHES[0].0,
         V3_BINARY,
     )

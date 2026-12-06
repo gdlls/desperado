@@ -492,7 +492,7 @@ pub(crate) fn report<S>(finished: &Finished<S>, worlds: &[(String, WorldProfile)
 /// The report as text (the file under `profiles/`).
 pub(crate) fn report_text(report: &Report, version: &str) -> String {
     let mut out = String::new();
-    let _ = writeln!(out, "Soulshale profile ({version})");
+    let _ = writeln!(out, "Desperado profile ({version})");
     let _ = writeln!(
         out,
         "{:.1} s, {} ticks, {:.2} ms per tick on average (TPS {:.2})",

@@ -13,13 +13,13 @@ const THIRD_PARTY: &str = include_str!(concat!(env!("OUT_DIR"), "/THIRD-PARTY-LI
 /// Whether `THIRD_PARTY` is the list (release builds) or only a note.
 const HAS_THIRD_PARTY: bool = !env!("SOULSHALE_THIRD_PARTY").is_empty();
 
-/// `soulshale license`: LICENSE, then NOTICE; with `third_party` the third-party licences.
+/// `desperado license`: LICENSE, then NOTICE; with `third_party` the third-party licences.
 pub fn print(third_party: bool) {
     if third_party {
         print!("{THIRD_PARTY}");
     } else {
         println!(
-            "{LICENSE}\n{NOTICE}\nThe licences of the third-party software in this program: soulshale license --third-party"
+            "{LICENSE}\n{NOTICE}\nThe licences of the third-party software in this program: desperado license --third-party"
         );
     }
 }
@@ -58,11 +58,11 @@ pub fn write_missing(dir: &Path) {
 /// placeholders filled and only the notes of this operating system kept.
 fn readme() -> String {
     let (start, os) = if cfg!(windows) {
-        ("soulshale.exe", "Windows:")
+        ("desperado.exe", "Windows:")
     } else if cfg!(target_os = "macos") {
-        ("./soulshale", "macOS:")
+        ("./desperado", "macOS:")
     } else {
-        ("./soulshale", "")
+        ("./desperado", "")
     };
     let text = README
         .replace("@VERSION@", env!("CARGO_PKG_VERSION"))

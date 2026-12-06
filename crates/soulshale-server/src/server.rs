@@ -251,7 +251,7 @@ impl ServerBuilder {
             inherited: None,
             handed: None,
             version: format!(
-                "Soulshale {} (Minecraft {})",
+                "Desperado {} (Minecraft {})",
                 env!("CARGO_PKG_VERSION"),
                 soulshale_data::version::VERSION_ID
             ),

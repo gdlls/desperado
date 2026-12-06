@@ -193,7 +193,7 @@ pub fn run_roundtrip(root: &Path, args: &[&str]) -> Result<()> {
         paper_base: cache.join("paper-base"),
         spigot_jar,
         spigot_base: cache.join("spigot-base"),
-        soulshale: bin_dir.join("soulshale"),
+        soulshale: bin_dir.join("desperado"),
         loadbot: bin_dir.join("loadbot"),
         seed: crate::read(&root.join("xtask/roundtrip/seed.commands"))?,
     };

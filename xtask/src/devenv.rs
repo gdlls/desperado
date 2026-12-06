@@ -70,7 +70,7 @@ fn build(root: &Path, profile: &str) -> Result<PathBuf> {
         profile,
     ]))?;
     let dir = if profile == "dev" { "debug" } else { profile };
-    Ok(root.join("target").join(dir).join("soulshale"))
+    Ok(root.join("target").join(dir).join("desperado"))
 }
 
 /// `cargo xtask dev [--release] [-- <server args>]`: builds and runs the server in `./run`.

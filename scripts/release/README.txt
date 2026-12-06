@@ -1,9 +1,10 @@
-Soulshale @VERSION@ for Minecraft Java Edition @MC@
+Desperado @VERSION@ for Minecraft Java Edition @MC@
 =====================================================
 
 A Minecraft Java Edition server written in Rust that behaves like Vanilla in game.
+Desperado is a fork of Soulshale (https://github.com/hthoene/soulshale).
 This is a beta: back up your worlds and report problems at
-https://github.com/hthoene/soulshale/issues
+https://github.com/gdlls/desperado/issues
 
 Start
 -----
@@ -37,14 +38,14 @@ The default profile is paper (behaves like a default Paper server); set
 profile = "vanilla" in soulshale.toml for the most exact Vanilla behaviour.
 
 Windows:
-A double click on soulshale.exe starts it in its own folder. Official Windows builds
+A double click on desperado.exe starts it in its own folder. Official Windows builds
 are code-signed by Open Source Developer Hannes Thöne; check Properties > Digital
 Signatures.
 
 macOS:
 The program is not signed. The first time, open it with a right click (Control-click)
-on soulshale > Open, and confirm. Or allow it in Terminal once:
-    xattr -d com.apple.quarantine soulshale
+on desperado > Open, and confirm. Or allow it in Terminal once:
+    xattr -d com.apple.quarantine desperado
 Then start it from Terminal in its folder as shown above.
 
 Licensed under the Apache License 2.0 (LICENSE, NOTICE; `@START@ --license`

@@ -35,7 +35,7 @@ address = "127.0.0.1:25566"
 
 [servers.survival.on-demand]
 # How the server is started (exactly one of command, docker or http, see below).
-start = { command = "./soulshale", dir = "/srv/survival", output = "/srv/survival/console.log" }
+start = { command = "./desperado", dir = "/srv/survival", output = "/srv/survival/console.log" }
 # How it is stopped. Without stop, the proxy starts the server but never stops it.
 stop = { input = "stop" }
 # Seconds without players before the server is stopped (0 = never). Default 300 with stop.
@@ -141,7 +141,7 @@ lobby-message = "&eWelcome! Type &a/world&e to play in a world of your own."
 # How a world is started and stopped, as for servers on demand (see above). start must be a
 # command; it runs in the world's folder, and output is relative to it.
 [worlds.on-demand]
-start = { command = "SOULSHALE_SERVER_IP=$SOULSHALE_WORLD_HOST SOULSHALE_SERVER_PORT=$SOULSHALE_WORLD_PORT SOULSHALE_DIFFICULTY=${SOULSHALE_WORLD_DIFFICULTY:-normal} exec /opt/soulshale/soulshale", output = "console.log" }
+start = { command = "SOULSHALE_SERVER_IP=$SOULSHALE_WORLD_HOST SOULSHALE_SERVER_PORT=$SOULSHALE_WORLD_PORT SOULSHALE_DIFFICULTY=${SOULSHALE_WORLD_DIFFICULTY:-normal} exec /opt/soulshale/desperado", output = "console.log" }
 stop = { input = "stop" }
 stop-after-idle = 300
 start-timeout = 120

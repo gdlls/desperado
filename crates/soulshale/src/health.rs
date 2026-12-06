@@ -1,4 +1,4 @@
-//! `soulshale health`: a status ping against the local server, for container health checks.
+//! `desperado health`: a status ping against the local server, for container health checks.
 
 use std::io::{Read as _, Write as _};
 use std::net::{Ipv4Addr, SocketAddr, TcpStream};

@@ -1,6 +1,6 @@
 //! The global allocator of the release builds and its memory release hooks.
 //!
-//! The static (musl) builds and the glibc builds for plugins (soulshale-gnu, feature
+//! The static (musl) builds and the glibc builds for plugins (desperado-gnu, feature
 //! `release-allocator`) bring their own allocator (`build.rs` sets `alloc`): musl's is slow
 //! with many threads, and glibc's keeps more freed memory. jemalloc on x86-64: against
 //! mimalloc, the same or more ticks and chunks per second with 15-35 MiB less RSS with players

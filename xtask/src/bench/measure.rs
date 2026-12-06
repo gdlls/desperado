@@ -197,10 +197,10 @@ pub(super) fn prepare(ctx: &Ctx, scenarios: &[&Scenario], deploy: bool) -> Resul
     }
     install(
         &ctx.host,
-        "soulshale-proxy",
-        &ctx.bin_dir.join("soulshale-proxy"),
+        "desperado-proxy",
+        &ctx.bin_dir.join("desperado-proxy"),
     )?;
-    let binary = ctx.bin_dir.join("soulshale");
+    let binary = ctx.bin_dir.join("desperado");
     let file = std::fs::File::open(&binary).map_err(|e| format!("{}: {e}", binary.display()))?;
     crate::devenv::run(
         Command::new("ssh")

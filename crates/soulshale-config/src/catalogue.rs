@@ -647,8 +647,8 @@ rules! {
             /// (also at a development reload); others are refused and named in the log.
             pins: String = "pins", Security, restart = true, vanilla = String::new();
             /// Which build loads the plugins. The Linux release archives and the Docker image
-            /// run a static build, which cannot load libraries, and ship `soulshale-gnu` (built
-            /// from the same commit against glibc) next to it: `"auto"` starts `soulshale-gnu`
+            /// run a static build, which cannot load libraries, and ship `desperado-gnu` (built
+            /// from the same commit against glibc) next to it: `"auto"` starts `desperado-gnu`
             /// in its place when `plugins/` holds plugins (packages or Paper/Spigot jars),
             /// `"gnu"` always, `"static"` never (plugins are then not loaded). Other builds load
             /// plugins themselves and ignore this.

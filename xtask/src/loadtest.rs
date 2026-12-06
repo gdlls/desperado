@@ -644,7 +644,7 @@ fn deploy_or_restart(target: Target, o: &Options, host: &str, bin_dir: &Path) ->
             let binary = o
                 .binary
                 .clone()
-                .unwrap_or_else(|| bin_dir.join("soulshale"));
+                .unwrap_or_else(|| bin_dir.join("desperado"));
             let file =
                 std::fs::File::open(&binary).map_err(|e| format!("{}: {e}", binary.display()))?;
             crate::devenv::run(

@@ -2,29 +2,38 @@
   <img src="docs/assets/logo.svg" width="112" alt="Soulshale logo">
 </p>
 
-<h1 align="center">Soulshale</h1>
+<h1 align="center">Desperado</h1>
 
 <p align="center">
   <b>Vanilla Minecraft. Written in Rust.</b><br>
   A Minecraft: Java Edition server that aims to play exactly like Vanilla, while being fast and light on memory.
 </p>
 
+> **Desperado is a fork of [Soulshale](https://github.com/hthoene/soulshale)** by Hannes Thöne,
+> under the same Apache-2.0 licence (see [LICENSE](LICENSE) and [NOTICE](NOTICE)). The fork is
+> developed at <https://github.com/gdlls/desperado>; it follows Soulshale's releases and adds
+> its own correctness fixes, verification tooling and performance work (see `worklog/`). The
+> executables and release artifacts are named `desperado*`; everything an existing installation
+> or plugin depends on keeps its Soulshale name (the `soulshale-*` crates, `soulshale.toml`, the
+> `SOULSHALE_*` environment variables, the `/soulshale` command, the Soulshale world format and
+> the plugin ABI). The rest of this page is Soulshale's own documentation and its links
+> (website, Discord, test server, Docker Hub) point at upstream.
+
 <p align="center">
-  <a href="https://github.com/hthoene/soulshale/releases"><img src="https://img.shields.io/github/v/release/hthoene/soulshale?include_prereleases&label=release" alt="Release"></a>
-  <a href="https://hub.docker.com/r/thoenehannes/soulshale"><img src="https://img.shields.io/docker/v/thoenehannes/soulshale/beta?label=docker" alt="Docker"></a>
+  <a href="https://github.com/gdlls/desperado/releases"><img src="https://img.shields.io/github/v/release/gdlls/desperado?include_prereleases&label=release" alt="Release"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache--2.0-blue" alt="License: Apache 2.0"></a>
   <img src="https://img.shields.io/badge/Minecraft-26.3-62b47a" alt="Minecraft 26.3">
 </p>
 
 <p align="center">
-  <a href="https://soulshale.org">Website</a> ·
-  <a href="https://docs.soulshale.org">Documentation</a> ·
-  <a href="https://github.com/hthoene/soulshale/releases">Downloads</a> ·
-  <a href="https://discord.soulshale.org">Discord</a>
+  <a href="https://github.com/gdlls/desperado">Source</a> ·
+  <a href="https://github.com/hthoene/soulshale">Upstream</a> ·
+  <a href="https://soulshale.org">Upstream website</a> ·
+  <a href="https://docs.soulshale.org">Upstream documentation</a>
 </p>
 
-> **Beta.** Soulshale `0.1.0-beta.14` is a beta. Back up your worlds and report problems in the
-> [issues](https://github.com/hthoene/soulshale/issues) or on [Discord](https://discord.soulshale.org).
+> **Beta.** Desperado `0.1.0-beta.14` (Soulshale `0.1.0-beta.14`) is a beta. Back up your worlds
+> and report problems in the [issues](https://github.com/gdlls/desperado/issues).
 
 ## Try it
 

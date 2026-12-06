@@ -3,6 +3,16 @@ Copyright 2026 Hannes Thöne
 
 This product is licensed under the Apache License, Version 2.0 (see LICENSE).
 
+Desperado
+---------
+Desperado is a fork of Soulshale (https://github.com/hthoene/soulshale) by Hannes Thöne,
+licensed under the Apache License, Version 2.0; the fork is at https://github.com/gdlls/desperado.
+It keeps Soulshale's licence, copyright notice and every name that existing installations and
+plugins depend on (the `soulshale-*` crates, `soulshale.toml`, the `SOULSHALE_*` environment
+variables, the `/soulshale` command, the Soulshale world format and the plugin ABI). What the
+fork renames is the project itself, the executables (`desperado`, `desperado-gnu`,
+`desperado-x86-64-v3`, `desperado-proxy`), the release artifacts and the documentation.
+
 Minecraft
 ---------
 Minecraft is a trademark of Mojang AB. Soulshale is not an official Minecraft product and is

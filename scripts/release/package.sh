@@ -4,19 +4,19 @@
 # named like the archive. Windows gets a .zip (Deflate at 7-Zip's strongest setting, which
 # Windows' built-in extractor opens), the others a .tar.xz (xz -9e): its 64 MiB dictionary
 # reaches back over one binary, and the files go in by name, so each Linux build of one commit
-# (soulshale, soulshale-gnu, soulshale-x86-64-v3) follows the one it shares most bytes with and
+# (desperado, desperado-gnu, desperado-x86-64-v3) follows the one it shares most bytes with and
 # costs little more than one (Linux x86_64: 23.7 MB instead of 62 MB with gzip). 64 MiB is the
 # most BusyBox's tar unpacks; unpacking needs about 65 MB of memory. The bare server
 # binary also goes into <out dir>, named like the archive (<stem>.exe on Windows, <stem>
-# elsewhere); it carries the licence files itself (soulshale --license, written into the server
+# elsewhere); it carries the licence files itself (desperado --license, written into the server
 # folder on the first start).
 #
 #   scripts/release/package.sh <binary> <os> <arch> <out dir> [<extra binary>...]
 #
-# Extra binaries keep their file names (Linux x86_64: soulshale-x86-64-v3, which the server
-# starts in its place on CPUs with AVX2; Linux: soulshale-gnu, which it starts when plugins/
+# Extra binaries keep their file names (Linux x86_64: desperado-x86-64-v3, which the server
+# starts in its place on CPUs with AVX2; Linux: desperado-gnu, which it starts when plugins/
 # holds plugins).
-# The archive is <out dir>/soulshale-<version>-mc<minecraft>-<os>-<arch>.<zip|tar.xz>.
+# The archive is <out dir>/desperado-<version>-mc<minecraft>-<os>-<arch>.<zip|tar.xz>.
 set -euo pipefail
 root="$(cd "$(dirname "$0")/../.." && pwd)"
 binary="$1" os="$2" arch="$3" out="$4"
@@ -30,8 +30,8 @@ trap 'rm -rf "$stage"' EXIT
 mkdir -p "$stage/$stem" "$out"
 out="$(cd "$out" && pwd)"
 
-exe=soulshale
-[[ "$os" == windows ]] && exe=soulshale.exe
+exe=desperado
+[[ "$os" == windows ]] && exe=desperado.exe
 cp "$binary" "$stage/$stem/$exe"
 chmod 755 "$stage/$stem/$exe"
 for extra in "$@"; do
@@ -39,8 +39,8 @@ for extra in "$@"; do
 done
 cp "$root/LICENSE" "$root/NOTICE" "$stage/$stem/"
 cp "$third_party" "$stage/$stem/THIRD-PARTY-LICENSES"
-start='./soulshale'
-[[ "$os" == windows ]] && start='soulshale.exe'
+start='./desperado'
+[[ "$os" == windows ]] && start='desperado.exe'
 sed -e "s/@VERSION@/$version/g" -e "s/@MC@/$mc/g" -e "s|@START@|$start|g" \
     "$root/scripts/release/README.txt" > "$stage/$stem/README.txt"
 # Keep only the notes for this operating system.

@@ -5,19 +5,19 @@
     "update_url": null
   },
   "exported_at": "2026-11-24T00:00:00+00:00",
-  "name": "Soulshale (Simple)",
+  "name": "Desperado (Simple)",
   "author": "soulshale@hthoene.de",
-  "description": "Soulshale: a Minecraft Java Edition server that plays exactly like the official one, but is faster and needs less memory. This egg shows only the basic settings; everything else uses the defaults of the chosen server type. For every setting use the egg \"Soulshale\" (servers can switch between the two). The image (Startup page) picks the Minecraft version; the default \"Latest Minecraft\" always runs the newest release (the newest beta while no release exists) and follows new versions on the next restart, other new versions appear after re-importing this egg. https://github.com/hthoene/soulshale",
+  "description": "Desperado: a Minecraft Java Edition server that plays exactly like the official one, but is faster and needs less memory. A fork of Soulshale (https://github.com/hthoene/soulshale). This egg shows only the basic settings; everything else uses the defaults of the chosen server type. For every setting use the egg \"Desperado\" (servers can switch between the two). The image (Startup page) picks the Minecraft version; the default \"Latest Minecraft\" always runs the newest release (the newest beta while no release exists) and follows new versions on the next restart, other new versions appear after re-importing this egg. https://github.com/gdlls/desperado",
   "features": [
     "eula"
   ],
   "docker_images": {
-    "Latest Minecraft": "thoenehannes/soulshale:latest",
-    "Minecraft 26.3 - Beta": "thoenehannes/soulshale:mc26.3-beta",
-    "Latest Minecraft - Beta": "thoenehannes/soulshale:beta"
+    "Latest Minecraft": "gdlls/desperado:latest",
+    "Minecraft 26.3 - Beta": "gdlls/desperado:mc26.3-beta",
+    "Latest Minecraft - Beta": "gdlls/desperado:beta"
   },
   "file_denylist": [],
-  "startup": "env SOULSHALE_SERVER_PORT={{SERVER_PORT}} SOULSHALE_BEDROCK__PORT=${SOULSHALE_BEDROCK__PORT:-{{SERVER_PORT}}} /soulshale run --dir /home/container",
+  "startup": "env SOULSHALE_SERVER_PORT={{SERVER_PORT}} SOULSHALE_BEDROCK__PORT=${SOULSHALE_BEDROCK__PORT:-{{SERVER_PORT}}} /desperado run --dir /home/container",
   "config": {
     "files": "{}",
     "startup": "{\"done\":\")! For help, type \"}",
@@ -26,7 +26,7 @@
   },
   "scripts": {
     "installation": {
-      "script": "#!/bin/ash\n# Soulshale needs no installation: the image holds the server, and the first start downloads\n# Mojang's server jar for the Vanilla data into cache/.\nmkdir -p /mnt/server\necho \"Nothing to install.\"\n",
+      "script": "#!/bin/ash\n# Desperado needs no installation: the image holds the server, and the first start downloads\n# Mojang's server jar for the Vanilla data into cache/.\nmkdir -p /mnt/server\necho \"Nothing to install.\"\n",
       "container": "ghcr.io/pterodactyl/installers:alpine",
       "entrypoint": "ash"
     }

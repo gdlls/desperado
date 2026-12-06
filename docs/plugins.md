@@ -165,9 +165,9 @@ label). The layer then starts only when every Bukkit jar in `plugins/` has a lis
 names each other jar with its hash. The check runs at startup.
 
 The static Linux builds (release archives, Docker image) cannot load libraries. They ship
-`soulshale-gnu`, the same commit linked against glibc 2.28, and start it in their place when
+`desperado-gnu`, the same commit linked against glibc 2.28, and start it in their place when
 `plugins/` holds packages or Bukkit jars (`plugins.runtime`: `auto`, `gnu` or `static`). Both
-must come from the same build (checked with `soulshale version`); if `soulshale-gnu` is missing
+must come from the same build (checked with `desperado version`); if `desperado-gnu` is missing
 or another build, the server starts without plugins and says why.
 
 ### Voice chat plugins
