@@ -265,7 +265,9 @@ impl FanOut {
             .zip(ranges.iter().cloned());
         if jobs == 1 {
             for ((batches, sizes), range) in per_job {
-                fill(range, batches, sizes);
+                // Counted like a spawned part: `part_nanos` must show the same work with and
+                // without helper threads.
+                crate::compute::timed_part(|| fill(range, batches, sizes));
             }
         } else {
             compute.scope(|scope| {
@@ -313,7 +315,7 @@ impl FanOut {
         };
         if send_jobs == 1 {
             for part in parts {
-                send(0, part);
+                crate::compute::timed_part(|| send(0, part));
             }
             return;
         }

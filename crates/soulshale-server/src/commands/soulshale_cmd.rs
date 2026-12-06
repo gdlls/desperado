@@ -1393,6 +1393,7 @@ mod tests {
             }],
             plugins: Vec::new(),
             allocations: Vec::new(),
+            parallel: Vec::new(),
             sync_loads: (0, Duration::ZERO),
         };
         let lines: Vec<String> = profile_lines(&report, Some(Path::new("profiles/p.txt")))

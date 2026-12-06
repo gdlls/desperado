@@ -168,6 +168,12 @@ pub struct Resources {
     pub helped: u64,
     /// Times a helper thread waited on the condvar for a job.
     pub helper_waits: u64,
+    /// Fork-join scopes the tick phases opened ([`soulshale_server::scope_count`]): each one
+    /// costs a boxed job per part, a queue lock, a wake-up and a wait.
+    pub scopes: u64,
+    /// Nanoseconds the tick's parallel parts took, summed over every thread that ran one
+    /// ([`soulshale_server::part_nanos`]).
+    pub part_nanos: u64,
     /// Whether the platform's process counters were readable.
     pub process_counters: bool,
 }
@@ -179,6 +185,8 @@ impl Resources {
         process: ProcessSnapshot,
         process_before: &ProcessSnapshot,
         phases: crate::phase_threads::PhaseCounters,
+        scopes: u64,
+        part_nanos: u64,
         wall_ms: f64,
     ) {
         self.ticks += 1;
@@ -196,6 +204,8 @@ impl Resources {
         self.urgent_jobs += phases.spawned;
         self.helped += phases.helped;
         self.helper_waits += phases.helper_waits;
+        self.scopes += scopes;
+        self.part_nanos += part_nanos;
         self.process_counters = process.available && process_before.available;
     }
 
@@ -253,10 +263,13 @@ impl Resources {
             "no process counters".to_owned()
         };
         let phases = format!(
-            "{:>6.1} urgent jobs/tick, {:>6.1} helped/tick, {:>7.1} helper waits/tick",
+            "{:>6.1} urgent jobs/tick, {:>6.1} helped/tick, {:>7.1} helper waits/tick, \
+             {:>6.1} scopes/tick, {:>6.3} ms/tick in parts",
             per_tick(self.urgent_jobs as f64, self.ticks),
             per_tick(self.helped as f64, self.ticks),
             per_tick(self.helper_waits as f64, self.ticks),
+            per_tick(self.scopes as f64, self.ticks),
+            per_tick(self.part_nanos as f64 / 1_000_000.0, self.ticks),
         );
         format!("resources: {allocs}; {process}; {phases}")
     }
@@ -545,9 +558,13 @@ pub fn run(cfg: &Config, helpers: usize) -> Result<Run, String> {
         let allocs_before = ALLOC.snapshot();
         let process_before = ProcessSnapshot::capture();
         let phases_before = crate::phase_threads::counters();
+        let scopes_before = soulshale_server::scope_count();
+        let parts_before = soulshale_server::part_nanos();
         let (settled, ticked) = world.step_timed();
         let process_after = ProcessSnapshot::capture();
         let phases_after = crate::phase_threads::counters();
+        let scopes_after = soulshale_server::scope_count();
+        let parts_after = soulshale_server::part_nanos();
         let allocs_after = ALLOC.snapshot();
         if tick >= cfg.warmup {
             times.push(ticked);
@@ -557,6 +574,8 @@ pub fn run(cfg: &Config, helpers: usize) -> Result<Run, String> {
                 process_after.since(&process_before),
                 &process_before,
                 phases_after.since(&phases_before),
+                scopes_after.saturating_sub(scopes_before),
+                parts_after.saturating_sub(parts_before),
                 ticked,
             );
         }

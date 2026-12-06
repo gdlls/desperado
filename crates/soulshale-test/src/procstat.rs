@@ -171,6 +171,13 @@ impl ProcessSnapshot {
         imp::capture()
     }
 
+    /// Only the process's CPU time, without the memory counters. What a probe that reads it once
+    /// per tick phase can afford: the memory counters cost a second system call and, on Windows,
+    /// a walk over the working set.
+    pub fn capture_cpu() -> ProcessSnapshot {
+        imp::capture_cpu()
+    }
+
     /// CPU time of every thread, in 100 ns units.
     pub fn cpu_100ns(&self) -> u64 {
         self.kernel_100ns + self.user_100ns
@@ -247,6 +254,24 @@ mod imp {
     }
 
     pub(super) fn capture() -> ProcessSnapshot {
+        let mut out = capture_cpu();
+        // SAFETY: `GetCurrentProcess` takes no arguments and returns the pseudo-handle of this
+        // process, which needs no closing; the out-pointer is to a live, aligned local.
+        unsafe {
+            let mut counters = ProcessMemoryCounters {
+                cb: u32::try_from(std::mem::size_of::<ProcessMemoryCounters>()).unwrap_or(0),
+                ..ProcessMemoryCounters::default()
+            };
+            if GetProcessMemoryInfo(GetCurrentProcess(), &mut counters, counters.cb) != 0 {
+                out.working_set = counters.working_set_size as u64;
+                out.peak_working_set = counters.peak_working_set_size as u64;
+                out.page_faults = u64::from(counters.page_fault_count);
+            }
+        }
+        out
+    }
+
+    pub(super) fn capture_cpu() -> ProcessSnapshot {
         let mut out = ProcessSnapshot::default();
         // SAFETY: `GetCurrentProcess` takes no arguments and returns the pseudo-handle of this
         // process, which needs no closing; the out-pointers are to live, aligned locals.
@@ -263,15 +288,6 @@ mod imp {
                 out.user_100ns = user.ticks();
                 out.available = true;
             }
-            let mut counters = ProcessMemoryCounters {
-                cb: u32::try_from(std::mem::size_of::<ProcessMemoryCounters>()).unwrap_or(0),
-                ..ProcessMemoryCounters::default()
-            };
-            if GetProcessMemoryInfo(process, &mut counters, counters.cb) != 0 {
-                out.working_set = counters.working_set_size as u64;
-                out.peak_working_set = counters.peak_working_set_size as u64;
-                out.page_faults = u64::from(counters.page_fault_count);
-            }
         }
         out
     }
@@ -287,6 +303,25 @@ mod imp {
     const USER_HZ: u64 = 100;
 
     pub(super) fn capture() -> ProcessSnapshot {
+        let mut out = capture_cpu();
+        if let Ok(status) = std::fs::read_to_string("/proc/self/status") {
+            for line in status.lines() {
+                let mut parts = line.split_whitespace();
+                let (Some(key), Some(value)) = (parts.next(), parts.next()) else {
+                    continue;
+                };
+                let bytes = value.parse::<u64>().unwrap_or(0).saturating_mul(1024);
+                match key {
+                    "VmRSS:" => out.working_set = bytes,
+                    "VmHWM:" => out.peak_working_set = bytes,
+                    _ => {}
+                }
+            }
+        }
+        out
+    }
+
+    pub(super) fn capture_cpu() -> ProcessSnapshot {
         let mut out = ProcessSnapshot::default();
         let Ok(stat) = std::fs::read_to_string("/proc/self/stat") else {
             return out;
@@ -310,20 +345,6 @@ mod imp {
         out.user_100ns = ticks(10).saturating_mul(per_tick);
         out.kernel_100ns = ticks(11).saturating_mul(per_tick);
         out.available = true;
-        if let Ok(status) = std::fs::read_to_string("/proc/self/status") {
-            for line in status.lines() {
-                let mut parts = line.split_whitespace();
-                let (Some(key), Some(value)) = (parts.next(), parts.next()) else {
-                    continue;
-                };
-                let bytes = value.parse::<u64>().unwrap_or(0).saturating_mul(1024);
-                match key {
-                    "VmRSS:" => out.working_set = bytes,
-                    "VmHWM:" => out.peak_working_set = bytes,
-                    _ => {}
-                }
-            }
-        }
         out
     }
 }
@@ -366,5 +387,17 @@ mod tests {
         // The test itself has run: some CPU time has passed, or the platform's counters are
         // too coarse to notice, which is why nothing is asserted about the amount.
         assert_eq!(snapshot.cpu_100ns(), snapshot.kernel_100ns + snapshot.user_100ns);
+    }
+
+    #[test]
+    fn the_cpu_only_capture_reads_the_same_cpu_time() {
+        let full = ProcessSnapshot::capture();
+        let cpu = ProcessSnapshot::capture_cpu();
+        assert!(cpu.available, "the CPU counters were not readable");
+        // The two reads are moments apart, so the CPU time may only grow, and it grows by far
+        // less than the memory counters' cost would show if it were missing.
+        assert!(cpu.cpu_100ns() >= full.cpu_100ns());
+        assert_eq!(cpu.working_set, 0, "the CPU-only capture reads no memory");
+        assert_eq!(cpu.page_faults, 0, "the CPU-only capture reads no page faults");
     }
 }

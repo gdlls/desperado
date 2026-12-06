@@ -12,16 +12,66 @@ use std::any::Any;
 use std::collections::{BinaryHeap, VecDeque};
 use std::marker::PhantomData;
 use std::panic::{self, AssertUnwindSafe};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread::{self, JoinHandle};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use std::{cmp, fmt, io};
 
 use crate::budget::Budget;
 
 /// A unit of work.
 pub type Job = Box<dyn FnOnce() + Send + 'static>;
+
+/// Fork-join scopes opened by every [`Compute`] of this process so far.
+static SCOPES: AtomicU64 = AtomicU64::new(0);
+
+/// Nanoseconds the bodies of parallel tick-phase parts have taken, summed over every thread
+/// that ran one.
+static PART_NANOS: AtomicU64 = AtomicU64::new(0);
+
+/// How many fork-join scopes ([`Compute::scope`]) this process has opened so far.
+///
+/// One scope costs a boxed job per part, a queue lock, a wake-up and the scope's wait, so the
+/// count says how much of a tick's parallel work is plumbing. The counter is process-wide and
+/// never reset; take the difference between two reads.
+pub fn scope_count() -> u64 {
+    SCOPES.load(Ordering::Relaxed)
+}
+
+/// How long the bodies of parallel tick-phase parts have taken, in nanoseconds, summed over
+/// every thread that ran one.
+///
+/// This is the CPU a tick spends in the work it hands to threads, measured where the work runs:
+/// two reads of a monotonic clock per part, which is why it can be read once per tick phase
+/// (the process's own CPU counters move in steps of milliseconds on the platforms this runs on
+/// and cannot). A phase whose parts take more than its wall time ran them on several threads;
+/// one whose parts take the same time with and without helpers did not get faster.
+///
+/// The counter is process-wide and never reset; take the difference between two reads.
+pub fn part_nanos() -> u64 {
+    PART_NANOS.load(Ordering::Relaxed)
+}
+
+/// Runs a part body and adds its time to [`PART_NANOS`].
+#[inline]
+fn timed<R>(body: impl FnOnce() -> R) -> R {
+    let started = Instant::now();
+    let value = body();
+    PART_NANOS.fetch_add(
+        u64::try_from(started.elapsed().as_nanos()).unwrap_or(u64::MAX),
+        Ordering::Relaxed,
+    );
+    value
+}
+
+/// [`timed`] for a part that runs inline because its phase has a single thread: a caller that
+/// splits work itself must wrap the inline branch too, or [`part_nanos`] would show less work
+/// without helpers than with them and the two could not be compared.
+#[inline]
+pub fn timed_part<R>(body: impl FnOnce() -> R) -> R {
+    timed(body)
+}
 
 /// Stack size of the long-running tick threads (worlds in parallel mode): deep recursions such
 /// as nested functions or long redstone chains run there, and only touched pages take memory.
@@ -115,7 +165,7 @@ impl Compute {
         let n = items.len();
         let parts = self.phase_threads.min(n.div_ceil(min_part.max(1))).max(1);
         if parts == 1 {
-            job(0, items);
+            timed(|| job(0, items));
             return;
         }
         let per = n.div_ceil(parts);
@@ -127,7 +177,7 @@ impl Compute {
                 scope.spawn(move || job(i * per, part));
             }
             if let Some((_, part)) = first {
-                job(0, part);
+                timed(|| job(0, part));
             }
         });
     }
@@ -146,7 +196,7 @@ impl Compute {
         let (a, b) = (&mut a[..n], &mut b[..n]);
         let parts = self.phase_threads.min(n.div_ceil(min_part.max(1))).max(1);
         if parts == 1 {
-            job(0, a, b);
+            timed(|| job(0, a, b));
             return;
         }
         let per = n.div_ceil(parts);
@@ -158,7 +208,7 @@ impl Compute {
                 scope.spawn(move || job(i * per, a, b));
             }
             if let Some((_, (a, b))) = first {
-                job(0, a, b);
+                timed(|| job(0, a, b));
             }
         });
     }
@@ -189,9 +239,11 @@ impl Compute {
     pub fn for_each(&self, n: usize, job: &(dyn Fn(usize) + Sync)) {
         let workers = self.phase_threads - 1;
         if n <= 1 || workers == 0 {
-            for i in 0..n {
-                job(i);
-            }
+            timed(|| {
+                for i in 0..n {
+                    job(i);
+                }
+            });
             return;
         }
         let next = AtomicUsize::new(0);
@@ -208,7 +260,7 @@ impl Compute {
             for _ in 0..workers.min(n - 1) {
                 scope.spawn(run);
             }
-            run();
+            timed(run);
         });
     }
 
@@ -219,6 +271,7 @@ impl Compute {
     where
         F: for<'scope> FnOnce(&'scope Scope<'scope, 'env>) -> T,
     {
+        SCOPES.fetch_add(1, Ordering::Relaxed);
         let scope = Scope {
             compute: self,
             state: Arc::new(ScopeState::default()),
@@ -270,10 +323,12 @@ impl<'scope> Scope<'scope, '_> {
         self.state.pending.fetch_add(1, Ordering::AcqRel);
         let state = Arc::clone(&self.state);
         let job: Box<dyn FnOnce() + Send + 'scope> = Box::new(move || {
-            if let Err(payload) = panic::catch_unwind(AssertUnwindSafe(job)) {
-                let mut slot = state.panic.lock().unwrap_or_else(PoisonError::into_inner);
-                slot.get_or_insert(payload);
-            }
+            timed(|| {
+                if let Err(payload) = panic::catch_unwind(AssertUnwindSafe(job)) {
+                    let mut slot = state.panic.lock().unwrap_or_else(PoisonError::into_inner);
+                    slot.get_or_insert(payload);
+                }
+            });
             if state.pending.fetch_sub(1, Ordering::AcqRel) == 1 {
                 let _guard = state.lock.lock().unwrap_or_else(PoisonError::into_inner);
                 state.done.notify_all();

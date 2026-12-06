@@ -155,8 +155,13 @@ pub(crate) struct WorldProfile {
     allocs: [u64; Phase::ALL.len()],
     /// Requested bytes per phase, when a probe is installed.
     bytes: [u64; Phase::ALL.len()],
-    /// The probe's counters at the last lap.
+    /// Nanoseconds spent inside the bodies of the phase's parallel parts, summed over every
+    /// thread that ran one ([`crate::compute::part_nanos`]).
+    parts: [u64; Phase::ALL.len()],
+    /// The allocation probe's counters at the last lap.
     last_alloc: Option<crate::allocprobe::AllocCounters>,
+    /// [`crate::compute::part_nanos`] at the last lap.
+    last_parts: u64,
     ticks: u64,
     last: Instant,
     /// Synchronous chunk loads (count, waited) when the profile started.
@@ -174,7 +179,9 @@ impl WorldProfile {
             phases: [Duration::ZERO; Phase::ALL.len()],
             allocs: [0; Phase::ALL.len()],
             bytes: [0; Phase::ALL.len()],
+            parts: [0; Phase::ALL.len()],
             last_alloc: crate::allocprobe::alloc_probe().map(|probe| probe()),
+            last_parts: crate::compute::part_nanos(),
             ticks: 0,
             last: Instant::now(),
             sync_loads_at_start: sync_loads,
@@ -193,6 +200,7 @@ impl WorldProfile {
         if let Some(probe) = crate::allocprobe::alloc_probe() {
             self.last_alloc = Some(probe());
         }
+        self.last_parts = crate::compute::part_nanos();
     }
 
     /// The time since the last lap belongs to `phase`.
@@ -216,6 +224,13 @@ impl WorldProfile {
             }
             self.last_alloc = Some(counters);
         }
+        // The parallel parts of this phase: what their bodies took on every thread that ran
+        // one, so a phase that forks work onto helpers shows more than its wall time.
+        let parts = crate::compute::part_nanos();
+        if let Some(slot) = self.parts.get_mut(phase.index()) {
+            *slot += parts.saturating_sub(self.last_parts);
+        }
+        self.last_parts = parts;
         self.last = now;
     }
 
@@ -230,6 +245,16 @@ impl WorldProfile {
             .into_iter()
             .zip(self.allocs.iter().copied().zip(self.bytes.iter().copied()))
             .map(|(phase, (allocs, bytes))| (phase, allocs, bytes))
+    }
+
+    /// The time the phase's parallel parts took on every thread that ran one, in nanoseconds,
+    /// with the phase's wall time. More part time than wall time means the phase ran its work
+    /// on several threads; the same part time with no wall gain means they did not help.
+    pub(crate) fn parallel(&self) -> impl Iterator<Item = (Phase, u64, Duration)> + '_ {
+        Phase::ALL
+            .into_iter()
+            .zip(self.parts.iter().copied().zip(self.phases.iter().copied()))
+            .map(|(phase, (parts, wall))| (phase, parts, wall))
     }
 
     /// The world ticks measured.
@@ -420,6 +445,8 @@ pub(crate) struct Report {
     pub(crate) plugins: Vec<Row>,
     /// Allocation calls and bytes per tick phase, when a probe was installed.
     pub(crate) allocations: Vec<AllocRow>,
+    /// The parallel parts' time per tick phase, with the phase's wall time.
+    pub(crate) parallel: Vec<ParallelRow>,
     pub(crate) sync_loads: (u64, Duration),
 }
 
@@ -429,6 +456,20 @@ pub(crate) struct AllocRow {
     pub(crate) name: String,
     pub(crate) allocs_per_tick: f64,
     pub(crate) bytes_per_tick: f64,
+}
+
+/// One line of the parallel table: a phase, the time its parallel parts took summed over every
+/// thread that ran one, and the phase's wall time.
+///
+/// Unlike the process's CPU counters, which move in steps of milliseconds on the platforms this
+/// runs on and cannot be read once per phase, the parts are timed where they run. `parts` above
+/// `wall` says the phase ran its work on several threads; the same `parts` with no drop in `wall`
+/// says they did not make it faster.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct ParallelRow {
+    pub(crate) name: String,
+    pub(crate) parts_ms_per_tick: f64,
+    pub(crate) wall_ms_per_tick: f64,
 }
 
 /// Rows of the report's top lists.
@@ -471,6 +512,7 @@ pub(crate) fn report<S>(finished: &Finished<S>, worlds: &[(String, WorldProfile)
     let mut types: FxHashMap<EntityTypeId, (Duration, u64)> = FxHashMap::default();
     let mut chunks = Vec::new();
     let mut allocations = Vec::new();
+    let mut parallel = Vec::new();
     let mut sync_loads = (0, Duration::ZERO);
     for (dimension, world) in worlds {
         let short = dimension.strip_prefix("minecraft:").unwrap_or(dimension);
@@ -493,6 +535,16 @@ pub(crate) fn report<S>(finished: &Finished<S>, worlds: &[(String, WorldProfile)
                 name: format!("{short}: {}", phase.label()),
                 allocs_per_tick: allocs as f64 / world_ticks,
                 bytes_per_tick: bytes as f64 / world_ticks,
+            });
+        }
+        for (phase, parts, wall) in world.parallel() {
+            if parts == 0 {
+                continue;
+            }
+            parallel.push(ParallelRow {
+                name: format!("{short}: {}", phase.label()),
+                parts_ms_per_tick: parts as f64 / 1_000_000.0 / world_ticks,
+                wall_ms_per_tick: wall.as_secs_f64() * 1000.0 / world_ticks,
             });
         }
         let mut by_chunk: FxHashMap<ChunkPos, (Duration, u64)> = FxHashMap::default();
@@ -537,6 +589,7 @@ pub(crate) fn report<S>(finished: &Finished<S>, worlds: &[(String, WorldProfile)
         .collect();
     plugins.sort_by(by_time);
     allocations.sort_by(|a, b| b.bytes_per_tick.total_cmp(&a.bytes_per_tick));
+    parallel.sort_by(|a, b| b.parts_ms_per_tick.total_cmp(&a.parts_ms_per_tick));
     Report {
         seconds: finished.wall.as_secs_f64(),
         ticks: finished.ticks,
@@ -546,6 +599,7 @@ pub(crate) fn report<S>(finished: &Finished<S>, worlds: &[(String, WorldProfile)
         chunks,
         plugins,
         allocations,
+        parallel,
         sync_loads,
     }
 }
@@ -599,6 +653,27 @@ pub(crate) fn report_text(report: &Report, version: &str) -> String {
                 "  {:>9.1} allocs/tick {:>10.1} KiB/tick  {}",
                 r.allocs_per_tick,
                 r.bytes_per_tick / 1024.0,
+                r.name
+            );
+        }
+    }
+    if !report.parallel.is_empty() {
+        let _ = writeln!(
+            out,
+            "\nParallel parts by phase (the parts' own time summed over every thread that ran \
+             one, timed where they run):"
+        );
+        for r in &report.parallel {
+            let _ = writeln!(
+                out,
+                "  {:>8.3} ms/tick in parts {:>8.3} ms/tick wall {:>5.2}x  {}",
+                r.parts_ms_per_tick,
+                r.wall_ms_per_tick,
+                if r.wall_ms_per_tick > 0.0 {
+                    r.parts_ms_per_tick / r.wall_ms_per_tick
+                } else {
+                    0.0
+                },
                 r.name
             );
         }
