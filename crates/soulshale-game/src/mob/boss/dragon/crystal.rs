@@ -10,7 +10,6 @@
 )]
 
 use soulshale_base::{Aabb, BlockPos, Vec3};
-use soulshale_data::block::ids;
 use soulshale_data::entity::{EntityTypeId, ids as entity_ids};
 use soulshale_nbt::{Compound, Tag};
 use soulshale_world::entity::{EntityId, NewEntity, Rotation};
@@ -179,7 +178,7 @@ fn crystal_mut(ents: &mut Entities, id: EntityId) -> Option<&mut Crystal> {
     }
 }
 
-/// `EndCrystal.tick`: in the dragon's world the crystal keeps a fire burning below it.
+/// `EndCrystal.tick`: in the dragon's world the crystal keeps a fire burning in its own block.
 pub fn tick_crystal(t: &mut SpecialTick<'_, '_>) {
     let id = t.id;
     let Some(c) = crystal_mut(t.ents, id) else {
@@ -195,16 +194,10 @@ pub fn tick_crystal(t: &mut SpecialTick<'_, '_>) {
     let p = e.pos();
     let pos = BlockPos::containing(p.x, p.y, p.z);
     if t.level.block(pos).is_air() {
-        // `BaseFireBlock.getState`: soul fire on soul fire bases.
-        let below = t.level.block(pos.offset(0, -1, 0));
-        let fire = if crate::block::block_tags()
-            .soul_fire_base_blocks
-            .contains(below)
-        {
-            ids::SOUL_FIRE.default_state()
-        } else {
-            ids::FIRE.default_state()
-        };
+        // `BaseFireBlock.getState(serverLevel, pos)`: soul fire on soul fire bases, else fire
+        // with its faces on the flammable neighbours. Not `default_state()`: without the faces
+        // a fire beside a flammable wall with nothing under it floats (issue #14).
+        let fire = crate::block::place::base_fire_state(t.level, pos);
         t.cx.actions
             .push(WorldAction::SetBlock(pos, fire, crate::level::update::ALL));
     }

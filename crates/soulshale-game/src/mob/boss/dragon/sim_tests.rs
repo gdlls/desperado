@@ -513,3 +513,61 @@ fn perched_wing_push_is_not_sent_to_the_player() {
     assert!(e.flags().contains(EntityFlags::HAS_IMPULSE));
     assert!(!e.flags().contains(EntityFlags::HURT_MARKED));
 }
+
+/// Issue #14: the fire an end crystal keeps burning in its own block is
+/// `BaseFireBlock.getState`, so beside a flammable wall with nothing under it the fire leans on
+/// the wall. `default_state()` has every face off, which leaves it floating.
+#[test]
+fn the_crystal_fire_takes_its_faces_from_its_neighbours() {
+    use crate::block::place::util::StateExt as _;
+    use crate::level::update;
+    use crate::mob::WorldAction;
+    use soulshale_data::block::ids;
+    use soulshale_worldgen::behaviour::StateExt as _;
+
+    let mut w = World::new();
+    let pos = BlockPos::new(0, 100, 0);
+    // A plank wall east of the crystal; air under and around it otherwise.
+    assert!(w.level.set_block(
+        BlockPos::new(1, 100, 0),
+        ids::OAK_PLANKS.default_state(),
+        update::ALL
+    ));
+    let id = w.with(|level, ents, env, cx| {
+        cx.dragon_fight = Some(FightView {
+            dragon_uuid: None,
+            alive_crystals: 1,
+            previously_killed: false,
+        });
+        spawn_crystal(
+            level,
+            ents,
+            env,
+            Vec3::new(0.5, 100.0, 0.5),
+            0.0,
+            Crystal::default(),
+        )
+    });
+    w.with(|level, ents, env, cx| {
+        crate::mob::boss::special::tick(level, ents, env, cx, id);
+    });
+    let fire = w
+        .cx
+        .actions
+        .iter()
+        .find_map(|a| match a {
+            WorldAction::SetBlock(p, state, _) if *p == pos => Some(*state),
+            _ => None,
+        })
+        .expect("the crystal lights the block it is in");
+    assert!(
+        soulshale_worldgen::behaviour::StateExt::is(fire, ids::FIRE),
+        "{fire:?}"
+    );
+    assert_eq!(fire.get_bool("east"), true, "leans on the plank wall");
+    assert_eq!(fire.get_bool("west"), false);
+    assert_eq!(fire.get_bool("north"), false);
+    assert_eq!(fire.get_bool("south"), false);
+    assert_eq!(fire.get_bool("up"), false);
+    assert_eq!(fire.int("age"), Some(0));
+}
