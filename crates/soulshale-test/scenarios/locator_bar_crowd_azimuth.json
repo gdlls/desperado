@@ -1,0 +1,37 @@
+{
+  "description": "Locator bar over a spread crowd: block, chunk and azimuth connections at once, the pairs a transmit range hides and shows again, and a remake on a team change. Players 32 and 332 blocks apart make the three kinds of connection; steve's range of 100 hides the far ones and moving carol back shows them again.",
+  "tier": "fast",
+  "dimensions": true,
+  "client_view": true,
+  "client_waypoints": true,
+  "difficulty": "normal",
+  "rules": {"spawn_monsters": "false"},
+  "region": [[-16, -61, -16], [431, -58, 31]],
+  "ticks": 40,
+  "entities": [
+    {"name": "steve", "type": "minecraft:player", "pos": [1.5, -60.0, 2.5]},
+    {"name": "alex", "type": "minecraft:player", "pos": [20.5, -60.0, 2.5]},
+    {"name": "bob", "type": "minecraft:player", "pos": [100.5, -60.0, 2.5]},
+    {"name": "carol", "type": "minecraft:player", "pos": [200.5, -60.0, 2.5]},
+    {"name": "dave", "type": "minecraft:player", "pos": [340.5, -60.0, 2.5]},
+    {"name": "erin", "type": "minecraft:player", "pos": [420.5, -60.0, 2.5]}
+  ],
+  "actions": [
+    {"tick": 1, "op": "command", "command": "summon minecraft:husk 420.5 -60 10.5 {NoAI:1b,UUID:[I;21,22,23,24],attributes:[{id:\"minecraft:waypoint_transmit_range\",base:1000d}]}"},
+    {"tick": 1, "op": "command", "command": "summon minecraft:zombie 1.5 -60 10.5 {NoAI:1b,UUID:[I;11,12,13,14],attributes:[{id:\"minecraft:waypoint_transmit_range\",base:1000d}]}"},
+    {"tick": 3, "op": "command", "command": "tp alex 40.5 -60 2.5"},
+    {"tick": 6, "op": "command", "command": "tp steve 360.5 -60 2.5"},
+    {"tick": 9, "op": "command", "command": "tp @e[type=minecraft:zombie,limit=1] 200.5 -60 10.5"},
+    {"tick": 12, "op": "command", "command": "tp steve 1.5 -60 2.5"},
+    {"tick": 15, "op": "command", "command": "tp dave 341.5 -60 2.5"},
+    {"tick": 18, "op": "command", "command": "tp carol 201.5 -60 2.5"},
+    {"tick": 21, "op": "command", "command": "attribute steve minecraft:waypoint_transmit_range base set 0"},
+    {"tick": 26, "op": "command", "command": "attribute steve minecraft:waypoint_transmit_range base set 100"},
+    {"tick": 30, "op": "command", "command": "tp erin 421.5 -60 2.5"},
+    {"tick": 33, "op": "command", "command": "tp @e[type=minecraft:husk,limit=1] 201.5 -60 10.5"},
+    {"tick": 34, "op": "command", "command": "tp carol 60.5 -60 2.5"},
+    {"tick": 36, "op": "command", "command": "team add blue"},
+    {"tick": 36, "op": "command", "command": "team join blue dave"},
+    {"tick": 38, "op": "command", "command": "waypoint modify bob color red"}
+  ]
+}
