@@ -332,6 +332,13 @@ fn check_monster_spawn_rules(
 }
 
 impl FamilyHooks for Hooks {
+    /// `AbstractGolem.removeWhenFarAway` returns false: the shulker is a golem, so it stays
+    /// however far the nearest player is. Without this the end city's shulkers (which only
+    /// spawn from the structure) vanish as soon as a player is 128 blocks away.
+    fn remove_when_far_away(kind: Kind) -> bool {
+        kind != Kind::Shulker && Self::is_monster(kind)
+    }
+
     /// `PatrollingMonster.removeWhenFarAway`: patrols only despawn beyond 128 blocks.
     fn remove_when_far_away_mob(m: &MobData, dist_sqr: f64) -> bool {
         if is_raider(m.kind) {

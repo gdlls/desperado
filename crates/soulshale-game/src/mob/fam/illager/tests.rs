@@ -351,3 +351,27 @@ fn kind_properties() {
     let xp = Hooks::experience_reward(&mut evoker);
     assert_eq!(xp, 10);
 }
+
+/// Upstream issue #12: `AbstractGolem.removeWhenFarAway` is false, so an end city's shulkers
+/// stay however far the nearest player is; every other monster of the family despawns.
+#[test]
+fn shulkers_never_despawn_by_distance() {
+    assert!(!Hooks::remove_when_far_away(Kind::Shulker));
+    assert!(!Hooks::remove_when_far_away_mob(
+        &MobData::new(Kind::Shulker, 1),
+        1.0e9
+    ));
+    for kind in [
+        Kind::Witch,
+        Kind::Pillager,
+        Kind::Vindicator,
+        Kind::Evoker,
+        Kind::Illusioner,
+        Kind::Vex,
+        Kind::Ravager,
+        Kind::Ghast,
+        Kind::Blaze,
+    ] {
+        assert!(Hooks::remove_when_far_away(kind), "{kind:?}");
+    }
+}
