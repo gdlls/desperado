@@ -10,6 +10,8 @@
     reason = "Vanilla's numeric casts: `as` truncates, saturates and rounds like Java's primitive conversions"
 )]
 
+use std::sync::atomic::{AtomicU64, Ordering};
+
 use soulshale_base::math::floor;
 use soulshale_base::{Aabb, BlockPos, Vec3};
 use soulshale_data::block::{BlockKind, BlockState};
@@ -100,6 +102,7 @@ impl<T> WalkAhead<T> {
         self.path.clear();
         self.path.extend_from_slice(path);
         finish(&mut self.path, pos, pos);
+        WALK_WORKED_OUT.fetch_add(1, Ordering::Relaxed);
         Some((&self.path, &mut self.value))
     }
 
@@ -123,14 +126,40 @@ impl<T> WalkAhead<T> {
                 && bits(a.to) == bits(b.to)
                 && a.original.map(bits) == b.original.map(bits)
         };
-        (self.stamp.is_some()
+        if self.stamp.is_some()
             && self.dims == [dims.width.to_bits(), dims.height.to_bits()]
             && self.fast_fall == fast_fall
             && self.path.len() == path.len()
             && self.path.iter().zip(path).all(|(a, b)| same(a, b))
-            && self.stamp == blocks.stamp())
-        .then_some(&self.value)
+            && self.stamp == blocks.stamp()
+        {
+            WALK_TAKEN.fetch_add(1, Ordering::Relaxed);
+            return Some(&self.value);
+        }
+        WALK_STALE.fetch_add(1, Ordering::Relaxed);
+        None
     }
+}
+
+/// Walks [`WalkAhead::start`] worked out on the tick phase threads.
+static WALK_WORKED_OUT: AtomicU64 = AtomicU64::new(0);
+/// Walks the tick took from what was worked out ahead.
+static WALK_TAKEN: AtomicU64 = AtomicU64::new(0);
+/// Walks the tick had to walk itself although one was worked out ahead: the blocks changed, or
+/// the tick walked another way.
+static WALK_STALE: AtomicU64 = AtomicU64::new(0);
+
+/// What the walks worked out ahead were worth since the last read, as
+/// `(worked out ahead, taken by the tick, walked again)`.
+///
+/// `taken` against `worked out` says whether the threads' work paid off. The counters are
+/// process-wide and never reset; take the difference between two reads.
+pub fn walk_ahead_stats() -> (u64, u64, u64) {
+    (
+        WALK_WORKED_OUT.load(Ordering::Relaxed),
+        WALK_TAKEN.load(Ordering::Relaxed),
+        WALK_STALE.load(Ordering::Relaxed),
+    )
 }
 
 /// A block the entity is inside on its way.

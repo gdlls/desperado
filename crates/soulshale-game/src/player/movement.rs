@@ -7,6 +7,7 @@
 //! A client that keeps its player in the air too long is kicked ([`super::floating`]). Not yet
 //! ported: collisions with entities (boats, shulkers) in these checks.
 
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use soulshale_base::Vec3;
@@ -779,10 +780,22 @@ impl Movement {
             dims: ctx.dims,
             no_wrong_move_check: ctx.no_wrong_move_check,
         };
-        let answer = ctx
-            .ahead
-            .and_then(|ahead| ahead.answer(&input, blocks))
-            .unwrap_or_else(|| input.collide(blocks));
+        let answer = match ctx.ahead {
+            Some(ahead) => match ahead.answer(&input, blocks) {
+                Some(answer) => {
+                    AHEAD_TAKEN.fetch_add(1, Ordering::Relaxed);
+                    answer
+                }
+                None => {
+                    AHEAD_STALE.fetch_add(1, Ordering::Relaxed);
+                    input.collide(blocks)
+                }
+            },
+            None => {
+                AHEAD_ABSENT.fetch_add(1, Ordering::Relaxed);
+                input.collide(blocks)
+            }
+        };
         if let Some(on_ground) = answer.on_ground {
             body.on_ground = on_ground;
         }
@@ -880,7 +893,34 @@ impl Movement {
             on_ground = flags.on_ground;
             last_good = pos;
         }
+        AHEAD_WORKED_OUT.fetch_add(u64::from(out.len), Ordering::Relaxed);
     }
+}
+
+/// Collisions [`Movement::collide_ahead`] worked out on the tick phase threads.
+static AHEAD_WORKED_OUT: AtomicU64 = AtomicU64::new(0);
+/// Collisions the handling took from what was worked out ahead.
+static AHEAD_TAKEN: AtomicU64 = AtomicU64::new(0);
+/// Collisions the handling had to work out itself although an answer was worked out ahead: the
+/// blocks changed, or the handling asked for other inputs.
+static AHEAD_STALE: AtomicU64 = AtomicU64::new(0);
+/// Collisions the handling worked out itself with nothing worked out ahead (one phase thread,
+/// or fewer players than the work ahead needs).
+static AHEAD_ABSENT: AtomicU64 = AtomicU64::new(0);
+
+/// What the collision answers worked out ahead were worth since the last read, as
+/// `(worked out ahead, taken by the handling, worked out again, no answer ahead)`.
+///
+/// `taken` against `worked out` says whether the threads' work paid off: a low share means the
+/// answers were mostly dropped and the pass cost thread time for nothing. The counters are
+/// process-wide and never reset; take the difference between two reads.
+pub fn ahead_stats() -> (u64, u64, u64, u64) {
+    (
+        AHEAD_WORKED_OUT.load(Ordering::Relaxed),
+        AHEAD_TAKEN.load(Ordering::Relaxed),
+        AHEAD_STALE.load(Ordering::Relaxed),
+        AHEAD_ABSENT.load(Ordering::Relaxed),
+    )
 }
 
 /// The collision answers of one player's moves of a tick, worked out ahead

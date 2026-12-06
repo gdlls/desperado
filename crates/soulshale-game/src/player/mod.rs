@@ -35,7 +35,7 @@ pub use connection::{
     PlayerChatState, PlayerState, SignedCommand, VehicleInput, client_options,
     client_options_event, effective_view_distance,
 };
-pub use movement::{Body, Kick, MoveContext, MoveRequest, Movement};
+pub use movement::{Body, Kick, MoveContext, MoveRequest, Movement, ahead_stats};
 pub use sink::PacketSink;
 
 use soulshale_base::ChunkPos;

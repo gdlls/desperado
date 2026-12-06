@@ -638,14 +638,74 @@ pub fn sweep(cfg: &Config, helpers: &[usize]) -> Result<Vec<Run>, String> {
     let mut runs = Vec::new();
     for &n in helpers {
         let before = fan_out_counters();
+        let ahead_before = ahead_counters();
+        let walk_before = walk_counters();
         let run = run(cfg, n)?;
         let after = fan_out_counters();
+        let ahead_after = ahead_counters();
+        let walk_after = walk_counters();
         println!("{}", run.line());
         println!("{}", run.resources.line());
         println!("{}", fan_out_line(before, after, run.resources.ticks));
+        println!("{}", ahead_line(ahead_before, ahead_after, run.resources.ticks));
+        println!(
+            "{}",
+            walk_line(walk_before, walk_after, run.resources.ticks)
+        );
         runs.push(run);
     }
     Ok(runs)
+}
+
+fn walk_counters() -> [u64; 3] {
+    let (a, b, c) = soulshale_game::survival::inside::walk_ahead_stats();
+    [a, b, c]
+}
+
+/// What the walks through the blocks worked out ahead were worth per measured tick.
+fn walk_line(before: [u64; 3], after: [u64; 3], ticks: usize) -> String {
+    let ticks = ticks.max(1) as f64;
+    let per = |i: usize| after[i].saturating_sub(before[i]) as f64 / ticks;
+    let worked_out = per(0);
+    let taken = per(1);
+    format!(
+        "walks:     {:>7.1} walks/tick worked out ahead, {:>7.1} taken ({:>5.1} %), \
+         {:>7.1} walked again",
+        worked_out,
+        taken,
+        if worked_out > 0.0 {
+            taken * 100.0 / worked_out
+        } else {
+            0.0
+        },
+        per(2),
+    )
+}
+
+fn ahead_counters() -> [u64; 4] {
+    let (a, b, c, d) = soulshale_game::player::ahead_stats();
+    [a, b, c, d]
+}
+
+/// What the collisions worked out ahead were worth per measured tick.
+fn ahead_line(before: [u64; 4], after: [u64; 4], ticks: usize) -> String {
+    let ticks = ticks.max(1) as f64;
+    let per = |i: usize| after[i].saturating_sub(before[i]) as f64 / ticks;
+    let worked_out = per(0);
+    let taken = per(1);
+    format!(
+        "ahead:     {:>7.1} collisions/tick worked out ahead, {:>7.1} taken ({:>5.1} %), \
+         {:>7.1} worked out again, {:>7.1} with no answer ahead",
+        worked_out,
+        taken,
+        if worked_out > 0.0 {
+            taken * 100.0 / worked_out
+        } else {
+            0.0
+        },
+        per(2),
+        per(3),
+    )
 }
 
 fn fan_out_counters() -> [u64; 6] {
