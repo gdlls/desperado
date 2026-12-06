@@ -7,6 +7,7 @@
 
 mod access;
 mod admin;
+pub mod allocprobe;
 pub mod anti_xray;
 mod backup_tool;
 mod blocklog;

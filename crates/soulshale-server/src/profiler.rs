@@ -151,6 +151,12 @@ impl EntityProfile {
 #[derive(Debug)]
 pub(crate) struct WorldProfile {
     phases: [Duration; Phase::ALL.len()],
+    /// Allocation calls per phase, when a probe is installed ([`crate::allocprobe`]).
+    allocs: [u64; Phase::ALL.len()],
+    /// Requested bytes per phase, when a probe is installed.
+    bytes: [u64; Phase::ALL.len()],
+    /// The probe's counters at the last lap.
+    last_alloc: Option<crate::allocprobe::AllocCounters>,
     ticks: u64,
     last: Instant,
     /// Synchronous chunk loads (count, waited) when the profile started.
@@ -166,6 +172,9 @@ impl WorldProfile {
     pub(crate) fn new(sync_loads: (u64, Duration)) -> Self {
         WorldProfile {
             phases: [Duration::ZERO; Phase::ALL.len()],
+            allocs: [0; Phase::ALL.len()],
+            bytes: [0; Phase::ALL.len()],
+            last_alloc: crate::allocprobe::alloc_probe().map(|probe| probe()),
             ticks: 0,
             last: Instant::now(),
             sync_loads_at_start: sync_loads,
@@ -179,6 +188,11 @@ impl WorldProfile {
     pub(crate) fn begin_tick(&mut self) {
         self.ticks += 1;
         self.last = Instant::now();
+        // The baseline moves to the start of this world's tick: without it the world's first
+        // lap would also count what the worlds before it allocated since their last tick.
+        if let Some(probe) = crate::allocprobe::alloc_probe() {
+            self.last_alloc = Some(probe());
+        }
     }
 
     /// The time since the last lap belongs to `phase`.
@@ -187,12 +201,35 @@ impl WorldProfile {
         if let Some(slot) = self.phases.get_mut(phase.index()) {
             *slot += now.saturating_duration_since(self.last);
         }
+        if let Some(probe) = crate::allocprobe::alloc_probe() {
+            // The process's counters, so the phases of the other worlds and the helper threads
+            // land in whichever phase is open here; the report says so.
+            let counters = probe();
+            if let Some(last) = self.last_alloc {
+                let index = phase.index();
+                if let (Some(allocs), Some(bytes)) =
+                    (self.allocs.get_mut(index), self.bytes.get_mut(index))
+                {
+                    *allocs += counters.allocs.saturating_sub(last.allocs);
+                    *bytes += counters.bytes.saturating_sub(last.bytes);
+                }
+            }
+            self.last_alloc = Some(counters);
+        }
         self.last = now;
     }
 
     /// The world's measured tick time by phase.
     pub(crate) fn phases(&self) -> impl Iterator<Item = (Phase, Duration)> + '_ {
         Phase::ALL.into_iter().zip(self.phases.iter().copied())
+    }
+
+    /// The world's allocation calls and bytes by phase (empty without a probe).
+    pub(crate) fn allocations(&self) -> impl Iterator<Item = (Phase, u64, u64)> + '_ {
+        Phase::ALL
+            .into_iter()
+            .zip(self.allocs.iter().copied().zip(self.bytes.iter().copied()))
+            .map(|(phase, (allocs, bytes))| (phase, allocs, bytes))
     }
 
     /// The world ticks measured.
@@ -381,7 +418,17 @@ pub(crate) struct Report {
     pub(crate) entity_types: Vec<Row>,
     pub(crate) chunks: Vec<Row>,
     pub(crate) plugins: Vec<Row>,
+    /// Allocation calls and bytes per tick phase, when a probe was installed.
+    pub(crate) allocations: Vec<AllocRow>,
     pub(crate) sync_loads: (u64, Duration),
+}
+
+/// One line of the allocation table: a phase, its allocation calls and its bytes per tick.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct AllocRow {
+    pub(crate) name: String,
+    pub(crate) allocs_per_tick: f64,
+    pub(crate) bytes_per_tick: f64,
 }
 
 /// Rows of the report's top lists.
@@ -423,6 +470,7 @@ pub(crate) fn report<S>(finished: &Finished<S>, worlds: &[(String, WorldProfile)
     ));
     let mut types: FxHashMap<EntityTypeId, (Duration, u64)> = FxHashMap::default();
     let mut chunks = Vec::new();
+    let mut allocations = Vec::new();
     let mut sync_loads = (0, Duration::ZERO);
     for (dimension, world) in worlds {
         let short = dimension.strip_prefix("minecraft:").unwrap_or(dimension);
@@ -435,6 +483,17 @@ pub(crate) fn report<S>(finished: &Finished<S>, worlds: &[(String, WorldProfile)
                     world.ticks,
                 ));
             }
+        }
+        let world_ticks = world.ticks().max(1) as f64;
+        for (phase, allocs, bytes) in world.allocations() {
+            if allocs == 0 && bytes == 0 {
+                continue;
+            }
+            allocations.push(AllocRow {
+                name: format!("{short}: {}", phase.label()),
+                allocs_per_tick: allocs as f64 / world_ticks,
+                bytes_per_tick: bytes as f64 / world_ticks,
+            });
         }
         let mut by_chunk: FxHashMap<ChunkPos, (Duration, u64)> = FxHashMap::default();
         for ((kind, pos), (time, count)) in &world.entities.by {
@@ -477,6 +536,7 @@ pub(crate) fn report<S>(finished: &Finished<S>, worlds: &[(String, WorldProfile)
         .map(|p| row(p.name.clone(), p.time, p.calls))
         .collect();
     plugins.sort_by(by_time);
+    allocations.sort_by(|a, b| b.bytes_per_tick.total_cmp(&a.bytes_per_tick));
     Report {
         seconds: finished.wall.as_secs_f64(),
         ticks: finished.ticks,
@@ -485,6 +545,7 @@ pub(crate) fn report<S>(finished: &Finished<S>, worlds: &[(String, WorldProfile)
         entity_types,
         chunks,
         plugins,
+        allocations,
         sync_loads,
     }
 }
@@ -523,6 +584,22 @@ pub(crate) fn report_text(report: &Report, version: &str) -> String {
                 out,
                 "  {:>8.3} ms/tick {:>6.2} %  {:>9}  {}",
                 r.millis_per_tick, r.percent, r.count, r.name
+            );
+        }
+    }
+    if !report.allocations.is_empty() {
+        let _ = writeln!(
+            out,
+            "\nAllocations by phase (the process's counters: other worlds and the phase threads \
+             land in the phase that is open):"
+        );
+        for r in &report.allocations {
+            let _ = writeln!(
+                out,
+                "  {:>9.1} allocs/tick {:>10.1} KiB/tick  {}",
+                r.allocs_per_tick,
+                r.bytes_per_tick / 1024.0,
+                r.name
             );
         }
     }

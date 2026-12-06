@@ -1392,6 +1392,7 @@ mod tests {
                 chunk: Some(("minecraft:overworld".into(), ChunkPos::new(1, 2))),
             }],
             plugins: Vec::new(),
+            allocations: Vec::new(),
             sync_loads: (0, Duration::ZERO),
         };
         let lines: Vec<String> = profile_lines(&report, Some(Path::new("profiles/p.txt")))

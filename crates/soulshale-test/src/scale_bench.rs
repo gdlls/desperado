@@ -28,6 +28,7 @@ use soulshale_protocol::packets::play::serverbound::{
 };
 use soulshale_protocol::sets::ServerboundPlay;
 
+use crate::procstat::{ALLOC, AllocSnapshot, ProcessSnapshot};
 use crate::scenario::{EntitySpec, Scenario};
 use crate::server_world::ServerWorld;
 use crate::world::ScenarioWorld;
@@ -125,6 +126,132 @@ pub struct Run {
     pub packet_types: Vec<(String, usize, usize)>,
     /// The observed entity state at the end of the run.
     pub state: u64,
+    /// What the measured ticks allocated, burned and held.
+    pub resources: Resources,
+}
+
+/// What a run's measured ticks allocated, burned and held, measured around the server tick
+/// alone: the harness's own packets, bookkeeping and chunk settle are outside the window.
+///
+/// The allocation counters are only fed by a binary that installs
+/// [`crate::procstat::CountingAlloc`] as its global allocator; without one they stay zero.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Resources {
+    /// Measured ticks.
+    pub ticks: usize,
+    /// Allocation calls inside the ticks.
+    pub allocs: u64,
+    /// Deallocation calls inside the ticks.
+    pub deallocs: u64,
+    /// Reallocation calls inside the ticks.
+    pub reallocs: u64,
+    /// Bytes the ticks asked for.
+    pub bytes: u64,
+    /// The process's highest live allocation so far, in bytes (since the process started, so it
+    /// covers the world build and the warm-up too).
+    pub peak_live: u64,
+    /// Kernel CPU time of every thread inside the ticks, in 100 ns units.
+    pub kernel_100ns: u64,
+    /// User CPU time of every thread inside the ticks, in 100 ns units.
+    pub user_100ns: u64,
+    /// The ticks' wall time, in milliseconds.
+    pub wall_ms: f64,
+    /// The process's resident memory at the end of the run, in bytes.
+    pub working_set: u64,
+    /// The process's highest resident memory so far, in bytes.
+    pub peak_working_set: u64,
+    /// Page faults inside the ticks.
+    pub page_faults: u64,
+    /// Whether the platform's process counters were readable.
+    pub process_counters: bool,
+}
+
+impl Resources {
+    fn add(
+        &mut self,
+        allocs: AllocSnapshot,
+        process: ProcessSnapshot,
+        process_before: &ProcessSnapshot,
+        wall_ms: f64,
+    ) {
+        self.ticks += 1;
+        self.allocs += allocs.allocs;
+        self.deallocs += allocs.deallocs;
+        self.reallocs += allocs.reallocs;
+        self.bytes += allocs.bytes;
+        self.peak_live = self.peak_live.max(allocs.peak_live);
+        self.kernel_100ns += process.kernel_100ns;
+        self.user_100ns += process.user_100ns;
+        self.wall_ms += wall_ms;
+        self.working_set = process.working_set;
+        self.peak_working_set = self.peak_working_set.max(process.peak_working_set);
+        self.page_faults += process.page_faults;
+        self.process_counters = process.available && process_before.available;
+    }
+
+    /// Allocation calls per measured tick.
+    pub fn allocs_per_tick(&self) -> f64 {
+        per_tick(self.allocs as f64, self.ticks)
+    }
+
+    /// Bytes requested per measured tick.
+    pub fn bytes_per_tick(&self) -> f64 {
+        per_tick(self.bytes as f64, self.ticks)
+    }
+
+    /// CPU time of every thread per measured tick, in milliseconds.
+    pub fn cpu_ms_per_tick(&self) -> f64 {
+        per_tick((self.kernel_100ns + self.user_100ns) as f64 / 10_000.0, self.ticks)
+    }
+
+    /// The cores the ticks really used: CPU time over wall time. `1.0` is one thread busy the
+    /// whole tick; a parallel phase that burns helper threads for nothing shows up here as a
+    /// ratio above 1 without a matching drop in wall time.
+    pub fn cores(&self) -> f64 {
+        if self.wall_ms > 0.0 {
+            self.cpu_ms_per_tick() / (self.wall_ms / self.ticks.max(1) as f64)
+        } else {
+            f64::NAN
+        }
+    }
+
+    /// The line the sweep prints under the timings.
+    pub fn line(&self) -> String {
+        let allocs = if self.allocs == 0 {
+            "no allocator counters".to_owned()
+        } else {
+            format!(
+                "{:>9.0} allocs/tick, {:>8.2} KiB/tick, {:>6} reallocs/tick, peak live {:>7.1} MiB",
+                self.allocs_per_tick(),
+                self.bytes_per_tick() / 1024.0,
+                per_tick(self.reallocs as f64, self.ticks),
+                self.peak_live as f64 / (1024.0 * 1024.0),
+            )
+        };
+        let process = if self.process_counters {
+            format!(
+                "cpu {:>6.3} ms/tick (kernel {:>5.3}), cores {:>4.2}, working set {:>7.1} MiB \
+                 (peak {:>7.1} MiB), {:>7} page faults",
+                self.cpu_ms_per_tick(),
+                per_tick(self.kernel_100ns as f64 / 10_000.0, self.ticks),
+                self.cores(),
+                self.working_set as f64 / (1024.0 * 1024.0),
+                self.peak_working_set as f64 / (1024.0 * 1024.0),
+                self.page_faults,
+            )
+        } else {
+            "no process counters".to_owned()
+        };
+        format!("resources: {allocs}; {process}")
+    }
+}
+
+fn per_tick(total: f64, ticks: usize) -> f64 {
+    if ticks == 0 {
+        f64::NAN
+    } else {
+        total / ticks as f64
+    }
 }
 
 impl Run {
@@ -344,6 +471,7 @@ pub fn run(cfg: &Config, helpers: usize) -> Result<Run, String> {
         .collect();
     let mut times = Vec::new();
     let mut settle = Vec::new();
+    let mut resources = Resources::default();
     let mut packets = 0;
     let mut bytes = 0;
     let mut by_type: Vec<(String, usize, usize)> = Vec::new();
@@ -398,10 +526,20 @@ pub fn run(cfg: &Config, helpers: usize) -> Result<Run, String> {
         for spec in entities.iter().take(cfg.players) {
             world.send_packet(&spec.name, ServerboundPlay::ClientTickEnd(ClientTickEnd))?;
         }
+        let allocs_before = ALLOC.snapshot();
+        let process_before = ProcessSnapshot::capture();
         let (settled, ticked) = world.step_timed();
+        let process_after = ProcessSnapshot::capture();
+        let allocs_after = ALLOC.snapshot();
         if tick >= cfg.warmup {
             times.push(ticked);
             settle.push(settled);
+            resources.add(
+                allocs_after.since(&allocs_before),
+                process_after.since(&process_before),
+                &process_before,
+                ticked,
+            );
         }
         for (_, stream) in world.take_streams() {
             if tick >= cfg.warmup {
@@ -429,6 +567,7 @@ pub fn run(cfg: &Config, helpers: usize) -> Result<Run, String> {
         bytes,
         packet_types: by_type,
         state,
+        resources,
     })
 }
 
@@ -443,12 +582,26 @@ fn packet_name(packet: &[u8]) -> String {
         .to_owned()
 }
 
+/// Installs the profiler's allocation probe ([`soulshale_server::allocprobe`]) on this
+/// process's counters, so a `/soulshale profile` report also lists allocation calls and bytes
+/// per tick phase. The first installation wins; a later one returns `false`.
+pub fn install_alloc_probe() -> bool {
+    soulshale_server::allocprobe::set_alloc_probe(Box::new(|| {
+        let snapshot = ALLOC.snapshot();
+        soulshale_server::allocprobe::AllocCounters {
+            allocs: snapshot.allocs + snapshot.reallocs,
+            bytes: snapshot.bytes,
+        }
+    }))
+}
+
 /// Runs `helpers` in the given order and prints one line per run.
 pub fn sweep(cfg: &Config, helpers: &[usize]) -> Result<Vec<Run>, String> {
     let mut runs = Vec::new();
     for &n in helpers {
         let run = run(cfg, n)?;
         println!("{}", run.line());
+        println!("{}", run.resources.line());
         runs.push(run);
     }
     Ok(runs)

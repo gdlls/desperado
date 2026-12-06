@@ -18,6 +18,7 @@
 //!   scenario hash): small goldens in `goldens/`, bulk goldens in a cache directory.
 //! - [`phase_threads`]: a scheduler that runs the tick phases' urgent jobs on helper threads and
 //!   every background job inline, for benchmarks and checks of the parallel tick phases.
+//! - [`procstat`]: allocation, CPU-time and memory counters of the process, for the benchmarks.
 //!
 //! Goldens are recorded on the pinned Vanilla jar by `cargo xtask golden regen`; intended
 //! differences are accepted with `cargo xtask golden bless <scenario>`.
@@ -35,6 +36,7 @@ pub mod fuzz;
 pub mod game_world;
 pub mod golden;
 pub mod phase_threads;
+pub mod procstat;
 pub mod runner;
 pub mod scale_bench;
 pub mod scenario;
