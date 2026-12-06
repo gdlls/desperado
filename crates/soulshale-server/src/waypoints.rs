@@ -128,15 +128,6 @@ impl Snapshot {
         }
     }
 
-    fn distance(&self, other: &Snapshot) -> f64 {
-        let (dx, dy, dz) = (
-            self.pos.x - other.pos.x,
-            self.pos.y - other.pos.y,
-            self.pos.z - other.pos.z,
-        );
-        (dx * dx + dy * dy + dz * dz).sqrt()
-    }
-
     fn sees_chunk(&self, chunk: ChunkPos) -> bool {
         self.view.is_some_and(|v| v.contains(chunk, false))
     }
@@ -253,60 +244,32 @@ impl Framing<'_> {
     }
 }
 
-/// `WaypointTransmitter.doesSourceIgnoreReceiver`.
-fn ignores(source_id: EntityId, source: &Snapshot, receiver: &Snapshot) -> bool {
-    if source.vanish.vanished && !receiver.vanish.sees {
+/// `WaypointTransmitter.doesSourceIgnoreReceiver` on the columns of a pair whose distance is
+/// `d`, read once for the pair.
+fn ignores_at(source: &Source, receiver: &Snapshot, d: f64) -> bool {
+    if source.flags & F_VANISHED != 0 && !receiver.vanish.sees {
         return true;
     }
     if receiver.spectator {
         return false;
     }
-    if source.spectator || receiver.vehicles.contains(&source_id) {
+    if source.flags & F_SPECTATOR != 0 || receiver.vehicles.contains(&source.id) {
         return true;
     }
-    source.distance(receiver) >= source.transmit_range.min(receiver.receive_range)
+    d >= source.transmit_range.min(receiver.receive_range)
 }
 
-/// The azimuth of `source` seen from `receiver` (`EntityAzimuthConnection`).
-fn azimuth(source: &Snapshot, receiver: &Snapshot) -> f32 {
+/// The distance between two positions.
+fn distance(a: Vec3, b: Vec3) -> f64 {
+    let (dx, dy, dz) = (a.x - b.x, a.y - b.y, a.z - b.z);
+    (dx * dx + dy * dy + dz * dz).sqrt()
+}
+
+/// The azimuth of a source seen from a receiver (`EntityAzimuthConnection`).
+fn azimuth_at(source: Vec3, receiver: Vec3) -> f32 {
     // `receiver.position().subtract(source.position()).rotateClockwise90()`.
-    let (x, z) = (
-        -(receiver.pos.z - source.pos.z),
-        receiver.pos.x - source.pos.x,
-    );
+    let (x, z) = (-(receiver.z - source.z), receiver.x - source.x);
     z.atan2(x) as f32
-}
-
-/// `LivingEntity.makeWaypointConnectionWith`.
-fn connect(source_id: EntityId, source: &Snapshot, receiver: &Snapshot) -> Option<Connection> {
-    if ignores(source_id, source, receiver) {
-        None
-    } else if source.distance(receiver) > REALLY_FAR {
-        Some(Connection::Azimuth(azimuth(source, receiver)))
-    } else if !receiver.sees_chunk(source.chunk) {
-        Some(Connection::Chunk(source.chunk))
-    } else {
-        Some(Connection::Block(source.block))
-    }
-}
-
-/// `Connection.isBroken`.
-fn broken(c: Connection, source_id: EntityId, source: &Snapshot, receiver: &Snapshot) -> bool {
-    match c {
-        Connection::Azimuth(_) => {
-            ignores(source_id, source, receiver)
-                || receiver.sees_chunk(source.chunk)
-                || source.distance(receiver) <= REALLY_FAR
-        }
-        Connection::Block(last) => {
-            manhattan(last, source.block) > 1 || ignores(source_id, source, receiver)
-        }
-        Connection::Chunk(last) => {
-            chessboard(last, source.chunk) > 1
-                || ignores(source_id, source, receiver)
-                || receiver.sees_chunk(last)
-        }
-    }
 }
 
 fn manhattan(a: BlockPos, b: BlockPos) -> i64 {
@@ -386,17 +349,98 @@ fn transmit_range(player: &soulshale_game::player::PlayerData, crouching: bool) 
     soulshale_game::item::attribute_value(base, &modifiers, min, max)
 }
 
-/// What the skip check of a pair reads of its source, by slot.
+/// What a pair reads of its source, by slot: the columns every pair compares, and what changed
+/// since the last tick, worked out once for all of the source's receivers. A pair's own state
+/// is the connection kind in [`Waypoints::kinds`] and, for azimuths, the angle; everything a
+/// pair derives from the source's two snapshots lives here.
 #[derive(Clone, Copy)]
 struct Source {
     id: EntityId,
     pos: Vec3,
+    block: BlockPos,
+    chunk: ChunkPos,
+    /// The chunk of the last tick: `Connection.isBroken` of a chunk connection asks whether
+    /// the receiver sees it, and a chunk that moved by 1 is not broken by the move itself.
+    prev_chunk: ChunkPos,
     transmit_range: f64,
-    spectator: bool,
+    flags: u16,
 }
 
+/// [`Source::flags`]: `isTransmittingWaypoint`.
+const F_TRANSMITTING: u16 = 1 << 0;
+/// `doesSourceIgnoreReceiver`: the source is a spectator.
+const F_SPECTATOR: u16 = 1 << 1;
+/// `doesSourceIgnoreReceiver`: the source is vanished.
+const F_VANISHED: u16 = 1 << 2;
+/// The slot held a source last tick, so the pair has a connection to compare with.
+const F_HAS_BEFORE: u16 = 1 << 3;
+/// `mutateIcon`: the source's own icon changed.
+const F_OWN_CHANGED: u16 = 1 << 4;
+/// `remakeConnections` / `trackWaypoint`: its connections are made anew.
+const F_REMADE: u16 = 1 << 5;
+/// A connection's icon is not the source's icon any more.
+const F_ICON_CHANGED: u16 = 1 << 6;
+/// `Connection.isBroken` of a block connection: the block moved by more than 1.
+const F_BLOCK_JUMPED: u16 = 1 << 7;
+/// A block connection sends an update: the block moved at all.
+const F_BLOCK_MOVED: u16 = 1 << 8;
+/// `Connection.isBroken` of a chunk connection: the chunk moved by more than 1.
+const F_CHUNK_JUMPED: u16 = 1 << 9;
+/// A chunk connection sends an update: the chunk moved at all.
+const F_CHUNK_MOVED: u16 = 1 << 10;
+
 impl Source {
-    /// [`ignores`] (with `isTransmittingWaypoint`) on the columns: the same comparisons.
+    fn new(id: EntityId, now: &Snapshot, before: Option<&Snapshot>) -> Source {
+        let mut flags = 0;
+        if now.transmitting() {
+            flags |= F_TRANSMITTING;
+        }
+        if now.spectator {
+            flags |= F_SPECTATOR;
+        }
+        if now.vanish.vanished {
+            flags |= F_VANISHED;
+        }
+        let mut prev_chunk = now.chunk;
+        if let Some(last) = before {
+            flags |= F_HAS_BEFORE;
+            prev_chunk = last.chunk;
+            if last.own != now.own {
+                flags |= F_OWN_CHANGED;
+            }
+            if now.remade(last) {
+                flags |= F_REMADE;
+            }
+            if last.icon != now.icon {
+                flags |= F_ICON_CHANGED;
+            }
+            let block = manhattan(last.block, now.block);
+            let chunk = chessboard(last.chunk, now.chunk);
+            if block > 0 {
+                flags |= F_BLOCK_MOVED;
+            }
+            if block > 1 {
+                flags |= F_BLOCK_JUMPED;
+            }
+            if chunk > 0 {
+                flags |= F_CHUNK_MOVED;
+            }
+            if chunk > 1 {
+                flags |= F_CHUNK_JUMPED;
+            }
+        }
+        Source {
+            id,
+            pos: now.pos,
+            block: now.block,
+            chunk: now.chunk,
+            prev_chunk,
+            transmit_range: now.transmit_range,
+            flags,
+        }
+    }
+
+    /// [`ignores_at`] (with `isTransmittingWaypoint`) on the columns: the same comparisons.
     fn ignores(&self, receiver: &Snapshot) -> bool {
         if self.transmit_range <= 0.0 {
             return true;
@@ -404,7 +448,7 @@ impl Source {
         if receiver.spectator {
             return false;
         }
-        if self.spectator || receiver.vehicles.contains(&self.id) {
+        if self.flags & F_SPECTATOR != 0 || receiver.vehicles.contains(&self.id) {
             return true;
         }
         let (dx, dy, dz) = (
@@ -673,12 +717,17 @@ impl Waypoints {
         frames.resize_with(now.len(), SourceFrames::default);
         let sources: Vec<Option<Source>> = now
             .iter()
-            .map(|entry| {
-                entry.as_ref().map(|(id, s)| Source {
-                    id: *id,
-                    pos: s.pos,
-                    transmit_range: s.transmit_range,
-                    spectator: s.spectator,
+            .enumerate()
+            .map(|(slot, entry)| {
+                entry.as_ref().map(|(id, s)| {
+                    Source::new(
+                        *id,
+                        s,
+                        self.players
+                            .get(slot)
+                            .and_then(Option::as_ref)
+                            .map(|(_, b)| b),
+                    )
                 })
             })
             .collect();
@@ -880,7 +929,10 @@ impl PairCtx<'_> {
         }));
     }
 
-    /// `ServerWaypointManager.updateConnection` / `createConnection` for one pair.
+    /// `ServerWaypointManager.updateConnection` / `createConnection` for one pair. Everything
+    /// the pair derives from the source's two snapshots is read from [`Source`], worked out
+    /// once per tick for all of the source's receivers; only the packets that carry an icon or
+    /// a UUID go back to the snapshot.
     fn pair(
         &self,
         receiver: &Snapshot,
@@ -889,91 +941,176 @@ impl PairCtx<'_> {
         codec: &mut Codec,
         batch: &mut Vec<u8>,
     ) {
-        let Some((source_id, source)) = &self.now[s as usize] else {
+        let Some(source) = self.sources[s as usize] else {
             return;
         };
         let frames = &self.frames[s as usize];
         let mut kind = kind_at(row.kinds, s);
         // An existing connection was made or updated last tick with the source as it was.
-        let before = self
-            .before
-            .get(s as usize)
-            .and_then(Option::as_ref)
-            .map(|(_, b)| b);
         if kind != Kind::None
-            && (!source.transmitting() || before.is_some_and(|last| last.own != source.own))
+            && (source.flags & F_TRANSMITTING == 0 || source.flags & F_OWN_CHANGED != 0)
         {
             // `untrackWaypoint` (also first in `mutateIcon`).
             set_kind(row.kinds, s, Kind::None);
-            row.angles.remove(&s);
-            row.icons.remove(&s);
-            self.untrack(frames, source.uuid, codec, batch);
+            if !row.angles.is_empty() {
+                row.angles.remove(&s);
+            }
+            if !row.icons.is_empty() {
+                row.icons.remove(&s);
+            }
+            let Some((_, now)) = &self.now[s as usize] else {
+                return;
+            };
+            self.untrack(frames, now.uuid, codec, batch);
             kind = Kind::None;
         }
-        if !source.transmitting() {
+        if source.flags & F_TRANSMITTING == 0 {
             return;
         }
-        if kind != Kind::None
-            && let Some(last) = before
-        {
-            let existing = match kind {
-                Kind::Azimuth => Connection::Azimuth(row.angles.get(&s).copied().unwrap_or(0.0)),
-                Kind::Block => Connection::Block(last.block),
-                _ => Connection::Chunk(last.chunk),
+        // The distance of the pair, read once: every check below compares it with a threshold.
+        let d = distance(source.pos, receiver.pos);
+        let ignored = ignores_at(&source, receiver, d);
+        if kind != Kind::None && source.flags & F_HAS_BEFORE != 0 {
+            // `Connection.isBroken`: a block connection compares with the source's block of
+            // the last tick and a chunk connection with its chunk of the last tick, which a
+            // move of 1 leaves in place (`prev_chunk`).
+            let broken = match kind {
+                Kind::Azimuth => ignored || receiver.sees_chunk(source.chunk) || d <= REALLY_FAR,
+                Kind::Block => source.flags & F_BLOCK_JUMPED != 0 || ignored,
+                _ => {
+                    source.flags & F_CHUNK_JUMPED != 0
+                        || ignored
+                        || receiver.sees_chunk(source.prev_chunk)
+                }
             };
-            if !source.remade(last) && !broken(existing, *source_id, source, receiver) {
+            if source.flags & F_REMADE == 0 && !broken {
                 // A connection keeps the icon it was made with: a mob's team change does not
-                // remake it.
-                if last.icon != source.icon && !row.icons.contains_key(&s) {
-                    row.icons.insert(s, last.icon.clone());
-                }
-                if row.icons.get(&s) == Some(&source.icon) {
-                    row.icons.remove(&s);
-                }
-                let kept = row.icons.get(&s);
-                let icon = kept.unwrap_or(&source.icon);
-                let update =
-                    |c| packet(WaypointOperation::Update, source.uuid, Some(icon), Some(c));
-                let mut send = |cell: &OnceLock<Vec<u8>>, c| {
-                    if kept.is_some() {
-                        batch.extend_from_slice(&self.framing.frame(&update(c), codec));
-                    } else {
-                        batch.extend_from_slice(cached(cell, || {
-                            self.framing.frame(&update(c), codec)
-                        }));
+                // remake it. With nothing kept and no icon change there is nothing to keep.
+                let kept = if row.icons.is_empty() && source.flags & F_ICON_CHANGED == 0 {
+                    None
+                } else {
+                    let Some((_, now)) = &self.now[s as usize] else {
+                        return;
+                    };
+                    let last = self
+                        .before
+                        .get(s as usize)
+                        .and_then(Option::as_ref)
+                        .map(|(_, b)| b);
+                    if let Some(last) = last {
+                        if last.icon != now.icon && !row.icons.contains_key(&s) {
+                            row.icons.insert(s, last.icon.clone());
+                        }
+                        if row.icons.get(&s) == Some(&now.icon) {
+                            row.icons.remove(&s);
+                        }
                     }
+                    row.icons.get(&s)
                 };
-                match existing {
-                    Connection::Azimuth(angle) => {
-                        let now = azimuth(source, receiver);
-                        if (now - angle).abs() > 0.008_726_646 {
+                match kind {
+                    Kind::Azimuth => {
+                        let last = row.angles.get(&s).copied().unwrap_or(0.0);
+                        let now = azimuth_at(source.pos, receiver.pos);
+                        if (now - last).abs() > 0.008_726_646 {
                             row.angles.insert(s, now);
-                            let p = update(Connection::Azimuth(now));
+                            let Some((_, src)) = &self.now[s as usize] else {
+                                return;
+                            };
+                            let icon = kept.unwrap_or(&src.icon);
+                            let p = packet(
+                                WaypointOperation::Update,
+                                src.uuid,
+                                Some(icon),
+                                Some(Connection::Azimuth(now)),
+                            );
                             batch.extend_from_slice(&self.framing.frame(&p, codec));
                         }
                     }
-                    Connection::Block(last) => {
-                        if manhattan(last, source.block) > 0 {
-                            send(&frames.update_block, Connection::Block(source.block));
+                    Kind::Block => {
+                        if source.flags & F_BLOCK_MOVED != 0 {
+                            if let Some(icon) = kept {
+                                let Some((_, src)) = &self.now[s as usize] else {
+                                    return;
+                                };
+                                let p = packet(
+                                    WaypointOperation::Update,
+                                    src.uuid,
+                                    Some(icon),
+                                    Some(Connection::Block(source.block)),
+                                );
+                                batch.extend_from_slice(&self.framing.frame(&p, codec));
+                            } else {
+                                batch.extend_from_slice(cached(&frames.update_block, || {
+                                    let Some((_, src)) = &self.now[s as usize] else {
+                                        return Vec::new();
+                                    };
+                                    let p = packet(
+                                        WaypointOperation::Update,
+                                        src.uuid,
+                                        Some(&src.icon),
+                                        Some(Connection::Block(source.block)),
+                                    );
+                                    self.framing.frame(&p, codec)
+                                }));
+                            }
                         }
                     }
-                    Connection::Chunk(last) => {
-                        if chessboard(last, source.chunk) > 0 {
-                            send(&frames.update_chunk, Connection::Chunk(source.chunk));
+                    _ => {
+                        if source.flags & F_CHUNK_MOVED != 0 {
+                            if let Some(icon) = kept {
+                                let Some((_, src)) = &self.now[s as usize] else {
+                                    return;
+                                };
+                                let p = packet(
+                                    WaypointOperation::Update,
+                                    src.uuid,
+                                    Some(icon),
+                                    Some(Connection::Chunk(source.chunk)),
+                                );
+                                batch.extend_from_slice(&self.framing.frame(&p, codec));
+                            } else {
+                                batch.extend_from_slice(cached(&frames.update_chunk, || {
+                                    let Some((_, src)) = &self.now[s as usize] else {
+                                        return Vec::new();
+                                    };
+                                    let p = packet(
+                                        WaypointOperation::Update,
+                                        src.uuid,
+                                        Some(&src.icon),
+                                        Some(Connection::Chunk(source.chunk)),
+                                    );
+                                    self.framing.frame(&p, codec)
+                                }));
+                            }
                         }
                     }
                 }
                 return;
             }
         }
-        row.icons.remove(&s);
-        match connect(*source_id, source, receiver) {
+        if !row.icons.is_empty() {
+            row.icons.remove(&s);
+        }
+        // `LivingEntity.makeWaypointConnectionWith`.
+        let made = if ignored {
+            None
+        } else if d > REALLY_FAR {
+            Some(Connection::Azimuth(azimuth_at(source.pos, receiver.pos)))
+        } else if !receiver.sees_chunk(source.chunk) {
+            Some(Connection::Chunk(source.chunk))
+        } else {
+            Some(Connection::Block(source.block))
+        };
+        let Some((_, src)) = &self.now[s as usize] else {
+            return;
+        };
+        match made {
             Some(c) => {
                 let track = |c| {
                     packet(
                         WaypointOperation::Track,
-                        source.uuid,
-                        Some(&source.icon),
+                        src.uuid,
+                        Some(&src.icon),
                         Some(c),
                     )
                 };
@@ -985,14 +1122,18 @@ impl PairCtx<'_> {
                     }
                     Connection::Block(_) => {
                         set_kind(row.kinds, s, Kind::Block);
-                        row.angles.remove(&s);
+                        if !row.angles.is_empty() {
+                            row.angles.remove(&s);
+                        }
                         batch.extend_from_slice(cached(&frames.track_block, || {
                             self.framing.frame(&track(c), codec)
                         }));
                     }
                     Connection::Chunk(_) => {
                         set_kind(row.kinds, s, Kind::Chunk);
-                        row.angles.remove(&s);
+                        if !row.angles.is_empty() {
+                            row.angles.remove(&s);
+                        }
                         batch.extend_from_slice(cached(&frames.track_chunk, || {
                             self.framing.frame(&track(c), codec)
                         }));
@@ -1002,8 +1143,10 @@ impl PairCtx<'_> {
             None => {
                 if kind != Kind::None {
                     set_kind(row.kinds, s, Kind::None);
-                    row.angles.remove(&s);
-                    self.untrack(frames, source.uuid, codec, batch);
+                    if !row.angles.is_empty() {
+                        row.angles.remove(&s);
+                    }
+                    self.untrack(frames, src.uuid, codec, batch);
                 }
             }
         }
