@@ -47,6 +47,14 @@ const MAX_FILES: usize = 100_000;
 const MAX_DEPTH: usize = 64;
 /// Most bytes a zip pack may extract to.
 const MAX_EXTRACTED: u64 = 1 << 30;
+/// Most bytes one file of a pack may have. A pack's files come from whoever supplied the
+/// pack: without this a single file is read into memory whole (`read_to_string`) and then
+/// copied again by `compact_json`. Vanilla's largest data file is 4.3 MB.
+pub(crate) const MAX_FILE_BYTES: u64 = 16 << 20;
+/// Most bytes a folder pack may hold. A zip pack is bounded by [`MAX_EXTRACTED`] while it
+/// extracts; a folder pack has nothing to bound it, so the same limit is checked when the
+/// folder is discovered.
+const MAX_PACK_BYTES: u64 = MAX_EXTRACTED;
 /// Most entries of a packs folder that are looked at.
 const MAX_PACKS: usize = 4096;
 /// Marks a completely extracted zip pack.
@@ -534,17 +542,24 @@ fn discover(folder: &Path, validate: bool, mut found: impl FnMut(&str, Location)
     }
 }
 
-/// `DirectoryValidator.validateKnownDirectory`: no symbolic links in a pack folder (bounded).
+/// `DirectoryValidator.validateKnownDirectory`: no symbolic links in a pack folder, and at
+/// most [`MAX_FILES`] entries and [`MAX_PACK_BYTES`] bytes (bounded).
 fn check_tree(dir: &Path) -> Result<(), String> {
+    check_tree_with(dir, MAX_FILES, MAX_PACK_BYTES)
+}
+
+/// [`check_tree`] with the limits given, so a test need not build a pack of the real size.
+fn check_tree_with(dir: &Path, max_files: usize, max_bytes: u64) -> Result<(), String> {
     let mut stack = vec![(dir.to_path_buf(), 0usize)];
     let mut seen = 0usize;
+    let mut bytes = 0u64;
     while let Some((dir, depth)) = stack.pop() {
         let read = std::fs::read_dir(&dir).map_err(|e| e.to_string())?;
         for entry in read {
             let entry = entry.map_err(|e| e.to_string())?;
             seen = seen.saturating_add(1);
-            if seen > MAX_FILES {
-                return Err(format!("more than {MAX_FILES} files"));
+            if seen > max_files {
+                return Err(format!("more than {max_files} files"));
             }
             let kind = entry.file_type().map_err(|e| e.to_string())?;
             if kind.is_symlink() {
@@ -558,10 +573,31 @@ fn check_tree(dir: &Path) -> Result<(), String> {
                     return Err("directories nested too deep".to_owned());
                 }
                 stack.push((entry.path(), depth.saturating_add(1)));
+            } else {
+                bytes = bytes.saturating_add(entry.metadata().map_err(|e| e.to_string())?.len());
+                if bytes > max_bytes {
+                    return Err(format!("more than {max_bytes} bytes"));
+                }
             }
         }
     }
     Ok(())
+}
+
+/// The text of `path`, at most [`MAX_FILE_BYTES`] bytes. A larger file is refused without
+/// being read past the limit, so a pack cannot make the server allocate by its file size.
+pub(crate) fn read_bounded(path: &Path) -> std::io::Result<String> {
+    let file = File::open(path)?;
+    let mut text = String::new();
+    file.take(MAX_FILE_BYTES.saturating_add(1))
+        .read_to_string(&mut text)?;
+    if text.len() as u64 > MAX_FILE_BYTES {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            format!("larger than {MAX_FILE_BYTES} bytes"),
+        ));
+    }
+    Ok(text)
 }
 
 /// The text of `pack.mcmeta`, at most [`MAX_METADATA`] bytes; `None` if there is none.
@@ -1122,5 +1158,73 @@ mod tests {
             ))
             .is_err()
         );
+    }
+
+    /// A file over [`MAX_FILE_BYTES`] is refused, and a file under it is read whole.
+    #[test]
+    fn a_file_over_the_limit_is_refused() {
+        let root = temp("file-limit");
+        let small = root.join("small.json");
+        std::fs::write(&small, "{\"a\":1}").unwrap();
+        assert_eq!(read_bounded(&small).unwrap(), "{\"a\":1}");
+
+        let big = root.join("big.json");
+        let mut writer = std::io::BufWriter::new(File::create(&big).unwrap());
+        // One byte over the limit, written in chunks so the test does not hold it all.
+        let chunk = vec![b' '; 1 << 20];
+        let mut left = usize::try_from(MAX_FILE_BYTES).unwrap() + 1;
+        while left > 0 {
+            let n = left.min(chunk.len());
+            writer.write_all(&chunk[..n]).unwrap();
+            left -= n;
+        }
+        writer.flush().unwrap();
+        drop(writer);
+
+        let err = read_bounded(&big).unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::InvalidData);
+        assert!(err.to_string().contains(&MAX_FILE_BYTES.to_string()));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// The byte total of a pack folder is bounded: over the limit is refused, under it is not.
+    #[test]
+    fn a_pack_folder_over_the_byte_limit_is_refused() {
+        let root = temp("pack-bytes");
+        let pack = root.join("pack");
+        std::fs::create_dir_all(pack.join("data")).unwrap();
+        for name in ["a.bin", "b.bin"] {
+            std::fs::write(pack.join("data").join(name), vec![0u8; 3000]).unwrap();
+        }
+        assert!(check_tree_with(&pack, MAX_FILES, 1 << 20).is_ok());
+        let err = check_tree_with(&pack, MAX_FILES, 4096).unwrap_err();
+        assert!(err.contains("4096 bytes"), "{err}");
+        // The real limits leave this small pack alone.
+        assert!(check_tree(&pack).is_ok());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// `discover` uses the real byte limit: a folder pack over [`MAX_PACK_BYTES`] is ignored
+    /// like one with a symbolic link. The files are only extended, not written.
+    #[test]
+    fn a_folder_pack_over_the_byte_limit_is_ignored() {
+        let root = temp("pack-bytes-wiring");
+        let folder = root.join("datapacks");
+        std::fs::create_dir_all(&folder).unwrap();
+        folder_pack(&folder, "small", &mcmeta(""));
+        std::fs::write(folder.join("small/data/big.bin"), vec![0u8; 4096]).unwrap();
+
+        folder_pack(&folder, "huge", &mcmeta(""));
+        let half = MAX_PACK_BYTES / 2 + 1;
+        for name in ["a.bin", "b.bin"] {
+            let file = File::create(folder.join("huge/data").join(name)).unwrap();
+            file.set_len(half).unwrap();
+        }
+
+        let mut repo = PackRepository::new(None, folder.clone());
+        repo.reload();
+        let ids: Vec<&str> = repo.available().map(|p| p.id.as_str()).collect();
+        assert_eq!(ids, ["file/small"]);
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

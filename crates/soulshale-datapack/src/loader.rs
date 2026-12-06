@@ -254,7 +254,7 @@ fn load_registry(packs: &[OpenedPack], name: &'static str) -> Result<DynamicRegi
     let mut entries = Vec::with_capacity(files.len());
     let mut index = HashMap::with_capacity(files.len());
     for (id, (path, known)) in files {
-        let text = std::fs::read_to_string(&path).map_err(io_err(&path))?;
+        let text = crate::repository::read_bounded(&path).map_err(io_err(&path))?;
         // Kept without the files' indentation (about 40 % of their size, #403); a broken file
         // reports the position in its original text.
         let json = match RawValue::from_string(compact_json(&text)) {
@@ -537,7 +537,7 @@ fn read_tags(
             list_entries(layer, &dir, &mut files)?;
         }
         for (tag, path) in files {
-            let json = std::fs::read_to_string(&path)
+            let json = crate::repository::read_bounded(&path)
                 .map_err(|e| e.to_string())
                 .and_then(|t| serde_json::from_str::<Value>(&t).map_err(|e| e.to_string()));
             let json = match json {
