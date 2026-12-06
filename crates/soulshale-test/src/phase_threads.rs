@@ -12,10 +12,46 @@
 //! [`soulshale_server::InlineScheduler`] is the same without the helpers.
 
 use std::collections::VecDeque;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::thread::JoinHandle;
 
 use soulshale_server::{Job, Scheduler};
+
+/// What the phase threads did, process-wide ([`counters`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct PhaseCounters {
+    /// Urgent jobs queued through `spawn_urgent`.
+    pub spawned: u64,
+    /// Urgent jobs the waiting thread ran itself through `help`.
+    pub helped: u64,
+    /// Times a helper thread had to wait on the condvar for a job.
+    pub helper_waits: u64,
+}
+
+static SPAWNED: AtomicU64 = AtomicU64::new(0);
+static HELPED: AtomicU64 = AtomicU64::new(0);
+static HELPER_WAITS: AtomicU64 = AtomicU64::new(0);
+
+/// The counters of every [`PhaseThreads`] of this process so far.
+pub fn counters() -> PhaseCounters {
+    PhaseCounters {
+        spawned: SPAWNED.load(Ordering::Relaxed),
+        helped: HELPED.load(Ordering::Relaxed),
+        helper_waits: HELPER_WAITS.load(Ordering::Relaxed),
+    }
+}
+
+impl PhaseCounters {
+    /// What happened between `earlier` and `self`.
+    pub fn since(&self, earlier: &PhaseCounters) -> PhaseCounters {
+        PhaseCounters {
+            spawned: self.spawned.saturating_sub(earlier.spawned),
+            helped: self.helped.saturating_sub(earlier.helped),
+            helper_waits: self.helper_waits.saturating_sub(earlier.helper_waits),
+        }
+    }
+}
 
 /// A scheduler with `helpers` threads for the urgent jobs of the tick phases and every
 /// background job inline (chunks generate and load in the tick that asks, as with
@@ -51,6 +87,7 @@ impl PhaseThreads {
                                 if q.stop {
                                     return;
                                 }
+                                HELPER_WAITS.fetch_add(1, Ordering::Relaxed);
                                 q = ready.wait(q).unwrap_or_else(PoisonError::into_inner);
                             }
                         };
@@ -75,6 +112,7 @@ impl Scheduler for PhaseThreads {
         self.helpers
     }
     fn spawn_urgent(&self, job: Job) {
+        SPAWNED.fetch_add(1, Ordering::Relaxed);
         let (lock, ready) = &*self.queue;
         lock.lock()
             .unwrap_or_else(PoisonError::into_inner)
@@ -93,7 +131,11 @@ impl Scheduler for PhaseThreads {
             .unwrap_or_else(PoisonError::into_inner)
             .jobs
             .pop_front();
-        job.map(|job| job()).is_some()
+        let ran = job.map(|job| job()).is_some();
+        if ran {
+            HELPED.fetch_add(1, Ordering::Relaxed);
+        }
+        ran
     }
     fn spawn_thread(&self, name: String, body: Job) -> std::io::Result<JoinHandle<()>> {
         std::thread::Builder::new().name(name).spawn(body)

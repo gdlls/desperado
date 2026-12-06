@@ -162,6 +162,12 @@ pub struct Resources {
     pub peak_working_set: u64,
     /// Page faults inside the ticks.
     pub page_faults: u64,
+    /// Urgent jobs the tick phases queued ([`crate::phase_threads::counters`]).
+    pub urgent_jobs: u64,
+    /// Urgent jobs the waiting tick thread ran itself.
+    pub helped: u64,
+    /// Times a helper thread waited on the condvar for a job.
+    pub helper_waits: u64,
     /// Whether the platform's process counters were readable.
     pub process_counters: bool,
 }
@@ -172,6 +178,7 @@ impl Resources {
         allocs: AllocSnapshot,
         process: ProcessSnapshot,
         process_before: &ProcessSnapshot,
+        phases: crate::phase_threads::PhaseCounters,
         wall_ms: f64,
     ) {
         self.ticks += 1;
@@ -186,6 +193,9 @@ impl Resources {
         self.working_set = process.working_set;
         self.peak_working_set = self.peak_working_set.max(process.peak_working_set);
         self.page_faults += process.page_faults;
+        self.urgent_jobs += phases.spawned;
+        self.helped += phases.helped;
+        self.helper_waits += phases.helper_waits;
         self.process_counters = process.available && process_before.available;
     }
 
@@ -242,7 +252,13 @@ impl Resources {
         } else {
             "no process counters".to_owned()
         };
-        format!("resources: {allocs}; {process}")
+        let phases = format!(
+            "{:>6.1} urgent jobs/tick, {:>6.1} helped/tick, {:>7.1} helper waits/tick",
+            per_tick(self.urgent_jobs as f64, self.ticks),
+            per_tick(self.helped as f64, self.ticks),
+            per_tick(self.helper_waits as f64, self.ticks),
+        );
+        format!("resources: {allocs}; {process}; {phases}")
     }
 }
 
@@ -528,8 +544,10 @@ pub fn run(cfg: &Config, helpers: usize) -> Result<Run, String> {
         }
         let allocs_before = ALLOC.snapshot();
         let process_before = ProcessSnapshot::capture();
+        let phases_before = crate::phase_threads::counters();
         let (settled, ticked) = world.step_timed();
         let process_after = ProcessSnapshot::capture();
+        let phases_after = crate::phase_threads::counters();
         let allocs_after = ALLOC.snapshot();
         if tick >= cfg.warmup {
             times.push(ticked);
@@ -538,6 +556,7 @@ pub fn run(cfg: &Config, helpers: usize) -> Result<Run, String> {
                 allocs_after.since(&allocs_before),
                 process_after.since(&process_before),
                 &process_before,
+                phases_after.since(&phases_before),
                 ticked,
             );
         }
