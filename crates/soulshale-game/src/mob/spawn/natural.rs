@@ -758,10 +758,16 @@ fn spawn_category_for_chunk<R: Round>(
     let mut around = AroundMemo::default();
     let mut listed: Option<(BlockPos, &[SpawnEntry])> = None;
     let mut cluster = 0;
-    for _ in 0..3 {
+    #[cfg(test)]
+    pack_probe::with(|s| s.chunk_calls += 1);
+    #[cfg(test)]
+    let mut position_probe = pack_probe::Position::new();
+    for _pass in 0..3 {
         let (mut x, mut z) = (x0, z0);
         let mut current: Option<SpawnEntry> = None;
         let mut max = (round.random().next_float() * 4.0).ceil() as i32;
+        #[cfg(test)]
+        let mut probe = pack_probe::Pack::new(max, _pass == 0);
         let mut group_index = 0u32;
         let mut group = GroupData::None;
         let mut members: Vec<Placed> = Vec::new();
@@ -769,6 +775,8 @@ fn spawn_category_for_chunk<R: Round>(
         let mut ll = 0;
         while ll < max {
             ll += 1;
+            #[cfg(test)]
+            pack_probe::with(|s| s.iterations += 1);
             x += round.random().next_int_bounded(6) - round.random().next_int_bounded(6);
             z += round.random().next_int_bounded(6) - round.random().next_int_bounded(6);
             let pos = BlockPos::new(x, y, z);
@@ -786,8 +794,12 @@ fn spawn_category_for_chunk<R: Round>(
                 flags,
                 &mut ticking,
             ) {
+                #[cfg(test)]
+                pack_probe::with(|s| s.distance += 1);
                 continue;
             }
+            #[cfg(test)]
+            pack_probe::with(|s| s.reached += 1);
             if current.is_none() {
                 // `getRandomSpawnMobAt`: most water ambient spawns fail in some biomes.
                 if category == Category::WaterAmbient
@@ -796,6 +808,8 @@ fn spawn_category_for_chunk<R: Round>(
                         .is_some_and(|b| b.is("minecraft:reduced_water_ambient_spawns"))
                     && round.random().next_float() < 0.98
                 {
+                    #[cfg(test)]
+                    pack_probe::with(|s| s.no_entry += 1);
                     break;
                 }
                 let list = {
@@ -804,9 +818,17 @@ fn spawn_category_for_chunk<R: Round>(
                 };
                 listed = Some((pos, list));
                 let Some(entry) = pick(list, round.random()) else {
+                    #[cfg(test)]
+                    pack_probe::with(|s| s.no_entry += 1);
                     break;
                 };
                 max = entry.sample_count(round.random());
+                #[cfg(test)]
+                {
+                    probe.set_max(max);
+                    probe.picked();
+                    pack_probe::with(|s| s.picked += 1);
+                }
                 current = Some(entry);
             }
             let Some(entry) = current else {
@@ -819,6 +841,8 @@ fn spawn_category_for_chunk<R: Round>(
                 )
             });
             if !valid {
+                #[cfg(test)]
+                pack_probe::with(|s| s.invalid_type += 1);
                 continue;
             }
             // `SpawnState.canSpawn`: the spawn cost's energy budget.
@@ -826,18 +850,30 @@ fn spawn_category_for_chunk<R: Round>(
             if let Some((charge, budget)) = cost
                 && round.energy_change(pos, charge) > budget
             {
+                #[cfg(test)]
+                pack_probe::with(|s| s.energy += 1);
                 continue;
             }
             // Paper's `PreCreatureSpawnEvent`.
             let pos_v = Vec3::new(xx, f64::from(y), zz);
             match crate::gameplay_events::pre_spawn_in(round.level(), entry.type_id, pos_v, None) {
                 crate::gameplay_events::PreSpawn::Spawn => {}
-                crate::gameplay_events::PreSpawn::Skip => continue,
-                crate::gameplay_events::PreSpawn::Abort => return,
+                crate::gameplay_events::PreSpawn::Skip => {
+                    #[cfg(test)]
+                    pack_probe::with(|s| s.pre_spawn_skip += 1);
+                    continue;
+                }
+                crate::gameplay_events::PreSpawn::Abort => {
+                    #[cfg(test)]
+                    pack_probe::with(|s| s.pre_spawn_abort += 1);
+                    return;
+                }
             }
             let Some(kind) = Kind::of(entry.type_id) else {
                 // Types without behaviour yet do not spawn; the attempt ends like a failed
                 // creation in Vanilla.
+                #[cfg(test)]
+                pack_probe::with(|s| s.no_kind += 1);
                 return;
             };
             let seed = round.entity_seed();
@@ -846,6 +882,8 @@ fn spawn_category_for_chunk<R: Round>(
             if !valid_position_for_mob(round.level(), input, &mob, pos_v, nearest) {
                 // The rejected mob was created all the same: its entity id is taken.
                 let _ = round.level().network_ids().next();
+                #[cfg(test)]
+                pack_probe::with(|s| s.invalid_position += 1);
                 continue;
             }
             let follows = super::super::fam::wildlife::fish::school_leader(kind, group)
@@ -881,6 +919,11 @@ fn spawn_category_for_chunk<R: Round>(
             group_index += 1;
             cluster += 1;
             group_size += 1;
+            #[cfg(test)]
+            {
+                probe.spawned();
+                position_probe.spawned();
+            }
             let group_reached = super::super::fam::is_max_group_size_reached(&mob, group_size);
             *here = None;
             // `afterSpawn`: the charge, the counts.
@@ -901,11 +944,174 @@ fn spawn_category_for_chunk<R: Round>(
             );
             members.push(placed);
             if cluster >= max_spawn_cluster_size(kind) {
+                #[cfg(test)]
+                pack_probe::with(|s| s.cluster_capped += 1);
                 return;
             }
             if group_reached {
+                #[cfg(test)]
+                pack_probe::with(|s| s.group_reached += 1);
                 break;
             }
+        }
+    }
+}
+
+/// Test-only accounting of the natural spawner's packs: how many mobs one pack attempt put
+/// into the world and what rejected the others. Upstream issue #8 asks whether the End's
+/// enderman packs come out smaller than Vanilla's four; the nominal size is the `count` of the
+/// spawn entry, so everything below four is a rejected placement. Nothing of this is compiled
+/// into a release build.
+#[cfg(test)]
+pub mod pack_probe {
+    use std::cell::RefCell;
+
+    /// What the spawner did on this thread.
+    #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+    pub struct PackStats {
+        /// Pack attempts by the number of mobs they put into the world (0 = none).
+        pub packs: [u64; 9],
+        /// The same, for the first of a position's three passes only: the later passes start
+        /// with `totalSpawned` above zero and are cut short by the cluster size.
+        pub first_packs: [u64; 9],
+        /// The same again, for the first passes that drew an entry at all — a whole group of
+        /// the entry's `count`, which is what Binomial(4, 17/32) describes.
+        pub first_picked: [u64; 9],
+        /// `spawnCategoryForPosition` calls by the number of mobs all three passes put into
+        /// the world together.
+        pub positions: [u64; 9],
+        /// Pack attempts by the `max` they ended with (the entry's `count` once one was picked).
+        pub maxes: [u64; 9],
+        /// `spawnCategoryForChunk` calls.
+        pub chunk_calls: u64,
+        /// Inner loop iterations (`for k in 0..max`).
+        pub iterations: u64,
+        /// Iterations that reached the spawn list (`isRightDistanceToPlayerAndSpawnPoint` passed).
+        pub reached: u64,
+        /// Pack attempts that picked an entry (`getRandomSpawnMobAt`).
+        pub picked: u64,
+        /// Rejected by `isRightDistanceToPlayerAndSpawnPoint`.
+        pub distance: u64,
+        /// The biome's spawn list was empty (or the water ambient roll failed).
+        pub no_entry: u64,
+        /// Rejected by `isValidSpawnPostitionForType`.
+        pub invalid_type: u64,
+        /// `isValidSpawnPostitionForType` calls, and what turned them down: the block under
+        /// and around the position (`spawn_position_ok`), the spawn rules
+        /// (`SpawnPlacements.checkSpawnRules`) and the box (`isUnobstructed`).
+        pub type_calls: u64,
+        pub type_position: u64,
+        pub type_rules: u64,
+        pub type_collision: u64,
+        /// `Monster.isDarkEnoughToSpawn` calls and how many its `sky > nextInt(32)` roll
+        /// turned down — the term upstream issue #8 asks about.
+        pub light_rolls: u64,
+        pub light_rejected: u64,
+        /// Rejected by the spawn cost's energy budget.
+        pub energy: u64,
+        /// Paper's `PreCreatureSpawnEvent`: skipped.
+        pub pre_spawn_skip: u64,
+        /// Paper's `PreCreatureSpawnEvent`: aborted the whole attempt.
+        pub pre_spawn_abort: u64,
+        /// The type has no behaviour yet (`getMobForSpawn` returned null).
+        pub no_kind: u64,
+        /// Rejected by `isValidPositionForMob`.
+        pub invalid_position: u64,
+        /// The pack ended because `isMaxGroupSizeReached`.
+        pub group_reached: u64,
+        /// The attempt ended because the cluster size was reached.
+        pub cluster_capped: u64,
+    }
+
+    thread_local! {
+        static STATS: RefCell<PackStats> = RefCell::new(PackStats::default());
+    }
+
+    /// The counters of this thread.
+    pub fn stats() -> PackStats {
+        STATS.with(|s| *s.borrow())
+    }
+
+    /// Zeroes the counters of this thread.
+    pub fn reset() {
+        STATS.with(|s| *s.borrow_mut() = PackStats::default());
+    }
+
+    pub(in crate::mob::spawn) fn with(f: impl FnOnce(&mut PackStats)) {
+        STATS.with(|s| f(&mut s.borrow_mut()));
+    }
+
+    /// One pack attempt (one of Vanilla's three `for` passes): counts what it spawned and
+    /// records it when the attempt ends, however it ends (`break`, `return` or the loop).
+    pub(super) struct Pack {
+        spawned: u32,
+        max: i32,
+        first: bool,
+        picked: bool,
+    }
+
+    impl Pack {
+        pub(super) fn new(max: i32, first: bool) -> Pack {
+            Pack {
+                spawned: 0,
+                max,
+                first,
+                picked: false,
+            }
+        }
+
+        pub(super) fn spawned(&mut self) {
+            self.spawned += 1;
+        }
+
+        pub(super) fn picked(&mut self) {
+            self.picked = true;
+        }
+
+        pub(super) fn set_max(&mut self, max: i32) {
+            self.max = max;
+        }
+    }
+
+    impl Drop for Pack {
+        fn drop(&mut self) {
+            with(|s| {
+                let at = (self.spawned as usize).min(8);
+                s.packs[at] += 1;
+                s.maxes[(self.max.max(0) as usize).min(8)] += 1;
+                // The second and third pass start with `totalSpawned` above zero, so the
+                // cluster size cuts them short: only the first pass is a whole group.
+                if self.first {
+                    s.first_packs[at] += 1;
+                    // And only a pass that drew an entry is a group at all; the others were
+                    // turned down by the distance test before anything was chosen.
+                    if self.picked {
+                        s.first_picked[at] += 1;
+                    }
+                }
+            });
+        }
+    }
+
+    /// One `spawnCategoryForPosition` call: its three passes share Vanilla's `totalSpawned`,
+    /// so this is what a player sees as one spawn event at a place.
+    pub(super) struct Position {
+        spawned: u32,
+    }
+
+    impl Position {
+        pub(super) fn new() -> Position {
+            Position { spawned: 0 }
+        }
+
+        pub(super) fn spawned(&mut self) {
+            self.spawned += 1;
+        }
+    }
+
+    impl Drop for Position {
+        fn drop(&mut self) {
+            with(|s| s.positions[(self.spawned as usize).min(8)] += 1);
         }
     }
 }

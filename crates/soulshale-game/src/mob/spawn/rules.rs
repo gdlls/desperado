@@ -26,6 +26,8 @@ pub(super) fn valid_position_for_type(
     known: Option<&[SpawnEntry]>,
     random: &mut LegacyRandom,
 ) -> bool {
+    #[cfg(test)]
+    super::natural::pack_probe::with(|s| s.type_calls += 1);
     let info = entry.type_id.info();
     let despawn = f64::from(input.limits.despawn_distance(category));
     if !info.can_spawn_far_from_player && nearest > despawn * despawn {
@@ -43,6 +45,8 @@ pub(super) fn valid_position_for_type(
         return false;
     }
     if !spawn_position_ok(level, entry.type_id, pos) {
+        #[cfg(test)]
+        super::natural::pack_probe::with(|s| s.type_position += 1);
         return false;
     }
     let Some(kind) = Kind::of(entry.type_id) else {
@@ -50,6 +54,8 @@ pub(super) fn valid_position_for_type(
     };
     // `SpawnPlacements.checkSpawnRules(..., level.random)`.
     if !check_spawn_rules(level, &input.env, kind, pos, random, SpawnReason::Natural) {
+        #[cfg(test)]
+        super::natural::pack_probe::with(|s| s.type_rules += 1);
         return false;
     }
     let dims = super::super::Dimensions::of(entry.type_id);
@@ -59,7 +65,12 @@ pub(super) fn valid_position_for_type(
         f64::from(pos.z) + 0.5,
     ));
     let mut scratch = Vec::new();
-    physics::no_collision(&level.view(), &aabb, &mut scratch)
+    let clear = physics::no_collision(&level.view(), &aabb, &mut scratch);
+    #[cfg(test)]
+    if !clear {
+        super::natural::pack_probe::with(|s| s.type_collision += 1);
+    }
+    clear
 }
 
 /// `Mob.checkSpawnRules` of a fresh mob: pathfinder mobs need a walk target value of at
@@ -506,7 +517,11 @@ pub fn is_dark_enough_to_spawn(
     random: &mut LegacyRandom,
 ) -> bool {
     let (sky, block) = level.light(pos);
+    #[cfg(test)]
+    super::natural::pack_probe::with(|s| s.light_rolls += 1);
     if sky > random.next_int_bounded(32) {
+        #[cfg(test)]
+        super::natural::pack_probe::with(|s| s.light_rejected += 1);
         return false;
     }
     if env.monster_block_light_limit < 15 && block > env.monster_block_light_limit {
