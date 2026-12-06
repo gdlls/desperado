@@ -229,6 +229,10 @@ pub struct SpawnTable {
     overridden: std::sync::OnceLock<[bool; 7]>,
     /// Per category how far its attempts walk ([`SpawnTable::walk`]).
     walk: std::sync::OnceLock<[i32; 7]>,
+    /// Whether any biome has a spawn cost at all, worked out on first use (a table is not
+    /// changed once spawning uses it). Most biomes have none, and then a spawn cost lookup
+    /// only reads the rough biome of a position for nothing.
+    costs: std::sync::OnceLock<bool>,
 }
 
 /// `StructureSpawnOverride`: the spawns inside a structure (its pieces or its whole box).
@@ -250,6 +254,7 @@ impl SpawnTable {
             structures,
             overridden: std::sync::OnceLock::new(),
             walk: std::sync::OnceLock::new(),
+            costs: std::sync::OnceLock::new(),
         }
     }
 
@@ -291,6 +296,15 @@ impl SpawnTable {
     /// The spawn settings of a biome by protocol id.
     pub fn biome(&self, id: u16) -> Option<&BiomeSpawns> {
         self.biomes.get(usize::from(id))
+    }
+
+    /// Whether any biome has a spawn cost (`spawn_costs`). Without one, [`spawn_cost`] is
+    /// `None` for every type at every position, and reading the rough biome of a position
+    /// first is work for nothing.
+    fn any_cost(&self) -> bool {
+        *self
+            .costs
+            .get_or_init(|| self.biomes.iter().any(|b| !b.spawn_costs.is_empty()))
     }
 }
 
@@ -836,6 +850,9 @@ fn spawn_cost(
     t: EntityTypeId,
     pos: BlockPos,
 ) -> Option<(f64, f64)> {
+    if !table.any_cost() {
+        return None;
+    }
     table
         .biome(rough_biome(level, pos))
         .and_then(|b| b.spawn_cost(t))

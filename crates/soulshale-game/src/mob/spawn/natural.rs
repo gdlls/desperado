@@ -1115,3 +1115,185 @@ pub mod pack_probe {
         }
     }
 }
+
+/// What one [`spawn_cost`] lookup costs with and without a spawn cost in the table. The
+/// difference is the work `SpawnTable::any_cost` takes out of `create_state`'s per-mob scan
+/// (audit A-1, `worklog/34`): a table without costs answers `None` for every type at every
+/// position, so reading the rough biome of the position first was work for nothing.
+/// `cargo test -p soulshale-game --lib -- --ignored spawn_cost_lookup --nocapture`.
+#[cfg(test)]
+mod cost_bench {
+    use super::super::BiomeSpawns;
+    use super::*;
+    use crate::level::tests::flat_level;
+    use soulshale_base::random::{LegacyRandom, RandomSource};
+    use soulshale_data::entity::{EntityTypeId, ids as e};
+
+    /// A one-biome table, with a spawn cost on a type the benchmark never asks about when
+    /// `with_cost`: the lookup then reads the rough biome and scans the list and still
+    /// answers `None`, which is the work the empty table no longer does.
+    fn table(with_cost: bool) -> SpawnTable {
+        let mut plains = BiomeSpawns {
+            name: "minecraft:plains".into(),
+            ..BiomeSpawns::default()
+        };
+        if with_cost {
+            let enderman =
+                EntityTypeId::by_name("minecraft:enderman").expect("the enderman entity type");
+            plains.spawn_costs.push((enderman, 1.0, 1.0));
+        }
+        SpawnTable::new(vec![plains], FxHashMap::default())
+    }
+
+    #[test]
+    #[ignore = "measurement: cargo test -p soulshale-game --lib -- --ignored spawn_cost_lookup --nocapture"]
+    fn spawn_cost_lookup() {
+        let level = flat_level();
+        let empty = table(false);
+        let priced = table(true);
+        let mut random = LegacyRandom::new(1);
+        let positions: Vec<BlockPos> = (0..4096)
+            .map(|_| {
+                BlockPos::new(
+                    random.next_int_bounded(48) - 24,
+                    -60,
+                    random.next_int_bounded(48) - 24,
+                )
+            })
+            .collect();
+        const ROUNDS: usize = 200;
+        const CALLS: usize = 1 << 16;
+        let run = |t: &SpawnTable| {
+            let start = std::time::Instant::now();
+            let mut found = 0u64;
+            for i in 0..CALLS {
+                if spawn_cost(&level, t, e::ZOMBIE, positions[i & 4095]).is_some() {
+                    found += 1;
+                }
+            }
+            std::hint::black_box(found);
+            start.elapsed().as_nanos() as f64 / CALLS as f64
+        };
+        // Warm both up, then alternate the order every round.
+        run(&empty);
+        run(&priced);
+        let (mut empty_ns, mut priced_ns) = (Vec::new(), Vec::new());
+        for round in 0..ROUNDS {
+            if round % 2 == 0 {
+                empty_ns.push(run(&empty));
+                priced_ns.push(run(&priced));
+            } else {
+                priced_ns.push(run(&priced));
+                empty_ns.push(run(&empty));
+            }
+        }
+        let mean = |v: &[f64]| v.iter().sum::<f64>() / v.len() as f64;
+        let (a, b) = (mean(&empty_ns), mean(&priced_ns));
+        println!("--- one spawn_cost lookup, {ROUNDS} ABBA rounds of {CALLS} calls ---");
+        println!("table without a spawn cost: {a:.2} ns");
+        println!("table with a spawn cost:    {b:.2} ns");
+        println!("taken out of a lookup:      {:.2} ns ({:.1} %)", b - a, (b - a) * 100.0 / b);
+        println!(
+            "per tick at 200 mobs: {:.2} us, at 20 000 mobs: {:.1} us",
+            (b - a) * 200.0 / 1000.0,
+            (b - a) * 20_000.0 / 1000.0
+        );
+    }
+
+    /// `SpawnTable::any_cost` must not change an answer: a table with no cost anywhere says
+    /// `None` for every type at every position, and a table with a cost still finds it.
+    #[test]
+    fn a_table_without_costs_answers_none_everywhere() {
+        let level = flat_level();
+        let empty = table(false);
+        let priced = table(true);
+        let enderman =
+            EntityTypeId::by_name("minecraft:enderman").expect("the enderman entity type");
+        for pos in [
+            BlockPos::new(0, -60, 0),
+            BlockPos::new(8, -60, 8),
+            BlockPos::new(-24, -60, 24),
+            BlockPos::new(1000, 200, -1000),
+        ] {
+            assert_eq!(spawn_cost(&level, &empty, enderman, pos), None, "{pos:?}");
+            assert_eq!(spawn_cost(&level, &empty, e::ZOMBIE, pos), None, "{pos:?}");
+            assert_eq!(
+                spawn_cost(&level, &priced, enderman, pos),
+                Some((1.0, 1.0)),
+                "{pos:?}"
+            );
+            assert_eq!(spawn_cost(&level, &priced, e::ZOMBIE, pos), None, "{pos:?}");
+        }
+    }
+
+    /// What one `create_state` pass costs per mob — audit A-1's scan of every mob in the
+    /// world, once per tick. Tells how much of it the spawn cost lookup was.
+    /// `cargo test -p soulshale-game --lib -- --ignored create_state_cost --nocapture`.
+    #[test]
+    #[ignore = "measurement: cargo test -p soulshale-game --lib -- --ignored create_state_cost --nocapture"]
+    fn create_state_cost() {
+        use super::super::super::Environment;
+        use super::super::add_mob_with;
+        use crate::survival::rules::Difficulty;
+        use soulshale_world::entity::EntityId;
+
+        const MOBS: usize = 20_000;
+        const ROUNDS: usize = 200;
+        let mut level = flat_level();
+        let kind = Kind::of(e::ZOMBIE).expect("the zombie kind");        for i in 0..MOBS {
+            let pos = Vec3::new(
+                f64::from((i % 80) as i32) - 40.0,
+                -60.0,
+                f64::from(((i / 80) % 80) as i32) - 40.0,
+            );
+            add_mob_with(
+                &mut level,
+                MobData::new(kind, i as i64),
+                pos,
+                0.0,
+                Vec::new(),
+                SpawnReason::Natural,
+            );
+        }
+        let mut ids: soulshale_base::SlotMap<EntityId, ()> = soulshale_base::SlotMap::default();
+        let players = [(ids.insert(()), Vec3::new(8.5, -60.0, 8.5))];
+        let table = table(false);
+        let mut spawner = Spawner::default();
+        let input = SpawnInput {
+            players: &players,
+            spawn_point: None,
+            spawn_enemies: true,
+            difficulty: Difficulty::Normal,
+            env: Environment::default(),
+            limits: SpawnLimits::default(),
+            thunder: crate::lightning::StrikeInput {
+                spawn_mobs: true,
+                clock_time: 0,
+            },
+            due: [true; 7],
+        };
+        let counted = level.entities.all_mobs().count();
+        let mut best = f64::MAX;
+        let mut total = 0.0;
+        for _ in 0..ROUNDS {
+            let start = std::time::Instant::now();
+            std::hint::black_box(create_state(&mut level, &table, &mut spawner, &input));
+            let ns = start.elapsed().as_nanos() as f64;
+            best = best.min(ns);
+            total += ns;
+        }
+        println!("--- create_state over {MOBS} mobs, {ROUNDS} passes ---");
+        println!("mobs in the world: {counted}");
+        println!(
+            "per mob: {:.1} ns best, {:.1} ns mean",
+            best / MOBS as f64,
+            total / (ROUNDS * MOBS) as f64
+        );
+        println!(
+            "per tick at {MOBS} mobs: {:.1} us best, {:.1} us mean",
+            best / 1000.0,
+            total / ROUNDS as f64 / 1000.0
+        );
+        assert_eq!(counted, MOBS, "the benchmark world lost mobs");
+    }
+}
