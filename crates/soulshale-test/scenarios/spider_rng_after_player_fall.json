@@ -1,0 +1,201 @@
+{
+  "description": "A spider hunts a player who stands on a log column, the player drops to the ground and walks away: the spider's RNG state diverges from Vanilla's at the last tick (`cargo xtask parity fuzz`, seed 1, shrunk).",
+  "tier": "fast",
+  "time": 18000,
+  "difficulty": "easy",
+  "region": [
+    [
+      0,
+      -62,
+      0
+    ],
+    [
+      15,
+      -36,
+      15
+    ]
+  ],
+  "ticks": 74,
+  "setup": [
+    {
+      "op": "set",
+      "pos": [
+        9,
+        -60,
+        5
+      ],
+      "block": "minecraft:oak_log"
+    },
+    {
+      "op": "set",
+      "pos": [
+        9,
+        -59,
+        5
+      ],
+      "block": "minecraft:oak_log"
+    },
+    {
+      "op": "set",
+      "pos": [
+        9,
+        -58,
+        5
+      ],
+      "block": "minecraft:oak_log"
+    },
+    {
+      "op": "set",
+      "pos": [
+        8,
+        -60,
+        5
+      ],
+      "block": "minecraft:dirt"
+    },
+    {
+      "op": "set",
+      "pos": [
+        3,
+        -60,
+        12
+      ],
+      "block": "minecraft:dirt"
+    }
+  ],
+  "entities": [
+    {
+      "name": "p",
+      "type": "minecraft:player",
+      "client": true,
+      "pos": [
+        9.5,
+        -57.0,
+        5.5
+      ],
+      "rot": [
+        0.0,
+        0.0
+      ],
+      "inventory": [
+        [
+          0,
+          "minecraft:wooden_axe",
+          1
+        ],
+        [
+          1,
+          "minecraft:bow",
+          1
+        ],
+        [
+          2,
+          "minecraft:diamond_shovel",
+          1
+        ],
+        [
+          3,
+          "minecraft:minecart",
+          1
+        ]
+      ]
+    },
+    {
+      "name": "m0",
+      "type": "minecraft:spider",
+      "pos": [
+        7.5,
+        -60,
+        5.5
+      ],
+      "rot": [
+        0.0,
+        0.0
+      ],
+      "seed": 587086,
+      "finalize": false
+    }
+  ],
+  "actions": [
+    {
+      "tick": 57,
+      "op": "packet",
+      "entity": "p",
+      "packet": "move_player_pos",
+      "data": "4027bae147ae147ac04dd8e76320bbd8401f75c28f5c28f400",
+      "what": "MovePlayerPos { x: 11.864999999999998, y: -59.69456137750939, z: 7.864999999999998, flags: MoveFlags { on_ground: false, horizontal_collision: false } }"
+    },
+    {
+      "tick": 58,
+      "op": "packet",
+      "entity": "p",
+      "packet": "move_player_pos",
+      "data": "402828f5c28f5c28c04e000000000000402028f5c28f5c2801",
+      "what": "MovePlayerPos { x: 12.079999999999998, y: -60.0, z: 8.079999999999998, flags: MoveFlags { on_ground: true, horizontal_collision: false } }"
+    },
+    {
+      "tick": 59,
+      "op": "packet",
+      "entity": "p",
+      "packet": "move_player_pos",
+      "data": "4028970a3d70a3d6c04e0000000000004020970a3d70a3d601",
+      "what": "MovePlayerPos { x: 12.294999999999998, y: -60.0, z: 8.294999999999998, flags: MoveFlags { on_ground: true, horizontal_collision: false } }"
+    },
+    {
+      "tick": 60,
+      "op": "packet",
+      "entity": "p",
+      "packet": "move_player_pos",
+      "data": "4029051eb851eb84c04e0000000000004021051eb851eb8401",
+      "what": "MovePlayerPos { x: 12.509999999999998, y: -60.0, z: 8.509999999999998, flags: MoveFlags { on_ground: true, horizontal_collision: false } }"
+    },
+    {
+      "tick": 69,
+      "op": "packet",
+      "entity": "p",
+      "packet": "move_player_pos",
+      "data": "402ce3d70a3d70a2c04e0000000000004024e3d70a3d70a201",
+      "what": "MovePlayerPos { x: 14.444999999999997, y: -60.0, z: 10.444999999999997, flags: MoveFlags { on_ground: true, horizontal_collision: false } }"
+    },
+    {
+      "tick": 70,
+      "op": "packet",
+      "entity": "p",
+      "packet": "move_player_pos",
+      "data": "402d51eb851eb850c04e000000000000402551eb851eb85001",
+      "what": "MovePlayerPos { x: 14.659999999999997, y: -60.0, z: 10.659999999999997, flags: MoveFlags { on_ground: true, horizontal_collision: false } }"
+    },
+    {
+      "tick": 71,
+      "op": "packet",
+      "entity": "p",
+      "packet": "move_player_pos",
+      "data": "402dbffffffffffec04e0000000000004025bffffffffffe01",
+      "what": "MovePlayerPos { x: 14.874999999999996, y: -60.0, z: 10.874999999999996, flags: MoveFlags { on_ground: true, horizontal_collision: false } }"
+    },
+    {
+      "tick": 72,
+      "op": "packet",
+      "entity": "p",
+      "packet": "move_player_pos",
+      "data": "402e2e147ae147acc04e00000000000040262e147ae147ac01",
+      "what": "MovePlayerPos { x: 15.089999999999996, y: -60.0, z: 11.089999999999996, flags: MoveFlags { on_ground: true, horizontal_collision: false } }"
+    },
+    {
+      "tick": 73,
+      "op": "packet",
+      "entity": "p",
+      "packet": "move_player_pos",
+      "data": "402e9c28f5c28f5ac04e00000000000040269c28f5c28f5a01",
+      "what": "MovePlayerPos { x: 15.304999999999996, y: -60.0, z: 11.304999999999996, flags: MoveFlags { on_ground: true, horizontal_collision: false } }"
+    },
+    {
+      "tick": 74,
+      "op": "packet",
+      "entity": "p",
+      "packet": "move_player_pos",
+      "data": "402f0a3d70a3d708c04e00000000000040270a3d70a3d70801",
+      "what": "MovePlayerPos { x: 15.519999999999996, y: -60.0, z: 11.519999999999996, flags: MoveFlags { on_ground: true, horizontal_collision: false } }"
+    }
+  ]
+}
