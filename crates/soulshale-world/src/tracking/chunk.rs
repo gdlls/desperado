@@ -734,7 +734,15 @@ fn map_parts<T: Sync, R: Send>(
         1
     };
     if parts == 1 {
-        job(items, out);
+        // Through the fork even for one part, so that it is timed like a spawned one: the
+        // caller's part counter must show the same work with and without helper threads. The
+        // fork's closure has to be `Sync`, which `&mut Vec<R>` is not for a merely `Send` `R`;
+        // a lock around it costs no allocation and is never contended here.
+        let slot = Mutex::new(out);
+        (input.fork)(1, &|_| {
+            let mut out = slot.lock().unwrap_or_else(PoisonError::into_inner);
+            job(items, &mut out);
+        });
         return;
     }
     let per = items.len().div_ceil(parts);

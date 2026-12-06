@@ -197,6 +197,47 @@ for &(reach, start, end) in reaches {          // 모든 reach — 파트마다
 `deliver` 를 `FanOut` 식으로 바꾸면(파트별로 reach 를 나누고, 뷰어별 버퍼를 파트마다 두고, 마지막에
 순서대로 병합) 질의 중복이 사라진다. **이것이 다음 작업이다(§7).**
 
+### 4.1.1 정정 — 이 귀속은 틀렸다 (후속 작업에서 확인)
+
+위 §4.1 은 **코드만 읽고 쓴 것이고, 측정으로 확인하지 않았다.** 이어진 작업에서 두 가지 사실이
+확인되어 이 귀속은 폐기한다.
+
+1. **`deliver_parts` 는 이 문서의 모든 측정에서 한 번도 실행되지 않았다.**
+   `survival.rs:161` 의 `PARALLEL_RECEIVERS = 256` 이고, `deliver` 의 병렬 분기는
+   `self.receivers.len() >= PARALLEL_RECEIVERS` 를 요구한다(`deliver.rs:63`).
+   `self.receivers` 는 `build_grid` 가 플레이어마다 하나씩 채우므로 길이가 곧 플레이어 수다.
+   이 문서의 시나리오는 200p / 0m, 200p / 200m, 32p / 1000m 으로 **모두 256 미만**이다.
+   따라서 `run_parts` 의 중복 질의는 이 문서의 어떤 수치에도 들어 있지 않다.
+
+2. **`deliver` 는 `entity tracking` 단계가 아니라 `entities` 단계에서 호출된다.**
+   `deliver` 의 호출 지점은 `mobs.rs`(229, 340, 512, 1137, 1151, 1175, 1403, 1560),
+   `survival.rs`(630, 842), `world/travel.rs:472`, `mobs/bosses.rs:25` 뿐이고 모두
+   `lap!(self, Entities)` 구간 안이다. `lap!(self, Tracking)` 구간(`world.rs:1160-1174`)은
+   `track_entities` + `send_entity_updates` + `send_dirty_attributes` 뿐이다.
+
+즉 §4 의 표에서 `entity tracking` 의 6.2배는 `deliver` 와 무관하고, 원인은 `track_entities`
+(트래커의 `map_parts`) 또는 `FanOut` 에 있다. **이 문서의 "근본 원인" 결론은 철회한다.**
+중복 질의 자체는 코드로 확인된 사실이지만(§4.1 의 코드 인용은 정확하다), **256명 이상의 시나리오에서만
+발현되며 그 시나리오에서는 아직 측정하지 않았다.**
+
+### 4.1.2 정정 — `part_nanos` 의 대칭이 두 곳에서 깨져 있었다
+
+§3 은 "`part_nanos` 는 인라인 파트도 대칭으로 잰다"고 적었고, `Compute::parts`·`parts_zip`·`for_each`·
+`FanOut` 에 대해 그것을 맞췄다. **그러나 `Compute` 를 거치지 않는 인라인 분기가 두 곳 더 있었다.**
+
+| 위치 | 우회 |
+|---|---|
+| `soulshale-world/src/tracking/chunk.rs:736` `map_parts` | `parts == 1` 이면 `job(items, out)` 를 직접 호출하고 `input.fork` 를 부르지 않는다 |
+| `soulshale-game/src/level/tiles.rs:169` `Phases::map` | `parts == 1` 이면 `job(items, &mut out)` 를 직접 호출하고 `self.fork` 를 부르지 않는다 |
+
+트래커의 가시성 검사(`map_parts`)는 `phase_threads == 1` 일 때 정확히 이 분기를 탄다. 따라서
+**헬퍼 0 의 `entity tracking` parts 0.093 ms 는 트래커의 일을 통째로 빠뜨린 값**이었고,
+헬퍼 7 의 0.581 ms 는 그 일을 포함한다. 6.2배라는 배율 자체가 **측정 결함**이었다.
+
+두 곳 모두 `parts == 1` 일 때도 `fork` 를 거치도록 고쳤다. `fork` 의 클로저는 `Sync` 여야 하는데
+`&mut Vec<R>` 는 `R: Send` 만으로는 `Sync` 가 아니므로, 할당 없이 `Mutex` 로 감싼다
+(틱당 최대 5회, 경합 없음). 수정 후의 수치는 `worklog/30` 에 있다.
+
 ### 4.2 network in — 헬퍼에서만 하는 작업이 있다
 
 `collide_ahead`(`players/joining.rs:717-745`)는 `works_ahead(compute, players.len())` 가 참일

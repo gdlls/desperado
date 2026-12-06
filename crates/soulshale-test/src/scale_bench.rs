@@ -637,12 +637,36 @@ pub fn install_alloc_probe() -> bool {
 pub fn sweep(cfg: &Config, helpers: &[usize]) -> Result<Vec<Run>, String> {
     let mut runs = Vec::new();
     for &n in helpers {
+        let before = fan_out_counters();
         let run = run(cfg, n)?;
+        let after = fan_out_counters();
         println!("{}", run.line());
         println!("{}", run.resources.line());
+        println!("{}", fan_out_line(before, after, run.resources.ticks));
         runs.push(run);
     }
     Ok(runs)
+}
+
+fn fan_out_counters() -> [u64; 6] {
+    let (a, b, c, d, e, f) = soulshale_server::fan_out_stats();
+    [a, b, c, d, e, f]
+}
+
+/// What the two stages of the entity fan-out did per measured tick.
+fn fan_out_line(before: [u64; 6], after: [u64; 6], ticks: usize) -> String {
+    let ticks = ticks.max(1) as f64;
+    let per = |i: usize| after[i].saturating_sub(before[i]) as f64 / ticks;
+    format!(
+        "fan-out:   fill {:>6.3} ms/tick in {:>5.1} parts, {:>8.1} KiB/tick; send {:>6.3} ms/tick \
+         in {:>5.1} parts, {:>7.1} send_batch/tick",
+        per(0) / 1_000_000.0,
+        per(1),
+        per(2) / 1024.0,
+        per(3) / 1_000_000.0,
+        per(4),
+        per(5),
+    )
 }
 
 /// Runs the crowd and the field under the server's own profiler (`/soulshale profile`) and

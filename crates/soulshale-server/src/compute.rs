@@ -73,6 +73,19 @@ pub fn timed_part<R>(body: impl FnOnce() -> R) -> R {
     timed(body)
 }
 
+/// [`timed`] into a counter of the caller's own, next to [`PART_NANOS`]: where a phase's parts
+/// come from several stages, this tells them apart.
+#[inline]
+pub fn timed_into<R>(counter: &AtomicU64, body: impl FnOnce() -> R) -> R {
+    let started = Instant::now();
+    let value = body();
+    counter.fetch_add(
+        u64::try_from(started.elapsed().as_nanos()).unwrap_or(u64::MAX),
+        Ordering::Relaxed,
+    );
+    value
+}
+
 /// Stack size of the long-running tick threads (worlds in parallel mode): deep recursions such
 /// as nested functions or long redstone chains run there, and only touched pages take memory.
 pub const TICK_THREAD_STACK: usize = 16 << 20;

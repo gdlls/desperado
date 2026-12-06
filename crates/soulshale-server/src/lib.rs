@@ -70,7 +70,7 @@ pub use clock::Clock;
 pub use commands::{console_suggestions, install_command_runner, run_command_on_level};
 pub use compute::{
     Compute, ComputePool, InlineScheduler, Job, Scheduler, Scope, part_nanos, scope_count,
-    timed_part,
+    timed_into, timed_part,
 };
 pub use dimensions::Dimensions;
 pub use global::Global;
@@ -78,7 +78,7 @@ pub use level::{load_block_facts, load_damage_types};
 pub use mobs::{player_entity_action, player_vehicle_input};
 pub use net::VanillaPack;
 pub use player_list::{PlayerEntry, PlayerList, Uuid};
-pub use players::player_actor;
+pub use players::{fan_out_stats, player_actor};
 pub use scoreboard::{convert_team, entity_team, swap_scoreboard, team_push};
 pub use server::{
     Ended, GlobalTask, Server, ServerBuilder, ServerHandle, StartError, VANILLA_DIMENSIONS,

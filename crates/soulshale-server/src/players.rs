@@ -8,7 +8,8 @@
 )]
 
 use soulshale_game::entities::PERSISTENT_DATA;
-use std::sync::{Arc, Mutex};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use soulshale_base::slot_map::SlotKey;
 use soulshale_base::{BlockPos, ChunkPos, Vec3};
@@ -61,14 +62,51 @@ pub(crate) const AHEAD_PART: usize = 8;
 
 /// Whether the per-player work of a phase is worked out ahead in parallel for `players`
 /// players: with several tick phase threads and enough players.
+///
+/// `SOULSHALE_AHEAD_MIN_PLAYERS` raises the bound for measurement; it never lowers it below
+/// the compiled-in one, and an unset or unparsable value keeps the compiled-in constant.
 pub(crate) fn works_ahead(compute: &Compute, players: usize) -> bool {
-    compute.phase_threads() > 1 && players >= AHEAD_MIN_PLAYERS
+    static OVERRIDE: OnceLock<Option<usize>> = OnceLock::new();
+    let min = OVERRIDE
+        .get_or_init(|| {
+            std::env::var("SOULSHALE_AHEAD_MIN_PLAYERS")
+                .ok()
+                .and_then(|v| v.parse::<usize>().ok())
+        })
+        .unwrap_or(AHEAD_MIN_PLAYERS)
+        .max(AHEAD_MIN_PLAYERS);
+    compute.phase_threads() > 1 && players >= min
 }
 
 /// Viewers per fan-out job at least: fewer are sent on the world thread.
 const FAN_OUT_VIEWERS_PER_JOB: usize = 64;
 /// Pairs (message, viewer) per fan-out job at least: fewer are copied on the world thread.
 const FAN_OUT_PAIRS_PER_JOB: usize = 64 * 1024;
+
+// Measurement of the two stages of a fan-out, apart from `part_nanos` (which sums both).
+static FILL_NANOS: AtomicU64 = AtomicU64::new(0);
+static FILL_PARTS: AtomicU64 = AtomicU64::new(0);
+static FILL_BYTES: AtomicU64 = AtomicU64::new(0);
+static SEND_NANOS: AtomicU64 = AtomicU64::new(0);
+static SEND_PARTS: AtomicU64 = AtomicU64::new(0);
+static SEND_CALLS: AtomicU64 = AtomicU64::new(0);
+
+/// What the two stages of [`FanOut::run`] did since the last read, as
+/// `(fill nanos, fill parts, fill bytes, send nanos, send parts, send_batch calls)`.
+///
+/// The stages are not the same work: every fill job leaves a batch of its own per viewer, so
+/// the send stage queues `jobs` batches per viewer where one job queued one. Reading both
+/// shows how much of a fan-out's thread time is that multiplication.
+pub fn fan_out_stats() -> (u64, u64, u64, u64, u64, u64) {
+    (
+        FILL_NANOS.load(Ordering::Relaxed),
+        FILL_PARTS.load(Ordering::Relaxed),
+        FILL_BYTES.load(Ordering::Relaxed),
+        SEND_NANOS.load(Ordering::Relaxed),
+        SEND_PARTS.load(Ordering::Relaxed),
+        SEND_CALLS.load(Ordering::Relaxed),
+    )
+}
 
 /// One job's batches and their sizes for a range of viewer slots.
 type BatchPart<'a> = (&'a mut [Vec<u8>], &'a mut [usize]);
@@ -244,6 +282,7 @@ impl FanOut {
             sizes.resize(viewers_n, 0);
         }
         let fill = |range: std::ops::Range<usize>, batches: &mut [Vec<u8>], sizes: &[usize]| {
+            let mut copied = 0usize;
             for run in &runs[range] {
                 let bytes = &arena[run.0 as usize..run.1 as usize];
                 for viewer in viewers_of(run) {
@@ -254,9 +293,18 @@ impl FanOut {
                             batch.reserve(hint + hint / 4);
                         }
                         batch.extend_from_slice(bytes);
+                        copied += bytes.len();
                     }
                 }
             }
+            copied
+        };
+        let counted_fill = |range: std::ops::Range<usize>,
+                            batches: &mut [Vec<u8>],
+                            sizes: &[usize]| {
+            let copied = crate::compute::timed_into(&FILL_NANOS, || fill(range, batches, sizes));
+            FILL_PARTS.fetch_add(1, Ordering::Relaxed);
+            FILL_BYTES.fetch_add(copied as u64, Ordering::Relaxed);
         };
         let per_job = self
             .batches
@@ -267,13 +315,13 @@ impl FanOut {
             for ((batches, sizes), range) in per_job {
                 // Counted like a spawned part: `part_nanos` must show the same work with and
                 // without helper threads.
-                crate::compute::timed_part(|| fill(range, batches, sizes));
+                crate::compute::timed_part(|| counted_fill(range, batches, sizes));
             }
         } else {
             compute.scope(|scope| {
-                let fill = &fill;
+                let counted_fill = &counted_fill;
                 for ((batches, sizes), range) in per_job {
-                    scope.spawn(move || fill(range, batches, sizes));
+                    scope.spawn(move || counted_fill(range, batches, sizes));
                 }
             });
         }
@@ -300,6 +348,7 @@ impl FanOut {
         }
         let send = |first: usize, mut part: Vec<BatchPart<'_>>| {
             let len = part.first().map_or(0, |(batches, _)| batches.len());
+            let mut calls = 0u64;
             for i in 0..len {
                 let Some(sink) = sinks.get(first + i) else {
                     continue;
@@ -309,20 +358,27 @@ impl FanOut {
                     sizes[i] = batch.len();
                     if !batch.is_empty() {
                         sink.send_batch(batch, threshold, mark);
+                        calls += 1;
                     }
                 }
             }
+            calls
+        };
+        let counted_send = |first: usize, part: Vec<BatchPart<'_>>| {
+            let calls = crate::compute::timed_into(&SEND_NANOS, || send(first, part));
+            SEND_PARTS.fetch_add(1, Ordering::Relaxed);
+            SEND_CALLS.fetch_add(calls, Ordering::Relaxed);
         };
         if send_jobs == 1 {
             for part in parts {
-                crate::compute::timed_part(|| send(0, part));
+                crate::compute::timed_part(|| counted_send(0, part));
             }
             return;
         }
         compute.scope(|scope| {
-            let send = &send;
+            let counted_send = &counted_send;
             for (index, part) in parts.into_iter().enumerate() {
-                scope.spawn(move || send(index * per_range, part));
+                scope.spawn(move || counted_send(index * per_range, part));
             }
         });
     }

@@ -167,7 +167,15 @@ impl Phases<'_> {
         let parts = self.threads.min(n.div_ceil(min_part.max(1))).max(1);
         let mut out = Vec::new();
         if parts == 1 {
-            job(items, &mut out);
+            // Through the fork even for one part, so that it is timed like a spawned one: the
+            // caller's part counter must show the same work with and without helper threads.
+            // The fork's closure has to be `Sync`, which `&mut Vec<R>` is not for a merely
+            // `Send` `R`; a lock around it costs no allocation and is never contended here.
+            let slot = Mutex::new(&mut out);
+            (self.fork)(1, &|_| {
+                let mut out = slot.lock().unwrap_or_else(PoisonError::into_inner);
+                job(items, &mut *out);
+            });
             return out;
         }
         let per = n.div_ceil(parts);
