@@ -125,6 +125,7 @@ impl GameWorld {
                     .attribute(soulshale_game::effect::attribute::Attribute::LUCK, 0.0)
                     as f32,
                 dead: player.survival.is_dead_or_dying(),
+                vanished: player.vanished(),
             };
             let mut effects = soulshale_server::LevelEffects::default();
             let spectators = soulshale_base::hash::FxHashSet::default();
@@ -162,6 +163,7 @@ impl GameWorld {
                 stats: Some(&mut player.stats),
                 advancements: Some(&mut player.advancements),
                 cooldowns: Some(&mut player.survival.cooldowns),
+                attributes: None,
             };
             let at = click.pos;
             let wire = soulshale_protocol::types::BlockPos {

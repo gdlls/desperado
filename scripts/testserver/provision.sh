@@ -593,7 +593,9 @@ if [ -n "${SOULSHALE_DEPLOY_MOTD:-}" ]; then
 fi
 # The Minecraft EULA is accepted for this test server.
 echo "eula=true" > "$dir/eula.txt"
-for f in whitelist.json ops.json; do
+# The public server (30100) keeps its own operator list (only its admins).
+ops_files="whitelist.json ops.json"; [ "$port" = 30100 ] && ops_files=whitelist.json
+for f in $ops_files; do
     if [ -f "/opt/paper/$f" ]; then
         cp "/opt/paper/$f" "$dir/$f"
     fi
@@ -2296,7 +2298,9 @@ write_if_changed /usr/local/bin/soulshale-replays-sync 755 <<'EOF'
 """Usage: soulshale-replays-sync [--dry-run] (soulshale-replays-sync.timer, every 15 min)
 
 Copies the finished session recordings of Soulshale 30100 and 30001 into the library of the
-replay viewer 30101 (/var/lib/soulshale-replays/<port>-<start>/), never changing the originals;
+replay viewer 30101 (/var/lib/soulshale-replays/<port>-<start>/; a server whose worlds record
+into folders of their own, recordings/<world>/<start>/: <port>-<world>-<start>/ with source
+<port>/<world>), never changing the originals;
 a recording written to in the last 10 minutes still runs, one without world/ is still converted.
 Writes info.json per copy (source, start, players, ticks, packets, size, verdict and
 divergence_tick from the nightly replay summaries in verdicts/, marked) and index.tsv.
@@ -2309,6 +2313,8 @@ import json, os, re, shutil, sys, time
 LIB = "/var/lib/soulshale-replays"
 SOURCES = {"30100": "/opt/soulshale/30100/recordings", "30001": "/opt/soulshale/30001/recordings"}
 NAME = re.compile(r"^\d{4}-\d\d-\d\d_\d\d-\d\d-\d\d$")
+WORLD = re.compile(r"^[a-z][a-z0-9]{0,31}$")
+ID = re.compile(r"^(\d+)-(?:([a-z][a-z0-9]*)-)?(\d{4}-\d\d-\d\d_\d\d-\d\d-\d\d)$")
 MAX = float(os.environ.get("SOULSHALE_REPLAYS_MAX_GIB", "20")) * 2**30
 DISK, KEEP_NEWEST = 80, 10
 GUARD_LOG = "/var/log/soulshale-disk-guard.log"
@@ -2352,23 +2358,37 @@ def counts(d):
     return len(players), ticks, packets
 
 
+def recordings(src):
+    """(world, start, path) of the recordings in src: <start>/, and <world>/<start>/."""
+    for name in sorted(os.listdir(src)) if os.path.isdir(src) else []:
+        d = os.path.join(src, name)
+        if NAME.match(name):
+            yield "", name, d
+        elif WORLD.match(name) and os.path.isdir(d):
+            for start in sorted(os.listdir(d)):
+                if NAME.match(start):
+                    yield name, start, os.path.join(d, start)
+
+
 def verdicts():
-    """start -> (text, first divergence tick) from the summaries of the nightly replay."""
+    """start and start_<port>[_<world>] -> (text, first divergence tick) from the summaries of
+    the nightly replay."""
     out = {}
     vdir = os.path.join(LIB, "verdicts")
     for name in sorted(os.listdir(vdir)) if os.path.isdir(vdir) else []:
         for line in open(os.path.join(vdir, name), errors="replace"):
-            m = re.match(r"\|\s*session_(\d{4})_(\d\d)_(\d\d)_(\d\d)_(\d\d)_(\d\d)\S*\s*\|\s*(.*?)\s*\|\s*$", line)
+            m = re.match(r"\|\s*session_(\d{4})_(\d\d)_(\d\d)_(\d\d)_(\d\d)_(\d\d)(\S*)\s*\|\s*(.*?)\s*\|\s*$", line)
             if not m:
                 continue
             start = "{}-{}-{}_{}-{}-{}".format(*m.groups()[:6])
-            text = m.group(7)
+            text = m.group(8)
             d = re.match(r"diverges at tick (\d+)", text)
-            old = out.get(start)
             tick = int(d.group(1)) if d else None
-            if old and old[1] is not None and (tick is None or old[1] < tick):
-                continue
-            out[start] = (text, tick)
+            for key in (start, start + m.group(7)):
+                old = out.get(key)
+                if old and old[1] is not None and (tick is None or old[1] < tick):
+                    continue
+                out[key] = (text, tick)
     return out
 
 
@@ -2380,9 +2400,9 @@ def disk_used():
 def main():
     os.makedirs(LIB, exist_ok=True)
     for port, src in SOURCES.items():
-        for name in sorted(os.listdir(src)) if os.path.isdir(src) else []:
-            d, dest = os.path.join(src, name), os.path.join(LIB, f"{port}-{name}")
-            if not NAME.match(name) or os.path.exists(dest):
+        for world, name, d in recordings(src):
+            dest = os.path.join(LIB, f"{port}-{world}-{name}" if world else f"{port}-{name}")
+            if os.path.exists(dest):
                 continue
             if not os.path.isdir(os.path.join(d, "world")) or not os.path.isfile(os.path.join(d, "packets.jsonl")) or running(d):
                 continue
@@ -2398,21 +2418,25 @@ def main():
     entries = []
     for id in sorted(os.listdir(LIB)):
         d = os.path.join(LIB, id)
-        m = re.match(r"^(\d+)-(.+)$", id)
+        m = ID.match(id)
         if not m or not os.path.isfile(os.path.join(d, "packets.jsonl")):
             continue
-        port, start = m.groups()
+        port, world, start = m.group(1), m.group(2) or "", m.group(3)
+        source = f"{port}/{world}" if world else port
         path = os.path.join(d, "info.json")
         try:
             info = json.load(open(path))
         except (OSError, ValueError):
             players, ticks, packets = counts(d)
-            info = {"source": port, "start": start, "players": players, "ticks": ticks,
+            info = {"source": source, "start": start, "players": players, "ticks": ticks,
                     "packets": packets, "size": size(d)}
         old = dict(info)
-        verdict, tick = known.get(start, (info.get("verdict"), info.get("divergence_tick")))
+        # A world's recording only takes its own verdict; the start alone matched them before.
+        key = start + "_" + source.replace("/", "_")
+        verdict, tick = known.get(key, known.get(start if not world else key,
+                                                 (info.get("verdict"), info.get("divergence_tick"))))
         info["verdict"], info["divergence_tick"] = verdict, tick
-        info["marked"] = marked(d) or marked(os.path.join(SOURCES.get(port, "/nonexistent"), start))
+        info["marked"] = marked(d) or marked(os.path.join(SOURCES.get(port, "/nonexistent"), world, start))
         if info != old and not dry:
             with open(path + ".tmp", "w") as f:
                 json.dump(info, f)

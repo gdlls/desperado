@@ -174,7 +174,7 @@ fn is_scared_by(t: &Tick<'_, '_>, id: EntityId) -> bool {
         return true;
     }
     if let Some(p) = t.ents.player(id) {
-        if p.game_mode == soulshale_config::GameMode::Spectator {
+        if p.unseen() {
             return false;
         }
         let sprinting = e
@@ -196,7 +196,7 @@ fn can_stay_rolled_up(t: &Tick<'_, '_>) -> bool {
 }
 
 /// `rollUp`.
-fn roll_up(t: &mut Tick<'_, '_>) {
+pub fn roll_up(t: &mut Tick<'_, '_>) {
     if is_scared(t.mob_ref()) {
         return;
     }
@@ -214,7 +214,7 @@ fn roll_up(t: &mut Tick<'_, '_>) {
 }
 
 /// `rollOut`.
-fn roll_out(t: &mut Tick<'_, '_>) {
+pub fn roll_out(t: &mut Tick<'_, '_>) {
     if !is_scared(t.mob_ref()) {
         return;
     }

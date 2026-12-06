@@ -410,8 +410,7 @@ struct Submitted {
     poi: AtomicU64,
 }
 
-/// A full chunk taken by [`Chunks::checkpoint`]: the shared chunk and what a save writes into
-/// it.
+/// A full chunk taken by [`Chunks::checkpoint`]: the shared chunk and what a save writes into it.
 #[derive(Debug)]
 pub struct CheckpointChunk {
     chunk: Arc<ProtoChunk>,
@@ -550,6 +549,8 @@ enum Done {
         round: bool,
         chunks: Vec<Snapshot>,
         errors: Vec<(ChunkPos, io::Error)>,
+        /// The streams of each chunk that could not be encoded.
+        failed: Vec<Snapshot>,
     },
 }
 
@@ -700,8 +701,7 @@ pub struct Chunks {
     /// Levels of the tickets, up to [`MAX_TICKET_LEVEL`].
     levels: TicketLevels,
     tickets: FxHashMap<TicketId, (ChunkPos, u8)>,
-    /// Levels of the generation tickets, up to [`MAX_LEVEL`]; a chunk's level is the lower of
-    /// both.
+    /// Levels of the generation tickets, up to [`MAX_LEVEL`]; a chunk's level is the lower of both.
     generation: TicketLevels,
     /// The generation ticket of each chunk with a ticket that is being generated.
     generation_tickets: FxHashMap<ChunkPos, u8>,
@@ -737,10 +737,14 @@ pub struct Chunks {
     encode_jobs: usize,
     /// Heap bytes of the unloaded chunks in `encoding` (their only copy).
     unloaded_encoding_bytes: usize,
+    /// Unloaded chunks whose records could not be encoded: saved again with the next round.
+    unsaved_unloaded: Vec<Snapshot>,
     /// Encode jobs of the save round whose records are not submitted yet.
     round_jobs: usize,
     /// Chunks changed since they were last captured, in change order.
     changed: Vec<ChunkPos>,
+    /// Chunks handed to storage with changed blocks since [`Chunks::track_saved`] ran.
+    saved: Option<Vec<ChunkPos>>,
     /// The running save round.
     round: Option<SaveRound>,
     /// Number of the last commit started.
@@ -926,11 +930,13 @@ impl Chunks {
             next_token: 0,
             loads: FxHashMap::default(),
             encoding: FxHashMap::default(),
+            unsaved_unloaded: Vec::new(),
             submit_order: Arc::default(),
             encode_jobs: 0,
             unloaded_encoding_bytes: 0,
             round_jobs: 0,
             changed: Vec::new(),
+            saved: None,
             round: None,
             commits: 0,
             commit_waiters: Vec::new(),
@@ -1891,8 +1897,7 @@ impl Chunks {
         self.visibility.contains_key(&pos)
     }
 
-    /// `DistanceManager.inEntityTickingRange`: entities in this chunk tick by simulation
-    /// distance.
+    /// `DistanceManager.inEntityTickingRange`: entities in this chunk tick by simulation distance.
     pub fn in_entity_ticking_range(&self, pos: ChunkPos) -> bool {
         self.simulation.level(pos) <= ENTITY_TICKING_LEVEL
     }
@@ -2001,20 +2006,28 @@ impl Chunks {
                     priority,
                     Box::new(move || {
                         let chunk = load_result(chunk).and_then(|record| {
-                            record
-                                .map(|(meta, bytes)| codec.decode(pos, &meta, &bytes).map(Box::new))
-                                .transpose()
+                            guard::decode(pos, || {
+                                record
+                                    .map(|(meta, bytes)| {
+                                        codec.decode(pos, &meta, &bytes).map(Box::new)
+                                    })
+                                    .transpose()
+                            })
                         });
                         let entities = load_result(entities).and_then(|record| {
-                            record
-                                .map(|(meta, bytes)| codec.decode_entities(pos, &meta, &bytes))
-                                .transpose()
+                            guard::decode(pos, || {
+                                record
+                                    .map(|(meta, bytes)| codec.decode_entities(pos, &meta, &bytes))
+                                    .transpose()
+                            })
                         });
                         let poi = load_result(poi).and_then(|record| {
-                            Ok(record
-                                .map(|(meta, bytes)| codec.decode_poi(pos, &meta, &bytes))
-                                .transpose()?
-                                .flatten())
+                            guard::decode(pos, || {
+                                Ok(record
+                                    .map(|(meta, bytes)| codec.decode_poi(pos, &meta, &bytes))
+                                    .transpose()?
+                                    .flatten())
+                            })
                         });
                         tx.send(Done::Loaded(pos, chunk, (entities, poi)));
                     }),
@@ -2221,13 +2234,14 @@ impl Chunks {
                 round,
                 chunks,
                 errors,
+                failed,
             } => {
                 self.encode_jobs -= 1;
                 self.round_jobs -= usize::from(round);
                 self.uncommitted = true;
                 for (pos, e) in errors {
                     log::error!(
-                        "Couldn't save chunk {}, {} in {}: {e}",
+                        "Couldn't save chunk {}, {} in {}, it is kept in memory and saved again later: {e}",
                         pos.x,
                         pos.z,
                         self.info.dimension
@@ -2248,6 +2262,7 @@ impl Chunks {
                     }
                     self.dead.chunk(chunk);
                 }
+                self.keep_failed(failed);
             }
             Done::Packed { chunk, packing } => self.apply_packed(chunk, packing),
         }
@@ -2629,6 +2644,9 @@ impl Chunks {
                 }
             }
         }
+        if guard::stopped(&*self.slots.generator, next) {
+            return Check::Done;
+        }
         self.run_step(pos, next, radius, write);
         Check::Progress
     }
@@ -2849,7 +2867,7 @@ impl Chunks {
                 self.slots.executor.spawn(
                     priority,
                     Box::new(move || {
-                        ensure_fp_default();
+                        guard::ensure_fp_default();
                         let mut targets = vec![target];
                         let mut neighbours = neighbours;
                         // Only the light the step computes goes back: the stored light starts
@@ -2892,7 +2910,7 @@ impl Chunks {
                             });
                             return;
                         }
-                        ensure_fp_default();
+                        guard::ensure_fp_default();
                         let mut targets = vec![target];
                         let mut neighbours = neighbours;
                         // Written chunks whose light is initialised: their blocks before.
@@ -2904,6 +2922,13 @@ impl Chunks {
                             .cloned()
                             .collect();
                         guard::generate(&*generator, pos, next, &mut targets, &mut neighbours);
+                        if generator.failed() {
+                            tx.send(Done::Skipped {
+                                target: pos,
+                                written,
+                            });
+                            return;
+                        }
                         let relight = before
                             .iter()
                             .filter_map(|old| {
@@ -3323,6 +3348,14 @@ impl Chunks {
         let round = self.round.get_or_insert_with(SaveRound::default);
         round.pending.extend(self.changed.drain(..));
         round.waiters.extend(then);
+        // A chunk loaded again took the kept snapshot and is saved from its holder.
+        let mut retry = std::mem::take(&mut self.unsaved_unloaded);
+        retry.retain(|s| {
+            self.holders
+                .get(&s.chunk.pos)
+                .is_none_or(|h| matches!(h.chunk, Slot::Empty))
+        });
+        self.save_chunks(&retry, false);
     }
 
     /// Whether a save round is running.
@@ -3384,12 +3417,14 @@ impl Chunks {
         self.slots.store.commit(round, self.inbox_tx.clone());
     }
 
-    /// Frees what can be built again: the generator's tables ([`ChunkGenerator::release_memory`])
-    /// and the spare room of the chunk tables. For a server without players; the next
+    /// Frees what can be built again: the generator's tables ([`ChunkGenerator::release_memory`],
+    /// not with `keep_generator`) and the spare room of the chunk tables. For a server without players; the next
     /// generation step builds the generator again ([`Chunks::prepare_generator`] does it
     /// ahead).
-    pub fn release_memory(&mut self) {
-        self.slots.generator.release_memory();
+    pub fn release_memory(&mut self, keep_generator: bool) {
+        if !keep_generator {
+            self.slots.generator.release_memory();
+        }
         self.slots.store.release_memory();
         self.slots.light.release_memory();
         self.levels.shrink_to_fit();
@@ -3941,20 +3976,6 @@ fn light_changes(light: &dyn LightEngine, old: &ProtoChunk, new: &ProtoChunk) ->
             });
     }
     changed
-}
-
-/// Restores Java's floating point environment on the calling worker before a generation or
-/// light job, in case a native library changed it (#291): logged once.
-fn ensure_fp_default() {
-    static LOGGED: AtomicBool = AtomicBool::new(false);
-    if let Some(found) = soulshale_base::fpenv::ensure_default()
-        && !LOGGED.swap(true, Ordering::Relaxed)
-    {
-        log::warn!(
-            "A native library changed the floating point mode of a worker thread \
-             (control register {found:#x}); restored it so world generation stays exact"
-        );
-    }
 }
 
 /// A store result of a load: the record, `None` if it is missing.

@@ -118,7 +118,7 @@ These apply to the whole server.
 | Key | Kind | Restart | `vanilla` | `technical` | `paper` | `spigot` | `performance` | `crowd` | Description |
 |---|---|---|---|---|---|---|---|---|---|
 | `cpu` | setting | yes | `0.0` | `0.0` | `0.0` | `0.0` | `0.0` | `0.0` | CPU cores the server may use. 0 = detect: the cgroup CPU quota (`cpu.max`, Docker `--cpus`, Pterodactyl's CPU limit) and the CPU affinity. Number from 0 to 1024. Environment: `SOULSHALE_PERFORMANCE__BUDGET__CPU`. |
-| `memory` | setting | yes | `0` | `0` | `0` | `0` | `0` | `0` | Memory in MiB the server should stay far below; caches are sized from it. 0 = detect: the cgroup memory limit (`memory.max`), none without a container. Integer from 0 to 16777216. Environment: `SOULSHALE_PERFORMANCE__BUDGET__MEMORY`. |
+| `memory` | setting | yes | `0` | `0` | `0` | `0` | `0` | `0` | Memory in MiB the server should stay far below; caches are sized from it. 0 = detect: the cgroup memory limit (`memory.max`); without one none, on weak hardware the free physical memory (`performance.hardware`). Integer from 0 to 16777216. Environment: `SOULSHALE_PERFORMANCE__BUDGET__MEMORY`. |
 
 #### `[performance.hardware]`
 
@@ -126,12 +126,20 @@ These apply to the whole server.
 |---|---|---|---|---|---|---|---|---|---|
 | `auto-adapt` | performance | yes | `false` | `false` | `true` | `true` | `true` | `true` | Adapts the defaults to weak hardware. `false` (the `vanilla` and `technical` profiles) keeps the profile's values; the log then only names the class. Environment: `SOULSHALE_PERFORMANCE__HARDWARE__AUTO_ADAPT`. |
 | `class` | setting | yes | `"auto"` | `"auto"` | `"auto"` | `"auto"` | `"auto"` | `"auto"` | The hardware class: "auto" measures it at startup; "weak", "normal" or "strong" skip the measurement. Values: `"auto"`, `"weak"`, `"normal"`, `"strong"`. Environment: `SOULSHALE_PERFORMANCE__HARDWARE__CLASS`. |
+| `fixed-savings` | performance | yes | `false` | `false` | `false` | `false` | `false` | `false` | Fixed savings for small machines (a Raspberry Pi, a small hosting plan), whatever the load and the hardware class: caps the defaults the operator did not set to view distance 8, simulation distance 6, `performance.chunks.max-jobs` 16, `packet-recompression` 0, `performance.mobs.path-nodes-per-tick` 20000, `storage.autosave.tick-budget` 250, `pregen.max-chunks-in-flight` 16 and the activation ranges to three quarters. Lower tick times and memory, but chunks and mobs no longer use spare capacity. `false` changes nothing. Environment: `SOULSHALE_PERFORMANCE__HARDWARE__FIXED_SAVINGS`. |
 
 #### `[performance.memory]`
 
 | Key | Kind | Restart | `vanilla` | `technical` | `paper` | `spigot` | `performance` | `crowd` | Description |
 |---|---|---|---|---|---|---|---|---|---|
 | `release-when-empty` | setting |  | `60` | `60` | `60` | `60` | `60` | `60` | Seconds without players after which the server frees what it can build again: the tables of the world generators, structure templates and caches (the first time 2 seconds after the start if nobody joined). What a join needs (the advancements, the spawn world's generator) is built again in the background right after the start's release and when a client pings the server list (then kept for 5 minutes after the last ping); the rest when a player logs in (new chunks then start a moment later, chunks from disk do not wait). In-game behaviour does not change; disabled keeps everything in memory. Integer from 1 to 86400. Also accepts `"disabled"`. Environment: `SOULSHALE_PERFORMANCE__MEMORY__RELEASE_WHEN_EMPTY`. |
+
+#### `[performance.sleep]`
+
+| Key | Kind | Restart | `vanilla` | `technical` | `paper` | `spigot` | `performance` | `crowd` | Description |
+|---|---|---|---|---|---|---|---|---|---|
+| `after` | setting | yes | `1800` | `1800` | `1800` | `1800` | `1800` | `1800` | Seconds without players after which the server sleeps (default 30 minutes); disabled never. Only a server that is paused (`pause-when-empty-seconds` of `server.properties` above 0) sleeps, at the earliest when it pauses, so no game time is lost: a paused server runs no ticks either. It stays awake while RCON, Query or the Bedrock frontend are on, and while plugins are loaded unless `with-plugins` is set. The startup log says whether and when it sleeps. Integer from 1 to 86400. Also accepts `"disabled"`. Environment: `SOULSHALE_PERFORMANCE__SLEEP__AFTER`. |
+| `with-plugins` | setting | yes | `false` | `false` | `false` | `false` | `false` | `false` | Sleeps with plugins loaded too: for them a sleep is a stop and the wake a start (they are disabled and enabled again, as in a restart). Plugins that must run while nobody is online (web maps, chat bridges, timed tasks) stop meanwhile. Environment: `SOULSHALE_PERFORMANCE__SLEEP__WITH_PLUGINS`. |
 
 #### `[performance.autosave]`
 
@@ -167,9 +175,23 @@ These apply to the whole server.
 | Key | Kind | Restart | `vanilla` | `technical` | `paper` | `spigot` | `performance` | `crowd` | Description |
 |---|---|---|---|---|---|---|---|---|---|
 | `interval` | setting |  | `"disabled"` | `"disabled"` | `"disabled"` | `"disabled"` | `"disabled"` | `"disabled"` | Minutes between backups; disabled makes none. The first one is made one interval after the start. Integer from 1 to 525600. Also accepts `"disabled"`. Environment: `SOULSHALE_BACKUP__INTERVAL`. |
-| `keep` | setting |  | `10` | `10` | `10` | `10` | `10` | `10` | Backups kept; older ones are deleted after a new one is complete. 0 keeps all. Integer from 0 to 10000. Environment: `SOULSHALE_BACKUP__KEEP`. |
-| `directory` | setting |  | `"backups"` | `"backups"` | `"backups"` | `"backups"` | `"backups"` | `"backups"` | Folder of the archives, relative to the server folder. Environment: `SOULSHALE_BACKUP__DIRECTORY`. |
-| `compression-level` | performance |  | `1` | `1` | `1` | `1` | `1` | `1` | Deflate level of the archives, 1 (fast) to 9 (small); 0 stores without compression. Region files are compressed already, so higher levels gain little. Integer from 0 to 9. Environment: `SOULSHALE_BACKUP__COMPRESSION_LEVEL`. |
+| `keep` | setting |  | `10` | `10` | `10` | `10` | `10` | `10` | Unnamed backups kept; older ones are deleted after a new one is complete, and with them the stored files no remaining backup needs. Named backups are never deleted. 0 keeps all. Integer from 0 to 10000. Environment: `SOULSHALE_BACKUP__KEEP`. |
+| `directory` | setting |  | `"backups"` | `"backups"` | `"backups"` | `"backups"` | `"backups"` | `"backups"` | Folder of the backups, relative to the server folder. Environment: `SOULSHALE_BACKUP__DIRECTORY`. |
+| `format` | setting |  | `"incremental"` | `"incremental"` | `"incremental"` | `"incremental"` | `"incremental"` | `"incremental"` | `"incremental"`: every backup is a complete snapshot, but a file that did not change since an earlier backup (most region files) is stored only once, and only changed files are read; `/soulshale backup export` writes one as a zip. `"zip"`: one self-contained zip archive per backup with every file. Values: `"incremental"`, `"zip"`. Environment: `SOULSHALE_BACKUP__FORMAT`. |
+| `compression-level` | performance |  | `1` | `1` | `1` | `1` | `1` | `1` | Compression of the stored files, 1 (fast) to 9 (small): zstd for incremental backups, deflate for zip archives; 0 stores without compression. Region files are compressed already, so higher levels gain little. Integer from 0 to 9. Environment: `SOULSHALE_BACKUP__COMPRESSION_LEVEL`. |
+| `skip-forks` | setting |  | `true` | `true` | `true` | `true` | `true` | `true` | Leaves the forks of worlds (`/soulshale fork`) out of the backups. Environment: `SOULSHALE_BACKUP__SKIP_FORKS`. |
+
+#### `[backup.remote]`
+
+| Key | Kind | Restart | `vanilla` | `technical` | `paper` | `spigot` | `performance` | `crowd` | Description |
+|---|---|---|---|---|---|---|---|---|---|
+| `endpoint` | setting |  | `""` | `""` | `""` | `""` | `""` | `""` | URL of the S3 API, e.g. `https://s3.eu-central-1.amazonaws.com`, `https://<account>.r2.cloudflarestorage.com` or `http://localhost:9000` (`MinIO`). Empty: no upload. Environment: `SOULSHALE_BACKUP__REMOTE__ENDPOINT`. |
+| `bucket` | setting |  | `""` | `""` | `""` | `""` | `""` | `""` | Bucket of the backups. Environment: `SOULSHALE_BACKUP__REMOTE__BUCKET`. |
+| `prefix` | setting |  | `""` | `""` | `""` | `""` | `""` | `""` | Put in front of every file name in the bucket, e.g. `"survival/"`. Environment: `SOULSHALE_BACKUP__REMOTE__PREFIX`. |
+| `region` | setting |  | `"us-east-1"` | `"us-east-1"` | `"us-east-1"` | `"us-east-1"` | `"us-east-1"` | `"us-east-1"` | Region the requests are signed for (`auto` for Cloudflare R2). Environment: `SOULSHALE_BACKUP__REMOTE__REGION`. |
+| `path-style` | setting |  | `true` | `true` | `true` | `true` | `true` | `true` | Addresses the bucket as `<endpoint>/<bucket>` (`MinIO` needs it); false uses `<bucket>.<endpoint host>`. Environment: `SOULSHALE_BACKUP__REMOTE__PATH_STYLE`. |
+| `access-key` | setting |  | `""` | `""` | `""` | `""` | `""` | `""` | Access key id. Empty: the environment variable `AWS_ACCESS_KEY_ID`. Environment: `SOULSHALE_BACKUP__REMOTE__ACCESS_KEY`. |
+| `secret-key` | setting |  | `""` | `""` | `""` | `""` | `""` | `""` | Secret access key. Empty: the environment variable `AWS_SECRET_ACCESS_KEY`. Environment: `SOULSHALE_BACKUP__REMOTE__SECRET_KEY`. |
 
 #### `[maintenance]`
 
@@ -182,15 +204,45 @@ These apply to the whole server.
 
 | Key | Kind | Restart | `vanilla` | `technical` | `paper` | `spigot` | `performance` | `crowd` | Description |
 |---|---|---|---|---|---|---|---|---|---|
-| `exit-code` | setting |  | `75` | `75` | `75` | `75` | `75` | `75` | Exit code of a restart. A plain stop exits with 0, so a process manager that restarts only on failure (`Restart=on-failure`, Docker `on-failure`) restarts after this code but not after `/stop`. Integer from 0 to 255. Environment: `SOULSHALE_RESTART__EXIT_CODE`. |
-| `schedule` | setting |  | `[]` | `[]` | `[]` | `[]` | `[]` | `[]` | Times of day (`HH:MM`, the server's local time) of automatic restarts, each with a countdown of `countdown` seconds before it. Empty: none. Environment: `SOULSHALE_RESTART__SCHEDULE`. |
-| `countdown` | setting |  | `60` | `60` | `60` | `60` | `60` | `60` | Seconds of the countdown of `/soulshale restart` without seconds and of the scheduled restarts. Integer from 0 to 86400. Environment: `SOULSHALE_RESTART__COUNTDOWN`. |
+| `exit-code` | setting |  | `75` | `75` | `75` | `75` | `75` | `75` | Exit code of a restart; `/stop` exits with 0, so a process manager that restarts only on failure (`Restart=on-failure`, Docker `on-failure`) restarts after this. Integer from 0 to 255. Environment: `SOULSHALE_RESTART__EXIT_CODE`. |
+| `schedule` | setting |  | `[]` | `[]` | `[]` | `[]` | `[]` | `[]` | Times of day (`HH:MM`, local time) of automatic restarts, after `countdown`. Environment: `SOULSHALE_RESTART__SCHEDULE`. |
+| `countdown` | setting |  | `60` | `60` | `60` | `60` | `60` | `60` | Seconds of the countdown of `/soulshale restart` without seconds and `schedule`. Integer from 0 to 86400. Environment: `SOULSHALE_RESTART__COUNTDOWN`. |
+| `keep-players` | setting |  | `true` | `true` | `true` | `true` | `true` | `true` | Players stay connected (Linux): the server saves and replaces itself with its program (`<name>.new` next to it first), which takes them over. Else: `exit-code`. Environment: `SOULSHALE_RESTART__KEEP_PLAYERS`. |
 
 #### `[pregen]`
 
 | Key | Kind | Restart | `vanilla` | `technical` | `paper` | `spigot` | `performance` | `crowd` | Description |
 |---|---|---|---|---|---|---|---|---|---|
-| `max-chunks-in-flight` | performance |  | `64` | `64` | `64` | `64` | `64` | `64` | Chunks one world generates at once for a pregeneration. More finish sooner but hold more memory; new chunks wait while a tick takes more than 80 % of its time, so players never lag for it. Integer from 1 to 1024. Environment: `SOULSHALE_PREGEN__MAX_CHUNKS_IN_FLIGHT`. |
+| `max-chunks-in-flight` | performance |  | `"auto"` | `"auto"` | `"auto"` | `"auto"` | `"auto"` | `"auto"` | Chunks one world generates at once for a pregeneration. More finish sooner but hold more memory; new chunks wait while a tick takes more than 80 % of its time, so players never lag for it. `auto`: 16 per CPU core, at least 64. Integer from 1 to 1024. Also accepts `"auto"`. Environment: `SOULSHALE_PREGEN__MAX_CHUNKS_IN_FLIGHT`. |
+| `idle` | setting |  | `false` | `false` | `false` | `false` | `false` | `false` | Pregenerates the overworld around its spawn while no player is online, up to `idle-radius`; it pauses as soon as someone joins. Off by default: every generated chunk takes disk space. Environment: `SOULSHALE_PREGEN__IDLE`. |
+| `idle-radius` | setting |  | `3000` | `3000` | `3000` | `3000` | `3000` | `3000` | Radius in blocks of the circle around the overworld spawn that `idle` pregenerates. Integer from 16 to 30000000. Environment: `SOULSHALE_PREGEN__IDLE_RADIUS`. |
+
+#### `[trim]`
+
+| Key | Kind | Restart | `vanilla` | `technical` | `paper` | `spigot` | `performance` | `crowd` | Description |
+|---|---|---|---|---|---|---|---|---|---|
+| `max-inhabited-seconds` | setting |  | `10` | `10` | `10` | `10` | `10` | `10` | Chunks players spent more seconds near are kept (Vanilla's `InhabitedTime`). Integer from 0 to 3600. Environment: `SOULSHALE_TRIM__MAX_INHABITED_SECONDS`. |
+| `protect-radius` | setting |  | `4` | `4` | `4` | `4` | `4` | `4` | Chunks kept around respawn points, last and death positions, portals, lodestones. Integer from 0 to 32. Environment: `SOULSHALE_TRIM__PROTECT_RADIUS`. |
+| `spawn-radius` | setting |  | `16` | `16` | `16` | `16` | `16` | `16` | Chunks kept around the world spawn (in the End around 0 0). Integer from 0 to 64. Environment: `SOULSHALE_TRIM__SPAWN_RADIUS`. |
+| `keep-days` | setting |  | `14` | `14` | `14` | `14` | `14` | `14` | Days a trim stays in the undo store; 0 = until `/soulshale trim purge`. Integer from 0 to 3650. Environment: `SOULSHALE_TRIM__KEEP_DAYS`. |
+| `backup-first` | setting |  | `true` | `true` | `true` | `true` | `true` | `true` | A named backup (`pre-trim`) before a world's first trim when backups are set up. Environment: `SOULSHALE_TRIM__BACKUP_FIRST`. |
+
+#### `[blocklog]`
+
+| Key | Kind | Restart | `vanilla` | `technical` | `paper` | `spigot` | `performance` | `crowd` | Description |
+|---|---|---|---|---|---|---|---|---|---|
+| `enabled` | setting |  | `false` | `false` | `true` | `true` | `true` | `true` | Records block changes. Off: nothing is recorded and lookups find only what was recorded before. Environment: `SOULSHALE_BLOCKLOG__ENABLED`. |
+| `keep-days` | setting |  | `30` | `30` | `30` | `30` | `30` | `30` | Days entries are kept; older ones are deleted at the start and once a day. 0 keeps them all. Integer from 0 to 36500. Environment: `SOULSHALE_BLOCKLOG__KEEP_DAYS`. |
+| `max-size-mb` | setting |  | `2048` | `2048` | `2048` | `2048` | `2048` | `2048` | MiB the log of one world may take on disk; the oldest entries go first. 0: no limit. Integer from 0 to 16777216. Environment: `SOULSHALE_BLOCKLOG__MAX_SIZE_MB`. |
+| `record-players` | setting |  | `true` | `true` | `true` | `true` | `true` | `true` | Records the blocks players break, place and change (doors, levers, buckets, commands they run), with the blocks that fall off with them. Environment: `SOULSHALE_BLOCKLOG__RECORD_PLAYERS`. |
+| `record-containers` | setting |  | `true` | `true` | `true` | `true` | `true` | `true` | Records the items players put into and take out of containers. Environment: `SOULSHALE_BLOCKLOG__RECORD_CONTAINERS`. |
+| `record-signs` | setting |  | `true` | `true` | `true` | `true` | `true` | `true` | Records sign texts players write. Environment: `SOULSHALE_BLOCKLOG__RECORD_SIGNS`. |
+| `record-explosions` | setting |  | `true` | `true` | `true` | `true` | `true` | `true` | Records the blocks explosions destroy (as `#tnt`, `#creeper`, ...). Environment: `SOULSHALE_BLOCKLOG__RECORD_EXPLOSIONS`. |
+| `record-fire` | setting |  | `true` | `true` | `true` | `true` | `true` | `true` | Records fire spreading and burning blocks (as `#fire`). Environment: `SOULSHALE_BLOCKLOG__RECORD_FIRE`. |
+| `record-fluids` | setting |  | `true` | `true` | `true` | `true` | `true` | `true` | Records water and lava flowing into air and away (as `#water`, `#lava`). Environment: `SOULSHALE_BLOCKLOG__RECORD_FLUIDS`. |
+| `record-pistons` | setting |  | `true` | `true` | `true` | `true` | `true` | `true` | Records the blocks pistons move (as `#piston`). Environment: `SOULSHALE_BLOCKLOG__RECORD_PISTONS`. |
+| `record-entities` | setting |  | `true` | `true` | `true` | `true` | `true` | `true` | Records the blocks mobs change (as `#enderman`, `#ravager`, ...). Environment: `SOULSHALE_BLOCKLOG__RECORD_ENTITIES`. |
+| `rollback-tick-millis` | setting |  | `20` | `20` | `20` | `20` | `20` | `20` | Milliseconds per tick a rollback or restore may set blocks in a world; a large one takes several ticks and the server keeps running meanwhile. Integer from 1 to 1000. Environment: `SOULSHALE_BLOCKLOG__ROLLBACK_TICK_MILLIS`. |
 
 #### `[watchdog]`
 
@@ -217,6 +269,8 @@ These apply to the whole server.
 | `max-new-connections-per-ip` | security | yes | `40` | `40` | `40` | `40` | `40` | `40` | New connections per IP address (IPv6: per /64) within 10 seconds, server list pings included (Vanilla: no limit); more are closed at once. Loopback addresses and a proxy that sends valid forwarding data (`proxy.velocity-secret`) are exempt. 0 turns the limit off. Integer from 0 to 100000. Environment: `SOULSHALE_SECURITY__MAX_NEW_CONNECTIONS_PER_IP`. |
 | `max-inbound-bytes-per-second` | security | yes | `1048576` | `1048576` | `1048576` | `1048576` | `1048576` | `1048576` | Bytes per second a client may send, counted after decompression, with bursts of eight seconds plus one largest packet (Vanilla: no limit). A client above it is kicked (`disconnect.exceeded_packet_rate`). Playing clients send a few KiB per second. 0 turns the limit off. Integer from 0 to 1073741824. Environment: `SOULSHALE_SECURITY__MAX_INBOUND_BYTES_PER_SECOND`. |
 | `write-timeout` | security | yes | `30` | `30` | `30` | `30` | `30` | `30` | Seconds a client's connection may accept no data the server sends before it is closed (Vanilla: no limit), so clients that stop reading do not hold sockets and memory. Integer from 5 to 3600. Environment: `SOULSHALE_SECURITY__WRITE_TIMEOUT`. |
+| `degrade-oversized-packets` | security | yes | `false` | `false` | `true` | `true` | `true` | `true` | A packet too large to send to a client (an inventory, a chunk or an equipment update with oversized items another player made) is left out, the client stays connected; an inventory is then sent slot by slot (see also `performance.chunks.trim-block-entities`). `false` closes the client's connection like Vanilla. Chat packets are always left out, like in Vanilla. Environment: `SOULSHALE_SECURITY__DEGRADE_OVERSIZED_PACKETS`. |
+| `reasonable-player-names` | security | yes | `false` | `false` | `true` | `false` | `true` | `true` | Java player names at login may only use letters, digits, `_` and `.` (Paper); others are refused (`multiplayer.disconnect.invalid_player_data`). Vanilla accepts every printable ASCII character, which in offline mode or behind unsigned forwarding lets names look like selectors. Environment: `SOULSHALE_SECURITY__REASONABLE_PLAYER_NAMES`. |
 
 #### `[admin]`
 
@@ -228,6 +282,7 @@ These apply to the whole server.
 | `rcon-max-connections` | security | yes | `16` | `16` | `16` | `16` | `16` | `16` | RCON connections open at the same time (Vanilla: no limit). Integer from 1 to 1024. Environment: `SOULSHALE_ADMIN__RCON_MAX_CONNECTIONS`. |
 | `query-bind` | security | yes | `"127.0.0.1"` | `"127.0.0.1"` | `"127.0.0.1"` | `"127.0.0.1"` | `"127.0.0.1"` | `"127.0.0.1"` | Address Query listens on. Vanilla listens on `server-ip`; Soulshale listens on the loopback interface unless this is changed (set `0.0.0.0` for public server lists). Empty = `server-ip` like Vanilla. Environment: `SOULSHALE_ADMIN__QUERY_BIND`. |
 | `query-max-packets-per-second` | security | yes | `20` | `20` | `20` | `20` | `20` | `20` | Query packets answered per IP address and second; more are dropped (Vanilla: no limit). Keeps the UDP listener from being used for reflection. Integer from 1 to 10000. Environment: `SOULSHALE_ADMIN__QUERY_MAX_PACKETS_PER_SECOND`. |
+| `query-plugins` | security |  | `false` | `false` | `true` | `false` | `true` | `true` | Query's full stat lists the server's plugins with their versions (Bukkit's `query-plugins`). Off: only the server's name and version. Environment: `SOULSHALE_ADMIN__QUERY_PLUGINS`. |
 
 #### `[commands]`
 
@@ -246,6 +301,7 @@ These apply to the whole server.
 | `count-refused-commands` | security | yes | `false` | `false` | `true` | `true` | `true` | `true` | Commands refused for a broken signature count toward `command-spam-threshold-seconds` like any other command (Vanilla counts only the commands that pass the signature check). Environment: `SOULSHALE_COMMANDS__COUNT_REFUSED_COMMANDS`. |
 | `book-resolution-for-everyone` | security | yes | `true` | `true` | `false` | `true` | `false` | `false` | Written books fill in the `nbt`, `score` and `selector` parts of their pages for every player who opens them, like Vanilla. Off, only players with permission level 2 or more get them filled in; for others the pages stay as written. Environment: `SOULSHALE_COMMANDS__BOOK_RESOLUTION_FOR_EVERYONE`. |
 | `joined-parse-error` | setting | yes | `false` | `false` | `true` | `false` | `true` | `true` | A command that does not parse gets a single error message: the error and, on a second line, where it is in the command (Paper). Vanilla sends them as two messages. Environment: `SOULSHALE_COMMANDS__JOINED_PARSE_ERROR`. |
+| `max-data-bytes` | limit | yes | `0` | `0` | `8388608` | `8388608` | `8388608` | `8388608` | Bytes the target of `data modify` (an entity, a block or a command storage) may hold after a change that adds large values; a change beyond it is refused, so copying data into itself cannot double it again and again. 0 = no limit (Vanilla). Integer from 0 to 1073741824. Environment: `SOULSHALE_COMMANDS__MAX_DATA_BYTES`. |
 
 #### `[performance.survival]`
 
@@ -282,6 +338,7 @@ These apply to the whole server.
 | `velocity-secret` | setting | yes | `""` | `""` | `""` | `""` | `""` | `""` | Shared secret of modern forwarding (the proxy's `forwarding.secret`). Empty turns forwarding off. With a secret, players' identities and addresses come from the proxy, signed with it; `online-mode` then only applies to direct connections. Environment: `SOULSHALE_PROXY__VELOCITY_SECRET`. |
 | `bungeecord` | setting | yes | `false` | `false` | `false` | `false` | `false` | `false` | `BungeeCord` forwarding (Spigot's `settings.bungeecord`), for `BungeeCord`, Waterfall and Velocity with `player-info-forwarding-mode = "legacy"` or `"bungeeguard"`: players' addresses, UUIDs and skins come from the proxy in the handshake, and `online-mode` only applies to direct connections. The data is not signed: without `bungeeguard-tokens`, anyone who reaches the server's port can join as any player, so let only the proxy reach it (firewall). Prefer `velocity-secret` where the proxy supports it. Environment: `SOULSHALE_PROXY__BUNGEECORD`. |
 | `bungeeguard-tokens` | setting | yes | `[]` | `[]` | `[]` | `[]` | `[]` | `[]` | With `bungeecord`, the tokens of the `BungeeGuard` proxy plugin (or Velocity's `bungeeguard` mode, whose token is its forwarding secret) the proxy must present; a login without one of them is refused. Empty: no check. Like the `BungeeGuard` backend plugin, which is not needed on Soulshale. Environment: `SOULSHALE_PROXY__BUNGEEGUARD_TOKENS`. |
+| `trusted-proxies` | setting | yes | `[]` | `[]` | `[]` | `[]` | `[]` | `[]` | Addresses or networks (`"10.0.0.0/8"`) of proxies and NAT gateways: exempt from the per-address connection limits. With `bungeecord`, forwarded data is then only taken from them (with `velocity-secret` also set: from them or with a token). Environment: `SOULSHALE_PROXY__TRUSTED_PROXIES`. |
 | `allow-direct-connections` | setting | yes | `false` | `false` | `false` | `false` | `false` | `false` | With forwarding on, also accept players who connect directly instead of through the proxy. They are authenticated with the session server only in `online-mode`; with `online-mode=false` a direct player can join under any name (a warning is logged at startup). Off: they are refused. Environment: `SOULSHALE_PROXY__ALLOW_DIRECT_CONNECTIONS`. |
 
 #### `[multiversion]`
@@ -297,7 +354,7 @@ These apply to the whole server.
 | `enabled` | setting | yes | `true` | `true` | `true` | `true` | `true` | `true` | Load the plugins in `plugins/`. Environment: `SOULSHALE_PLUGINS__ENABLED`. |
 | `skip-crashed` | setting | yes | `false` | `false` | `false` | `false` | `false` | `false` | A crash inside a plugin's code (a fatal signal or a watchdog kill) is recorded in `plugins/.crashed`. The server always starts again and loads the plugin again; only when it crashed the server at the last two runs in a row within ten minutes (a crash loop) one start goes without it, shown red in `/plugins`. `true` starts without a plugin after its first crash instead, until its library changes or `plugins/.crashed` is deleted. Environment: `SOULSHALE_PLUGINS__SKIP_CRASHED`. |
 | `development` | setting | yes | `false` | `false` | `false` | `false` | `false` | `false` | Development: the console command `soulshale plugin reload <id>` loads a new build of a plugin at runtime and moves its state. Old builds stay in memory. Not for production servers. Environment: `SOULSHALE_PLUGINS__DEVELOPMENT`. |
-| `pins` | security | yes | `""` | `""` | `""` | `""` | `""` | `""` | Pinned SHA-256 hashes of plugin libraries, `id=hex,id=hex`. A plugin whose library has another hash is refused. Environment: `SOULSHALE_PLUGINS__PINS`. |
+| `pins` | security | yes | `""` | `""` | `""` | `""` | `""` | `""` | Pinned SHA-256 hashes of plugin libraries, `id=hex,id=hex`. Empty: every plugin package loads. Set: only listed plugins load, each only with its pinned hash (also at a development reload); others are refused and named in the log. Environment: `SOULSHALE_PLUGINS__PINS`. |
 | `runtime` | setting | yes | `"auto"` | `"auto"` | `"auto"` | `"auto"` | `"auto"` | `"auto"` | Which build loads the plugins. The Linux release archives and the Docker image run a static build, which cannot load libraries, and ship `soulshale-gnu` (built from the same commit against glibc) next to it: `"auto"` starts `soulshale-gnu` in its place when `plugins/` holds plugins (packages or Paper/Spigot jars), `"gnu"` always, `"static"` never (plugins are then not loaded). Other builds load plugins themselves and ignore this. Values: `"auto"`, `"gnu"`, `"static"`. Environment: `SOULSHALE_PLUGINS__RUNTIME`. |
 
 #### `[plugins.bukkit]`
@@ -322,6 +379,33 @@ These apply to the whole server.
 | `max-view-distance` | performance | yes | `12` | `12` | `12` | `12` | `12` | `12` | Largest chunk radius granted to Bedrock clients. Integer from 2 to 32. Environment: `SOULSHALE_BEDROCK__MAX_VIEW_DISTANCE`. |
 | `chunk-cache-sections` | performance | yes | `16384` | `16384` | `16384` | `16384` | `16384` | `16384` | Translated chunk sections kept for all Bedrock players (each section is translated once for every viewer). About 4 KiB each. Integer from 0 to 1048576. Environment: `SOULSHALE_BEDROCK__CHUNK_CACHE_SECTIONS`. |
 | `threads` | performance | yes | `2` | `2` | `2` | `2` | `2` | `2` | Threads of the Bedrock frontend. Integer from 1 to 64. Environment: `SOULSHALE_BEDROCK__THREADS`. |
+
+#### `[tunnel]`
+
+| Key | Kind | Restart | `vanilla` | `technical` | `paper` | `spigot` | `performance` | `crowd` | Description |
+|---|---|---|---|---|---|---|---|---|---|
+| `enabled` | setting |  | `false` | `false` | `false` | `false` | `false` | `false` | Connect to the relay (`/soulshale tunnel on\|off`). Environment: `SOULSHALE_TUNNEL__ENABLED`. |
+| `relay` | setting |  | `"tunnel.soulshale.org:25580"` | `"tunnel.soulshale.org:25580"` | `"tunnel.soulshale.org:25580"` | `"tunnel.soulshale.org:25580"` | `"tunnel.soulshale.org:25580"` | `"tunnel.soulshale.org:25580"` | The relay's tunnel port (`host:port`): the default public relay, or your own (see the `soulshale-relay` project). Environment: `SOULSHALE_TUNNEL__RELAY`. |
+| `name` | setting |  | `""` | `""` | `""` | `""` | `""` | `""` | Own tunnel name (`/soulshale tunnel name <name>`): players join `<name>.<relay domain>`. Empty = the name the relay derives from the key. Environment: `SOULSHALE_TUNNEL__NAME`. |
+| `relay-fingerprint` | security |  | `""` | `""` | `""` | `""` | `""` | `""` | SHA-256 fingerprint of the relay's certificate (hex), for a relay with a self-signed certificate. Empty = the certificate must be publicly trusted. Environment: `SOULSHALE_TUNNEL__RELAY_FINGERPRINT`. |
+| `relay-pin` | setting |  | `""` | `""` | `""` | `""` | `""` | `""` | When the relay host stands for several relays, the server takes the fastest one with room and moves to the next when it fails. The id of one relay here keeps it on that relay. Empty = the best relay. Environment: `SOULSHALE_TUNNEL__RELAY_PIN`. |
+
+#### `[voice]`
+
+| Key | Kind | Restart | `vanilla` | `technical` | `paper` | `spigot` | `performance` | `crowd` | Description |
+|---|---|---|---|---|---|---|---|---|---|
+| `enabled` | setting | yes | `false` | `false` | `false` | `false` | `false` | `false` | Run the voice chat. Environment: `SOULSHALE_VOICE__ENABLED`. |
+| `port` | setting | yes | `24454` | `24454` | `24454` | `24454` | `24454` | `24454` | UDP port of the voice chat; -1 = the game port (UDP and TCP may share it). Integer from -1 to 65535. Environment: `SOULSHALE_VOICE__PORT`. |
+| `bind-address` | setting | yes | `""` | `""` | `""` | `""` | `""` | `""` | Address the voice chat binds to. Empty = `server-ip` (all addresses when that is empty), `*` = all addresses. Environment: `SOULSHALE_VOICE__BIND_ADDRESS`. |
+| `host` | setting | yes | `""` | `""` | `""` | `""` | `""` | `""` | The address clients send their voice to (`host`, `host:port`); empty = the address they joined with and the voice chat port. Needed behind a proxy or NAT that maps another port. Environment: `SOULSHALE_VOICE__HOST`. |
+| `max-distance` | setting | yes | `48.0` | `48.0` | `48.0` | `48.0` | `48.0` | `48.0` | How far players are heard, in blocks. Number from 1 to 1000. Environment: `SOULSHALE_VOICE__MAX_DISTANCE`. |
+| `whisper-distance` | setting | yes | `24.0` | `24.0` | `24.0` | `24.0` | `24.0` | `24.0` | How far whispering players are heard, in blocks. Number from 1 to 1000. Environment: `SOULSHALE_VOICE__WHISPER_DISTANCE`. |
+| `groups` | setting | yes | `true` | `true` | `true` | `true` | `true` | `true` | Players may create and join groups. Environment: `SOULSHALE_VOICE__GROUPS`. |
+| `codec` | setting | yes | `"voip"` | `"voip"` | `"voip"` | `"voip"` | `"voip"` | `"voip"` | Opus mode of the clients: `voip`, `audio` or `restricted-lowdelay`. Environment: `SOULSHALE_VOICE__CODEC`. |
+| `mtu` | setting | yes | `1024` | `1024` | `1024` | `1024` | `1024` | `1024` | Largest voice packet a client sends, in bytes. Integer from 256 to 10000. Environment: `SOULSHALE_VOICE__MTU`. |
+| `keep-alive` | setting | yes | `1000` | `1000` | `1000` | `1000` | `1000` | `1000` | Milliseconds between keep-alives; a client silent for ten of them is dropped. Integer from 1000 to 10000. Environment: `SOULSHALE_VOICE__KEEP_ALIVE`. |
+| `allow-recording` | setting | yes | `true` | `true` | `true` | `true` | `true` | `true` | Clients may record the voice chat. Environment: `SOULSHALE_VOICE__ALLOW_RECORDING`. |
+| `spectator-interaction` | setting | yes | `false` | `false` | `false` | `false` | `false` | `false` | Spectators are heard by the players around them (else they are silent). Environment: `SOULSHALE_VOICE__SPECTATOR_INTERACTION`. |
 
 #### `[chat]`
 
@@ -350,6 +434,23 @@ view-distance = 8
 | `gravity-block-duplication` | exploit |  | `true` | `true` | `false` | `true` | `false` | `false` | Falling blocks can be duplicated through end portals. Environment: `SOULSHALE_EXPLOITS__GRAVITY_BLOCK_DUPLICATION`. |
 | `string-duplication` | exploit |  | `true` | `true` | `false` | `true` | `false` | `false` | String can be duplicated with tripwire mechanics. Environment: `SOULSHALE_EXPLOITS__STRING_DUPLICATION`. |
 | `invulnerable-end-crystals` | exploit |  | `true` | `true` | `false` | `true` | `false` | `false` | End crystals can be made invulnerable. Environment: `SOULSHALE_EXPLOITS__INVULNERABLE_END_CRYSTALS`. |
+
+#### `[writing]`
+
+| Key | Kind | Restart | `vanilla` | `technical` | `paper` | `spigot` | `performance` | `crowd` | Description |
+|---|---|---|---|---|---|---|---|---|---|
+| `book-page-max-bytes` | security |  | `0` | `0` | `2560` | `2560` | `2560` | `2560` | Most bytes (UTF-8) of one page a player saves in a writable book; a longer page refuses the whole edit. Integer from 0 to 1048576. Environment: `SOULSHALE_WRITING__BOOK_PAGE_MAX_BYTES`. |
+| `book-max-bytes` | security |  | `0` | `0` | `102400` | `102400` | `102400` | `102400` | Most bytes (UTF-8) of all pages of a book a player saves or signs; more refuses the edit. Integer from 0 to 16777216. Environment: `SOULSHALE_WRITING__BOOK_MAX_BYTES`. |
+| `sign-line-max-length` | security |  | `0` | `0` | `80` | `80` | `80` | `80` | Most characters of one sign line a player writes; longer lines are cut. Integer from 0 to 384. Environment: `SOULSHALE_WRITING__SIGN_LINE_MAX_LENGTH`. |
+
+#### `[performance.structure-searches]`
+
+| Key | Kind | Restart | `vanilla` | `technical` | `paper` | `spigot` | `performance` | `crowd` | Description |
+|---|---|---|---|---|---|---|---|---|---|
+| `treasure-maps` | setting |  | `true` | `true` | `true` | `true` | `true` | `true` | Exploration maps of loot tables and cartographers search their structure; `false` skips the search and the maps stay as when no structure is found. Environment: `SOULSHALE_PERFORMANCE__STRUCTURE_SEARCHES__TREASURE_MAPS`. |
+| `trade-maps-find-discovered` | performance |  | `false` | `false` | `false` | `false` | `false` | `false` | Cartographer maps may lead to structures other maps already lead to, so the search ends at the nearest one instead of searching on (Paper's `find-already-discovered.villager-trade`). Environment: `SOULSHALE_PERFORMANCE__STRUCTURE_SEARCHES__TRADE_MAPS_FIND_DISCOVERED`. |
+| `loot-maps-find-discovered` | performance |  | `"vanilla"` | `"vanilla"` | `"vanilla"` | `"vanilla"` | `"vanilla"` | `"vanilla"` | The same for maps of loot tables; "vanilla" follows the table's `skip_existing_chunks` (Paper's `find-already-discovered.loot-tables`). Also accepts `"vanilla"`. Environment: `SOULSHALE_PERFORMANCE__STRUCTURE_SEARCHES__LOOT_MAPS_FIND_DISCOVERED`. |
+| `dolphin-treasure-search` | setting |  | `true` | `true` | `true` | `true` | `true` | `true` | Dolphins fed with fish search the nearest treasure structure; `false` skips it. Environment: `SOULSHALE_PERFORMANCE__STRUCTURE_SEARCHES__DOLPHIN_TREASURE_SEARCH`. |
 
 #### `[performance.distances]`
 
@@ -402,6 +503,7 @@ view-distance = 8
 | `generator` | setting | yes | `""` | `""` | `""` | `""` | `""` | `""` | A named plugin generator for this world: `plugin:<name>[:<id>]` (registered by a native plugin) or `bukkit:<Plugin>[:<id>]` (a Bukkit plugin's `getDefaultWorldGenerator`, like `worlds.<name>.generator` of bukkit.yml); the id is passed to the plugin. Empty: the server's generator (`level-type`, an extra world's `generator`). A world whose plugin generator is missing does not start; it is never generated with another generator. Environment: `SOULSHALE_GENERATION__GENERATOR`. |
 | `engine` | performance | yes | `"exact"` | `"exact"` | `"exact"` | `"exact"` | `"exact"` | `"exact"` | How the built-in generator computes new chunks: "exact" is Vanilla's terrain bit for bit (the only engine so far). Values: `"exact"`. Environment: `SOULSHALE_GENERATION__ENGINE`. |
 | `switch` | setting | yes | `false` | `false` | `false` | `false` | `false` | `false` | Lets an existing world take a changed `generator` or `engine`: new chunks come from the new one, and the terrain does not fit at the border to the chunks generated before (steps, cut caves). Off keeps what the world was created with and logs the difference. Environment: `SOULSHALE_GENERATION__SWITCH`. |
+| `feature-seed` | setting | yes | `0` | `0` | `0` | `0` | `0` | `0` | A secret seed for the features (ores, trees, lakes, ...) instead of the world seed, so their places cannot be computed from it (like Paper's `feature-seeds`). 0 uses the world seed like Vanilla. Environment: `SOULSHALE_GENERATION__FEATURE_SEED`. |
 
 #### `[performance.chunks]`
 
@@ -410,6 +512,7 @@ view-distance = 8
 | `unload-delay` | performance |  | `100` | `100` | `100` | `100` | `40` | `40` | Ticks a chunk stays loaded after no player or ticket needs it, so walking back does not load it again. Integer from 0 to 6000. Environment: `SOULSHALE_PERFORMANCE__CHUNKS__UNLOAD_DELAY`. |
 | `max-jobs` | performance |  | `64` | `64` | `64` | `64` | `64` | `64` | Background chunk jobs (loads, generation steps, light) in flight per world. Higher values load faster with many players at the cost of memory for queued work. Integer from 1 to 4096. Environment: `SOULSHALE_PERFORMANCE__CHUNKS__MAX_JOBS`. |
 | `fast-view-fill` | performance |  | `false` | `false` | `true` | `true` | `true` | `true` | Fills a joining player's view faster, at the pace its client asks for: the first batch goes out the moment the player is placed (Vanilla waits for the next tick), carries all ready chunks around the spawn (as Vanilla sends to an in-process client), and while no batch is unacknowledged a tick's chunks go out as several small batches, so the client's chunks-per-tick estimate settles sooner. The chunks per tick stay within the client's request. A chunk goes out once it is full, not once its neighbours are full and it ticks as in Vanilla: sooner where generating or loading is the bottleneck, at the cost of light updates following it. Deviation: the client gets chunks earlier than from Vanilla, so a block or light changed meanwhile arrives as an update instead of inside the chunk (same world). `false` (the `vanilla` and `technical` profiles) sends Vanilla's one batch per tick, 9 chunks first, from the tick after the join, each chunk once it ticks. Environment: `SOULSHALE_PERFORMANCE__CHUNKS__FAST_VIEW_FILL`. |
+| `trim-block-entities` | security |  | `false` | `false` | `true` | `true` | `true` | `true` | A chunk whose block entities hold more than 1 MiB of data (signs, shelves or pots with oversized items) goes out without the largest of it, so that the chunk packet stays small enough to send. `false` sends it whole like Vanilla, whose clients cannot read a packet that large and disconnect. Environment: `SOULSHALE_PERFORMANCE__CHUNKS__TRIM_BLOCK_ENTITIES`. |
 | `min-chunks-per-tick` | performance |  | `0` | `0` | `9` | `9` | `9` | `9` | Chunks per tick a player gets at least while chunks are ready for it, whatever its client asks for. The Vanilla client counts the time its chunks spend on the network as its own work, so behind a slow link it asks for only about a seventh of what the link carries and the view fills that much slower. The server still sends no faster than the connection drains. A slow client gets up to this many chunks per tick to process, as from Vanilla before its first answer. `0` (the `vanilla` and `technical` profiles) sends only what the client asks for. Integer from 0 to 64. Environment: `SOULSHALE_PERFORMANCE__CHUNKS__MIN_CHUNKS_PER_TICK`. |
 | `player-max-send-rate` | performance |  | `"disabled"` | `"disabled"` | `"disabled"` | `"disabled"` | `"disabled"` | `"disabled"` | Most chunks per second sent to a player whose view moves (it crossed a chunk border in the last 2 seconds without a teleport), like Paper's `player-max-chunk-send-rate`; a joining, teleported or standing player gets its view at full speed. Deviation: a player flying faster than the limit carries meets the edge of its chunks sooner and waits there. "disabled" (every profile) = Vanilla. Integer from 1 to 10000. Also accepts `"disabled"`. Environment: `SOULSHALE_PERFORMANCE__CHUNKS__PLAYER_MAX_SEND_RATE`. |
 | `player-max-load-rate` | performance |  | `"disabled"` | `"disabled"` | `"disabled"` | `"disabled"` | `"disabled"` | `"disabled"` | Most chunks per second a moving player's view may newly load or generate, like Paper's `player-max-chunk-load-rate`: the player's load and simulation tickets follow it one chunk at a time, each step once the chunks entering its loaded area fit into the rate (up to one second of it kept); a joining or teleported player loads at once. Deviation: a player flying faster than the limit carries waits at the edge of its loaded chunks, new chunks appear row by row at that edge instead of nearest first, and the chunks behind the player stay loaded and ticking a moment longer. "disabled" (every profile) = Vanilla. Integer from 1 to 10000. Also accepts `"disabled"`. Environment: `SOULSHALE_PERFORMANCE__CHUNKS__PLAYER_MAX_LOAD_RATE`. |
@@ -423,7 +526,7 @@ view-distance = 8
 
 | Key | Kind | Restart | `vanilla` | `technical` | `paper` | `spigot` | `performance` | `crowd` | Description |
 |---|---|---|---|---|---|---|---|---|---|
-| `enabled` | performance |  | `false` | `false` | `false` | `false` | `true` | `true` | Turns the tile region mode on: natural mob spawning and random ticks of a world are worked out per tile (a fixed square of chunks) on several cores. Faster when players are spread out; no gain for a crowd in one place. Deviation: these phases draw their random numbers per tile, so a seeded world differs from Vanilla (same rates), and a player's mob cap can be exceeded by one tick's spawns at a tile border. On in the performance profile; `false` keeps Vanilla's exact serial order at no cost. Environment: `SOULSHALE_PERFORMANCE__REGION_THREADING__ENABLED`. |
+| `enabled` | performance |  | `false` | `false` | `true` | `false` | `true` | `true` | Turns the tile region mode on: natural mob spawning and random ticks of a world are worked out per tile (a fixed square of chunks) on several cores. Faster when players are spread out; no gain for a crowd in one place or on one core, where the world ticks in Vanilla's exact order. Deviation: these phases draw their random numbers per tile, so a seeded world gets other spawn and random tick positions than Vanilla (same rates); each tile fills only its share of a player's room below the mob cap (by the player's spawning chunks in the tile, in lots of 4 mobs), so the cap can be exceeded by one pack per tile with a share instead of one pack, and what a tile's share finds no place for this tick spawns in the next ticks. On in the paper, performance and crowd profiles; `false` (vanilla, technical, spigot) keeps Vanilla's exact serial order at no cost. A `soulshale.toml` that sets the key keeps its value. Environment: `SOULSHALE_PERFORMANCE__REGION_THREADING__ENABLED`. |
 | `tile-size` | performance |  | `16` | `16` | `16` | `16` | `16` | `16` | Edge of a tile in chunks. Smaller tiles balance better over the cores, larger ones cost less bookkeeping. Integer from 8 to 32. Environment: `SOULSHALE_PERFORMANCE__REGION_THREADING__TILE_SIZE`. |
 
 #### `[performance.simulation]`
@@ -498,7 +601,7 @@ view-distance = 8
 | `despawn-ticks` | performance |  | `6000` | `6000` | `6000` | `6000` | `6000` | `6000` | Ticks an item lies on the ground before it despawns. Lower values keep fewer item entities around on busy servers. Integer from 20 to 32766. Environment: `SOULSHALE_PERFORMANCE__ITEMS__DESPAWN_TICKS`. |
 | `merge-radius` | performance |  | `0.5` | `0.5` | `0.5` | `0.5` | `2.5` | `2.5` | Horizontal radius in blocks within which equal item stacks merge into one entity (vertically the radius minus 0.5). Fewer item entities to tick, track and send near farms and mob grinders. Deviation: with more than Vanilla's 0.5, items lying apart jump together into one stack. Number from 0.5 to 16. Environment: `SOULSHALE_PERFORMANCE__ITEMS__MERGE_RADIUS`. |
 | `xp-merge-radius` | performance |  | `0.5` | `0.5` | `0.5` | `0.5` | `3.0` | `3.0` | Radius in blocks within which experience orbs of the same value merge (Vanilla's scan every 20 ticks). Fewer orb entities after mob grinders. Deviation: with more than Vanilla's 0.5, orbs lying apart merge and fly to the player as one. Number from 0.5 to 16. Environment: `SOULSHALE_PERFORMANCE__ITEMS__XP_MERGE_RADIUS`. |
-| `arrow-despawn-ticks` | performance |  | `1200` | `1200` | `1200` | `1200` | `300` | `300` | Ticks an arrow stuck in a block stays before it despawns. Fewer arrow entities on PvP servers and around skeletons. Deviation: arrows vanish earlier than Vanilla's 60 seconds. Integer from 20 to 1200. Environment: `SOULSHALE_PERFORMANCE__ITEMS__ARROW_DESPAWN_TICKS`. |
+| `arrow-despawn-ticks` | performance |  | `1200` | `1200` | `1200` | `1200` | `300` | `300` | Ticks an arrow stuck in a block stays before it despawns. Fewer arrow entities on player-versus-player servers and around skeletons. Deviation: arrows vanish earlier than Vanilla's 60 seconds. Integer from 20 to 1200. Environment: `SOULSHALE_PERFORMANCE__ITEMS__ARROW_DESPAWN_TICKS`. |
 | `idle-interval` | performance |  | `1` | `1` | `1` | `1` | `4` | `4` | Items lying still on the ground (not moving, not burning, not in a fluid) run their movement, fluid and fire checks only every this many ticks; in between they only age, so they despawn and can be picked up at Vanilla's times, and merging keeps Vanilla's rhythm. Deviation: an item falls up to this many ticks late when the block below it goes, and notices fire or lava that late. 1 = Vanilla. Integer from 1 to 20. Environment: `SOULSHALE_PERFORMANCE__ITEMS__IDLE_INTERVAL`. |
 
 #### `[performance.spawning]`
@@ -520,6 +623,7 @@ view-distance = 8
 | `water-creature-cap` | gameplay |  | `"vanilla"` | `"vanilla"` | `"vanilla"` | `"vanilla"` | `"vanilla"` | `"vanilla"` | Mob cap of squids and dolphins (`water_creature`, Vanilla 5). Integer from 0 to 1000. Also accepts `"vanilla"`. Environment: `SOULSHALE_PERFORMANCE__SPAWNING__WATER_CREATURE_CAP`. |
 | `water-ambient-cap` | gameplay |  | `"vanilla"` | `"vanilla"` | `"vanilla"` | `"vanilla"` | `10` | `10` | Mob cap of fish (`water_ambient`, Vanilla 20). Integer from 0 to 1000. Also accepts `"vanilla"`. Environment: `SOULSHALE_PERFORMANCE__SPAWNING__WATER_AMBIENT_CAP`. |
 | `fast-player-speed` | performance |  | `"disabled"` | `"disabled"` | `16` | `"disabled"` | `16` | `16` | Players moving faster than this many blocks per second (horizontally, averaged over about a second; teleports do not count) do not make the chunks around them spawn mobs naturally, so fast flight (elytra, creative flight, boats on ice) does not pay for spawn attempts in chunks the player leaves again within moments. The animals of newly generated chunks still appear. Deviation: no natural spawns (and no thunder and inhabited time) in chunks near only fast players; spawning resumes about 10 seconds after the player slowed down (short waits and turns keep a flyer fast). "disabled" = Vanilla. Integer from 1 to 1000. Also accepts `"disabled"`. Environment: `SOULSHALE_PERFORMANCE__SPAWNING__FAST_PLAYER_SPEED`. |
+| `skip-out-of-reach` | performance |  | `false` | `false` | `true` | `false` | `true` | `true` | Skips the natural spawn attempts of a chunk when no player is within the despawn distance of any position they can reach (players flying high above the terrain): nearly all such attempts fail, but they cost a lot with many spread-out players. Deviation: the skipped attempts draw no random numbers, so a seeded world spawns other mobs than Vanilla; animals and ocelots, which Vanilla rarely places that far from players, do not spawn there. Environment: `SOULSHALE_PERFORMANCE__SPAWNING__SKIP_OUT_OF_REACH`. |
 | `hard-despawn-range` | gameplay |  | `"vanilla"` | `"vanilla"` | `"vanilla"` | `"vanilla"` | `96` | `96` | Blocks from the nearest player beyond which a mob that may despawn is removed at once, and beyond which no mob spawns (Vanilla 128, fish 64). Fewer far mobs to tick. Deviation: mobs disappear closer to players. Integer from 8 to 512. Also accepts `"vanilla"`. Environment: `SOULSHALE_PERFORMANCE__SPAWNING__HARD_DESPAWN_RANGE`. |
 | `soft-despawn-range` | gameplay |  | `"vanilla"` | `"vanilla"` | `"vanilla"` | `"vanilla"` | `"vanilla"` | `"vanilla"` | Blocks from the nearest player beyond which an idle mob may despawn by chance (Vanilla 32). Integer from 8 to 512. Also accepts `"vanilla"`. Environment: `SOULSHALE_PERFORMANCE__SPAWNING__SOFT_DESPAWN_RANGE`. |
 
@@ -537,7 +641,7 @@ view-distance = 8
 | `tick-millis` | performance |  | `"disabled"` | `"disabled"` | `"disabled"` | `"disabled"` | `45` | `45` | Smoothed world tick time in milliseconds above which the regulator sheds load. Integer from 1 to 1000. Also accepts `"disabled"`. Environment: `SOULSHALE_PERFORMANCE__OVERLOAD__TICK_MILLIS`. |
 | `recover-percent` | performance |  | `70` | `70` | `70` | `70` | `70` | `70` | Share of `tick-millis` in percent below which the regulator gives load back. Integer from 10 to 95. Environment: `SOULSHALE_PERFORMANCE__OVERLOAD__RECOVER_PERCENT`. |
 | `step-seconds` | performance |  | `5` | `5` | `5` | `5` | `5` | `5` | Seconds between two levels of the regulator. Integer from 1 to 600. Environment: `SOULSHALE_PERFORMANCE__OVERLOAD__STEP_SECONDS`. |
-| `load-rate-divisor` | performance |  | `2` | `2` | `2` | `2` | `2` | `2` | Divisor of the players' chunk load rate (`performance.chunks.player-max-load-rate`, when limited) under overload, the first step: new chunks are loaded and generated more slowly; 1 = no step. Integer from 1 to 100. Environment: `SOULSHALE_PERFORMANCE__OVERLOAD__LOAD_RATE_DIVISOR`. |
+| `load-rate-divisor` | performance |  | `2` | `2` | `2` | `2` | `2` | `2` | Divisor of the players' chunk load rate (`performance.chunks.player-max-load-rate`; when it is disabled, of 100 chunks per second) under overload, the first step: new chunks are loaded and generated more slowly; 1 = no step. Integer from 1 to 100. Environment: `SOULSHALE_PERFORMANCE__OVERLOAD__LOAD_RATE_DIVISOR`. |
 | `spawn-interval-scale` | performance |  | `4` | `4` | `4` | `4` | `4` | `4` | Factor on the natural spawn intervals under overload; 1 = no step. Integer from 1 to 100. Environment: `SOULSHALE_PERFORMANCE__OVERLOAD__SPAWN_INTERVAL_SCALE`. |
 | `pause-wake-ups` | performance |  | `true` | `true` | `true` | `true` | `true` | `true` | Under overload, inactive mobs are not woken up; false = no step. Environment: `SOULSHALE_PERFORMANCE__OVERLOAD__PAUSE_WAKE_UPS`. |
 | `path-budget-divisor` | performance |  | `2` | `2` | `2` | `2` | `2` | `2` | Divisor of the path finding budget under overload; 1 = no step. Integer from 1 to 100. Environment: `SOULSHALE_PERFORMANCE__OVERLOAD__PATH_BUDGET_DIVISOR`. |
@@ -558,6 +662,13 @@ view-distance = 8
 |---|---|---|---|---|---|---|---|---|---|
 | `fast-break-check` | fix |  | `false` | `false` | `true` | `true` | `true` | `true` | Validates "stop digging" against the server's own break progress: the time since the player started digging, the tool, Haste and Mining Fatigue, being in water and on the ground. Vanilla breaks a block whose progress falls short on the next tick once the player has been online for a while (it takes the start tick as the time spent), so a client that starts and at once stops digging breaks any block. On, a stop with too little progress waits for the progress to complete like a legit dig with latency and is rejected (the block is sent again, nothing drops) when it does not complete within the dig time seen so far plus one second. Instant mining, creative and normal digging with lag are not affected. Environment: `SOULSHALE_ANTICHEAT__DIGGING__FAST_BREAK_CHECK`. |
 
+#### `[anticheat.interaction]`
+
+| Key | Kind | Restart | `vanilla` | `technical` | `paper` | `spigot` | `performance` | `crowd` | Description |
+|---|---|---|---|---|---|---|---|---|---|
+| `immobile-check` | fix |  | `false` | `false` | `true` | `true` | `true` | `true` | Ignores digging, placing, using items, interacting with entities, dropping and menu clicks of a dead player on the death screen or a sleeping player, like Paper. Vanilla handles them, so a client that does not respawn can still act. Environment: `SOULSHALE_ANTICHEAT__INTERACTION__IMMOBILE_CHECK`. |
+| `throttle` | fix |  | `false` | `false` | `true` | `true` | `true` | `true` | Ignores more than four item uses (placing blocks included) within 30 ms and disconnects a player that drops items more than 20 times in one tick, like Paper. Vanilla accepts as many as the per-tick packet limit lets through. Environment: `SOULSHALE_ANTICHEAT__INTERACTION__THROTTLE`. |
+
 #### `[anticheat.anti-xray]`
 
 | Key | Kind | Restart | `vanilla` | `technical` | `paper` | `spigot` | `performance` | `crowd` | Description |
@@ -567,6 +678,13 @@ view-distance = 8
 | `replacement-blocks` | limit |  | `["minecraft:stone", "minecraft:deepslate", "minecraft:oak_planks", "minecraft:netherrack", "minecraft:end_stone"]` | `["minecraft:stone", "minecraft:deepslate", "minecraft:oak_planks", "minecraft:netherrack", "minecraft:end_stone"]` | `["minecraft:stone", "minecraft:deepslate", "minecraft:oak_planks", "minecraft:netherrack", "minecraft:end_stone"]` | `["minecraft:stone", "minecraft:deepslate", "minecraft:oak_planks", "minecraft:netherrack", "minecraft:end_stone"]` | `["minecraft:stone", "minecraft:deepslate", "minecraft:oak_planks", "minecraft:netherrack", "minecraft:end_stone"]` | `["minecraft:stone", "minecraft:deepslate", "minecraft:oak_planks", "minecraft:netherrack", "minecraft:end_stone"]` | Blocks that "obfuscate" also replaces with random hidden blocks (block ids). Environment: `SOULSHALE_ANTICHEAT__ANTI_XRAY__REPLACEMENT_BLOCKS`. |
 | `max-block-height` | limit |  | `64` | `64` | `64` | `64` | `64` | `64` | Blocks at and above this height are always sent as they are. Integer from -2048 to 2048. Environment: `SOULSHALE_ANTICHEAT__ANTI_XRAY__MAX_BLOCK_HEIGHT`. |
 | `update-radius` | limit |  | `2` | `2` | `2` | `2` | `2` | `2` | Distance in blocks around a changed block (mined, exploded, moved) within which hidden blocks are sent with their real state. Integer from 1 to 4. Environment: `SOULSHALE_ANTICHEAT__ANTI_XRAY__UPDATE_RADIUS`. |
+
+#### `[anticheat.obfuscation.items]`
+
+| Key | Kind | Restart | `vanilla` | `technical` | `paper` | `spigot` | `performance` | `crowd` | Description |
+|---|---|---|---|---|---|---|---|---|---|
+| `hide-durability` | limit |  | `false` | `false` | `false` | `false` | `false` | `false` | Equipment and dropped items show full durability. Environment: `SOULSHALE_ANTICHEAT__OBFUSCATION__ITEMS__HIDE_DURABILITY`. |
+| `hide-item-meta` | limit |  | `false` | `false` | `false` | `false` | `false` | `false` | Equipment and dropped items keep only what changes their look (dyes, armour trims, banner patterns, heads, models, an enchantment glint); names, lore, enchantments, contents and other data are left out. Environment: `SOULSHALE_ANTICHEAT__OBFUSCATION__ITEMS__HIDE_ITEM_META`. |
 
 ### Extra worlds
 

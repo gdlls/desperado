@@ -821,6 +821,12 @@ pub struct MobContext {
     /// on their way (`applyEffectsFromBlocks`).
     pub movements: Vec<crate::survival::inside::Movement>,
     pub actions: Vec<WorldAction>,
+    /// The mobs that asked to change blocks this tick, for the block log (only while it
+    /// records): position and entity type.
+    pub block_causes: Vec<(
+        soulshale_base::BlockPos,
+        soulshale_data::entity::EntityTypeId,
+    )>,
     pub env: Environment,
     pub settings: MobSettings,
     /// Path nodes left this tick (`u64::MAX` = unlimited).

@@ -328,10 +328,10 @@ fn open_vlp(dir: &Path, path: &Path) -> Result<Package, String> {
     })
 }
 
-/// The cache directory of the plugin folder `dir`: `.cache`, only accessible to the server's
-/// user on Unix.
-fn cache_dir(dir: &Path) -> Result<PathBuf, String> {
-    let cache = dir.join(".cache");
+/// A directory of the plugin folder `dir` that holds libraries to load (`.cache`, `.dev`), only
+/// accessible to the server's user on Unix.
+pub(crate) fn private_dir(dir: &Path, name: &str) -> Result<PathBuf, String> {
+    let cache = dir.join(name);
     fs::create_dir_all(&cache).map_err(|e| format!("{}: {e}", cache.display()))?;
     #[cfg(unix)]
     {
@@ -353,7 +353,7 @@ pub(crate) fn stage(
     sha256: &str,
 ) -> Result<PathBuf, String> {
     debug_assert!(valid_id(id) && !file.contains(['/', '\\']));
-    let cache = cache_dir(dir)?;
+    let cache = private_dir(dir, ".cache")?;
     let name = format!("{id}-{sha256}-{file}");
     let library = cache.join(&name);
     if sha256_file(&library).ok().as_deref() != Some(sha256) {

@@ -44,7 +44,8 @@
 //!   (blocks, positions) goes through it and only works on the owner of that world; everything
 //!   else is on [`Server`], which may be used from any thread and kept.
 //! - **Panics** are contained: every entry point catches them. A plugin that panics in a handler
-//!   is disabled and the server keeps running; a panicking provider stops the server in order.
+//!   is disabled and the server keeps running; a panicking provider stops the server in order,
+//!   except a world generator, which stops only its world's generation.
 //!   Plugins must be built with `panic = "unwind"` (the default); the host refuses others.
 //! - **Identity**: players and entities are identified by [`Uuid`], worlds by [`World`],
 //!   blocks by their state text (`minecraft:oak_log[axis=y]`), never by numeric protocol ids,

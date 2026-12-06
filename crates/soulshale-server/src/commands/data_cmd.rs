@@ -231,6 +231,18 @@ pub(crate) fn run_data(
             values.iter_mut().for_each(Tag::positive_zeros);
             let path = path_arg(args, "targetPath")?;
             let mut root = Tag::Compound(accessor.take(env)?);
+            if let Some(limit) = data_limit(env, &values, &root) {
+                let Tag::Compound(c) = root else {
+                    return Err(error("commands.data.merge.failed", vec![]));
+                };
+                accessor.restore(env, c);
+                return Err(CommandError::new(
+                    "%s",
+                    vec![ErrArg::Component(Box::new(Component::text(format!(
+                        "The target would hold more than {limit} bytes (commands.max-data-bytes)"
+                    ))))],
+                ));
+            }
             let result = (|| -> Result<usize, CommandError> {
                 Ok(match op {
                     ModifyOp::Insert => {
@@ -265,6 +277,24 @@ pub(crate) fn run_data(
             Ok(len_int(result))
         }
     }
+}
+
+/// Values smaller than this are added without a size check: only large values (data copied
+/// into itself) can make a target grow fast.
+const CHECKED_VALUE_BYTES: usize = 1024;
+
+/// `commands.max-data-bytes`: the limit, when adding `values` to `root` would exceed it.
+fn data_limit(env: &Env<'_>, values: &[Tag], root: &Tag) -> Option<usize> {
+    let limit = env.global.chat.max_data_bytes;
+    if limit == 0 {
+        return None;
+    }
+    let added = values
+        .iter()
+        .map(nbt_ops::approx_bytes)
+        .fold(0usize, usize::saturating_add);
+    (added >= CHECKED_VALUE_BYTES && nbt_ops::approx_bytes(root).saturating_add(added) > limit)
+        .then_some(limit)
 }
 
 fn len_int(n: usize) -> i32 {

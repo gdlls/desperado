@@ -580,7 +580,7 @@ fn pickable(
 ) -> bool {
     use soulshale_data::entity::ids;
     if let Some(p) = level.entities.player(id) {
-        return p.game_mode != GameMode::Spectator && !p.survival.is_dead_or_dying();
+        return !p.unseen() && !p.survival.is_dead_or_dying();
     }
     if let Some(m) = level.entities.mob(id) {
         return m.is_alive();
@@ -737,6 +737,8 @@ fn consume(
             crate::hooks::HookWorld {
                 level: env.hook_world.level,
                 entities: Some(ents),
+                player: None,
+                attributes: None,
             },
             soulshale_abi::event::PLAYER_ITEM_CONSUME,
             uuid,
@@ -1279,6 +1281,8 @@ fn food_event(
     let world = crate::hooks::HookWorld {
         level: env.hook_world.level,
         entities: Some(ents),
+        player: None,
+        attributes: None,
     };
     let new = old.saturating_add(food.nutrition);
     let level = crate::hook_events::food_level(env.hooks, world, uuid, new, Some(stack))?;
@@ -1415,6 +1419,30 @@ fn shoot_bow(
     {
         s.shrink(ammo_count);
     }
+}
+
+/// Runs `f` with the hotbar slot of `held` selected when its hand is the main hand: a use
+/// queued for the world acts on the stack the client used, even after a later hotbar change
+/// of the tick.
+pub fn with_selected<R>(
+    ents: &mut Entities,
+    player: EntityId,
+    held: Option<(Hand, usize)>,
+    f: impl FnOnce(&mut Entities) -> R,
+) -> R {
+    let selected = |ents: &mut Entities, to: usize| {
+        ents.player_mut(player)
+            .map(|p| std::mem::replace(&mut p.inventory.selected, to))
+    };
+    let before = match held {
+        Some((Hand::MainHand, slot)) => selected(ents, slot).filter(|&b| b != slot),
+        _ => None,
+    };
+    let r = f(ents);
+    if let Some(b) = before {
+        selected(ents, b);
+    }
+    r
 }
 
 #[cfg(test)]

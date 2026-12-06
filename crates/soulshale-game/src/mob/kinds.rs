@@ -695,6 +695,11 @@ pub fn dimensions(kind: EntityTypeId, baby: bool) -> Dimensions {
 
 /// `getWalkTargetValue(pos)` of a kind.
 pub fn walk_target_value(kind: Kind, level: &Level, env: &Environment, pos: BlockPos) -> f64 {
+    // `Enderman.getWalkTargetValue`: 0 at any light, so it spawns (`checkSpawnRules`) and
+    // strolls on the End's sky-lit surface (#696).
+    if kind == Kind::Enderman {
+        return 0.0;
+    }
     fam::walk_target_value(kind, level, env, pos)
 }
 
@@ -1172,10 +1177,18 @@ pub fn set_swell_dir(t: &mut Tick<'_, '_>, dir: i32) {
     }
 }
 
-/// `EnderMan.setBeingStaredAt` / the creepy flag (open mouth).
+/// `DATA_CREEPY` of the ticking enderman (open mouth, screaming).
 pub fn set_creepy(t: &mut Tick<'_, '_>, on: bool) {
     if classic::enderman(t.mob_ref()).creepy != on {
         classic::enderman_mut(t.mob()).creepy = on;
+        t.core_mut().mark_data_dirty();
+    }
+}
+
+/// `EnderMan.setBeingStaredAt` / `DATA_STARED_AT` of the ticking enderman.
+pub fn set_stared_at(t: &mut Tick<'_, '_>, on: bool) {
+    if classic::enderman(t.mob_ref()).stared_at != on {
+        classic::enderman_mut(t.mob()).stared_at = on;
         t.core_mut().mark_data_dirty();
     }
 }

@@ -441,7 +441,7 @@ fn can_land_on_shoulder(t: &Tick<'_, '_>) -> bool {
     let Some(p) = t.ents.player(owner) else {
         return false;
     };
-    let can_be_sat_on = p.game_mode != soulshale_config::GameMode::Spectator
+    let can_be_sat_on = !p.unseen()
         && !p.survival.flying
         && !p.survival.fluids.in_water()
         && !p.survival.in_powder_snow;

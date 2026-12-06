@@ -124,6 +124,7 @@ impl GameWorld {
             allow_flight: true,
             may_fly: false,
             chunks: None,
+            sleeping: false,
         };
         let ids: Vec<EntityId> = self.clients.iter().map(|c| c.id).collect();
         let mut players = std::mem::take(&mut self.level.entities.players);
@@ -193,6 +194,7 @@ impl GameWorld {
                     stats: Some(&mut player.stats),
                     advancements: Some(&mut player.advancements),
                     cooldowns: Some(&mut player.survival.cooldowns),
+                    attributes: None,
                 };
                 let handled = player.connection.handle_packets(
                     &mut state,
@@ -203,6 +205,7 @@ impl GameWorld {
                         ),
                         no_physics: player.game_mode == GameMode::Spectator,
                         dims,
+                        sleeping: player.survival.sleeping_pos.is_some(),
                         ..ctx
                     },
                     ChatContext {
@@ -214,10 +217,10 @@ impl GameWorld {
                     usize::MAX,
                 );
                 let actor = play.actor;
-                for drop in drops {
+                for (i, drop) in drops.into_iter().enumerate() {
                     soulshale_game::player::play::throw_item(
                         &mut world,
-                        &actor,
+                        &player.connection.drop_actor(&actor, i),
                         drop,
                         &mut player.survival.own_random,
                     );
@@ -330,6 +333,7 @@ impl GameWorld {
     /// The game events of the players (steps, item use) at the level.
     fn post_player_game_events(&mut self) {
         let mut pending = Vec::new();
+        let mut actions = Vec::new();
         for (id, p) in self.level.entities.players.iter_mut() {
             pending.extend(
                 p.survival
@@ -337,6 +341,20 @@ impl GameWorld {
                     .drain(..)
                     .map(|(event, pos, affected)| (id, event, pos, affected)),
             );
+            actions.extend(p.take_world_actions().map(|a| (id, a)));
+        }
+        // The players' contact with blocks of the accepted moves (trampled farmland and the
+        // drops of its crop) right after the moves, as the server does: in Vanilla they happen
+        // while the move packet is handled, before the entities tick.
+        for (id, action) in actions {
+            match action {
+                soulshale_game::mob::WorldAction::DestroyBlock(pos, _)
+                    if !self.level.may_interact(id, pos) => {}
+                soulshale_game::mob::WorldAction::Level(action) => action.apply(&mut self.level),
+                other => {
+                    other.apply_to_level(&mut self.level);
+                }
+            }
         }
         for (id, event, pos, affected) in pending {
             let context = soulshale_game::level::game_event::GameEventContext {
@@ -408,13 +426,16 @@ impl GameWorld {
                     stats: Some(&mut player.stats),
                     advancements: Some(&mut player.advancements),
                     cooldowns: Some(&mut player.survival.cooldowns),
+                    attributes: None,
                 };
                 player.connection.play.tick(&mut play, &NoSink);
             }
-            // `Player.aiStep` → `touch`: item entities in the box grown by (1, 0.5, 1).
+            // `Player.aiStep` → `touch`: item entities in the box grown by (1, 0.5, 1), where
+            // the player's server-side travel took it (like `WorldPlayers::tick_connections`).
             if player.game_mode != soulshale_config::GameMode::Spectator {
                 let Entities { store, items, .. } = &mut self.level.entities;
-                let reach = aabb.inflate(1.0, 0.5, 1.0);
+                let step = player.survival.server_step;
+                let reach = aabb.offset(step.x, step.y, step.z).inflate(1.0, 0.5, 1.0);
                 let mut near = Vec::new();
                 store.for_each_non_player_in(&reach, |e| near.push(e));
                 let infinite = player.game_mode == soulshale_config::GameMode::Creative;

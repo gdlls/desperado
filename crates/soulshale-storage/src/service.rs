@@ -22,6 +22,7 @@
 
 use std::collections::BinaryHeap;
 use std::io;
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
@@ -40,6 +41,7 @@ use crate::region::{self, RegionFile};
 use crate::vwr::VwrFile;
 use read_cache::ReadCache;
 
+mod compact;
 mod read_cache;
 
 /// Shards of the file table of one dimension.
@@ -227,18 +229,32 @@ fn worker_loop(pool: &PoolInner) {
             }
         };
         idled = false;
-        match job.work {
-            Work::File(store, key) => store.run_file(key),
+        // A panicking job must not end the IO thread; a commit still gets its answer.
+        let outcome = match job.work {
+            Work::File(store, key) => catch_unwind(AssertUnwindSafe(|| store.run_file(key))),
             Work::Commit {
                 store,
                 round,
                 to,
                 upto,
             } => {
-                let result = store.run_commit(upto);
-                to.post_commit(round, result);
+                let (answer, outcome) =
+                    match catch_unwind(AssertUnwindSafe(|| store.run_commit(upto))) {
+                        Ok(result) => (result, Ok(())),
+                        Err(payload) => (Err(io::Error::other("the commit failed")), Err(payload)),
+                    };
+                to.post_commit(round, answer);
+                outcome
             }
-            Work::Release(store) => store.release_memory(),
+            Work::Release(store) => catch_unwind(AssertUnwindSafe(|| store.release_memory())),
+        };
+        if let Err(payload) = outcome {
+            let message = payload
+                .downcast_ref::<&str>()
+                .map(|s| (*s).to_owned())
+                .or_else(|| payload.downcast_ref::<String>().cloned())
+                .unwrap_or_default();
+            log::error!("A storage IO job failed: {message}");
         }
     }
 }
@@ -756,7 +772,14 @@ impl StoreInner {
                 if create && let Some(dir) = path.parent() {
                     let _ = std::fs::create_dir_all(dir);
                 }
-                OpenFile::open(self.format, &path, create)
+                OpenFile::open(self.format, &path, create).map(|mut file| {
+                    if self.settings.sync
+                        && let Some(OpenFile::Anvil(region)) = &mut file
+                    {
+                        region.order_writes();
+                    }
+                    file
+                })
             }
         };
         let (mut region, open_error) = match region {
@@ -1221,6 +1244,10 @@ impl ChunkStore for RegionStore {
         self.inner
             .pool
             .push(Priority::Background, Work::Release(Arc::clone(&self.inner)));
+    }
+
+    fn compact(&self, stream: Stream, region: (i32, i32)) -> io::Result<Option<(u64, u64)>> {
+        self.inner.compact(stream, region).map(Some)
     }
 }
 

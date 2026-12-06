@@ -665,10 +665,7 @@ pub fn anger_nearby_bees(level: &mut Level, pos: BlockPos) {
     }
     let mut players = Vec::new();
     ents.store.for_each_in(&area, true, |id| {
-        if ents
-            .player(id)
-            .is_some_and(|p| p.game_mode != soulshale_config::GameMode::Spectator)
-        {
+        if ents.player(id).is_some_and(|p| !p.unseen()) {
             players.push(id);
         }
     });

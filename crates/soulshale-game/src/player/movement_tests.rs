@@ -1,0 +1,386 @@
+//! Tests of the movement checks.
+
+#![allow(clippy::arithmetic_side_effects, reason = "tests build input by hand")]
+
+use std::cell::Cell;
+use std::sync::{Arc, Mutex};
+
+use soulshale_base::BlockPos;
+use soulshale_data::block::BlockState;
+use soulshale_protocol::SharedPacket;
+use soulshale_protocol::packets::play::serverbound::{
+    MoveFlags, MovePlayerPos, MovePlayerStatusOnly,
+};
+use soulshale_protocol::sets::ServerboundPlay;
+
+use super::*;
+use crate::mob::physics::{Blocks, Stamp};
+
+/// A stone floor below y 64 and, when `wall` is set, a wall at x 2; reads are counted.
+#[derive(Default)]
+struct World {
+    wall: Cell<bool>,
+    epoch: Cell<u64>,
+    reads: Cell<usize>,
+}
+
+impl Blocks for World {
+    fn state(&self, pos: BlockPos) -> BlockState {
+        self.reads.set(self.reads.get() + 1);
+        if pos.y < 64 || (self.wall.get() && pos.x == 2) {
+            soulshale_data::block::ids::STONE.default_state()
+        } else {
+            BlockState::AIR
+        }
+    }
+
+    fn stamp(&self) -> Option<Stamp> {
+        Some(Stamp::new(self.epoch.get(), None))
+    }
+}
+
+#[derive(Default)]
+struct Sink(Mutex<Vec<Vec<u8>>>);
+
+impl PacketSink for Sink {
+    fn send_body(&self, body: Vec<u8>) -> bool {
+        self.0.lock().unwrap().push(body);
+        true
+    }
+    fn send_shared(&self, packet: &Arc<SharedPacket>) -> bool {
+        self.0.lock().unwrap().push(packet.body().to_vec());
+        true
+    }
+    fn close(&self) {}
+    fn is_closed(&self) -> bool {
+        false
+    }
+    fn latency_ms(&self) -> u32 {
+        0
+    }
+}
+
+fn rules() -> MovementRules {
+    <soulshale_config::WorldRules as soulshale_config::RuleSet>::for_profile(
+        soulshale_config::Profile::Vanilla,
+    )
+    .movement
+}
+
+fn ctx<'a>(rules: &'a MovementRules, blocks: &'a World) -> MoveContext<'a> {
+    MoveContext {
+        runs_normally: true,
+        rules,
+        no_wrong_move_check: false,
+        no_physics: false,
+        dims: soulshale_world::entity::Dimensions {
+            width: 0.6,
+            height: 1.8,
+        },
+        blocks: Some(blocks),
+        movement_check: true,
+        elytra_movement_check: true,
+        ahead: None,
+        allow_flight: true,
+        may_fly: false,
+        chunks: None,
+        sleeping: false,
+    }
+}
+
+fn walk(x: f64) -> ServerboundPlay {
+    ServerboundPlay::MovePlayerPos(MovePlayerPos {
+        x,
+        y: 64.0,
+        z: 0.5,
+        flags: MoveFlags {
+            on_ground: true,
+            horizontal_collision: false,
+        },
+    })
+}
+
+/// Two moves in one tick, a still one, then one into the wall (when it stands).
+fn packets() -> Vec<ServerboundPlay> {
+    vec![
+        walk(0.8),
+        ServerboundPlay::MovePlayerStatusOnly(MovePlayerStatusOnly {
+            flags: MoveFlags {
+                on_ground: true,
+                horizontal_collision: false,
+            },
+        }),
+        walk(1.2),
+        walk(1.9),
+    ]
+}
+
+fn start() -> (Movement, Body) {
+    let pos = Vec3::new(0.5, 64.0, 0.5);
+    let mut movement = Movement::new(pos);
+    movement.mark_client_loaded();
+    movement.tick_count = 1;
+    let body = Body {
+        pos,
+        velocity: Vec3::ZERO,
+        y_rot: 0.0,
+        x_rot: 0.0,
+        on_ground: true,
+        horizontal_collision: false,
+        fall_flying: false,
+    };
+    (movement, body)
+}
+
+/// Handles `packets`' moves (with `ahead`, if given): every body after a move, the moves
+/// taken and the packets sent.
+fn handle(
+    world: &World,
+    packets: &[ServerboundPlay],
+    ahead: Option<&MovesAhead>,
+) -> (Vec<Body>, usize, Vec<Vec<u8>>) {
+    let rules = rules();
+    let (mut movement, mut body) = start();
+    let sink = Sink::default();
+    let mut bodies = Vec::new();
+    for packet in packets {
+        let ctx = MoveContext {
+            ahead,
+            ..ctx(&rules, world)
+        };
+        let request = match packet {
+            ServerboundPlay::MovePlayerPos(p) => MoveRequest {
+                pos: Some(Vec3::new(p.x, p.y, p.z)),
+                rot: None,
+                on_ground: p.flags.on_ground,
+                horizontal_collision: p.flags.horizontal_collision,
+            },
+            ServerboundPlay::MovePlayerStatusOnly(p) => MoveRequest {
+                pos: None,
+                rot: None,
+                on_ground: p.flags.on_ground,
+                horizontal_collision: p.flags.horizontal_collision,
+            },
+            _ => unreachable!(),
+        };
+        // One position per client tick.
+        movement.client_tick_end();
+        movement
+            .handle_move(request, &mut body, ctx, &sink)
+            .unwrap();
+        bodies.push(body);
+    }
+    let sent = sink.0.into_inner().unwrap();
+    (bodies, movement.moves.len(), sent)
+}
+
+fn ahead(world: &World, packets: &[ServerboundPlay]) -> MovesAhead {
+    let rules = rules();
+    let (movement, body) = start();
+    let mut out = MovesAhead::default();
+    movement.collide_ahead(packets, &body, ctx(&rules, world), &mut out);
+    out
+}
+
+/// The moves handled with their collisions worked out ahead give the same bodies, moves
+/// and packets as handled one by one, and read no block while the blocks are unchanged.
+#[test]
+fn moves_worked_out_ahead_handle_like_serial_ones() {
+    for wall in [false, true] {
+        let world = World::default();
+        world.wall.set(wall);
+        let serial = handle(&world, &packets(), None);
+        let serial_reads = world.reads.replace(0);
+        let ahead = ahead(&world, &packets());
+        assert_eq!(ahead.len, 2);
+        world.reads.set(0);
+        let with_ahead = handle(&world, &packets(), Some(&ahead));
+        assert_eq!(serial, with_ahead, "wall {wall}");
+        // The first two moves took their answers: fewer blocks were read.
+        assert!(world.reads.get() < serial_reads, "wall {wall}");
+    }
+    // The wall turns the last move back: a teleport goes out.
+    let world = World::default();
+    world.wall.set(true);
+    assert_ne!(handle(&world, &packets(), None).2.len(), 0);
+}
+
+/// A block change between working out ahead and handling: the moves collide anew with
+/// the changed blocks, as when handled one by one.
+#[test]
+fn a_block_change_after_working_out_ahead_collides_anew() {
+    let world = World::default();
+    let packets = [walk(1.2), walk(1.9)];
+    let ahead = ahead(&world, &packets);
+    world.wall.set(true);
+    world.epoch.set(1);
+    let serial = handle(&world, &packets, None);
+    assert_eq!(serial, handle(&world, &packets, Some(&ahead)));
+    // Without the new stamp the old answers would let the player into the wall.
+    world.epoch.set(0);
+    assert_ne!(serial, handle(&world, &packets, Some(&ahead)));
+}
+
+/// #365: ten moves of fast creative flight (1.09 blocks per client tick) handled in one
+/// server tick that came 500 ms late. Vanilla counts the batch as one packet and teleports
+/// the player back ("moved too quickly"); `too-fast-lag-compensation` counts all ten as
+/// long as the client sent no more than real time allows.
+#[test]
+fn lagging_tick_counts_fast_flight_in_real_time() {
+    use soulshale_config::Profile;
+    for (profile, elapsed_ms, arrives) in [
+        (Profile::Vanilla, 500, false),
+        (Profile::Paper, 500, true),
+        (Profile::Paper, 0, false),
+    ] {
+        let rules =
+            <soulshale_config::WorldRules as soulshale_config::RuleSet>::for_profile(profile)
+                .movement;
+        let world = World::default();
+        let (mut movement, mut body) = start();
+        body.on_ground = false;
+        let sink = Sink::default();
+        movement.tick(&body);
+        movement.lag_allowance = 0;
+        movement.lag_clock = Instant::now().checked_sub(Duration::from_millis(elapsed_ms));
+        let target = |i: u32| Vec3::new(0.5 + 1.09 * f64::from(i), 64.0, 0.5);
+        for i in 1..=10 {
+            movement.client_tick_end();
+            let request = MoveRequest {
+                pos: Some(target(i)),
+                rot: None,
+                on_ground: false,
+                horizontal_collision: false,
+            };
+            let ctx = MoveContext {
+                blocks: None,
+                ..ctx(&rules, &world)
+            };
+            movement
+                .handle_move(request, &mut body, ctx, &sink)
+                .unwrap();
+        }
+        let expected = if arrives { target(10) } else { target(9) };
+        assert_eq!(body.pos, expected, "{profile:?} after {elapsed_ms} ms");
+        let sent = sink.0.into_inner().unwrap();
+        assert_eq!(
+            sent.is_empty(),
+            arrives,
+            "{profile:?} after {elapsed_ms} ms"
+        );
+    }
+}
+
+/// #621: like Vanilla, which tests the reported `yDist` kept before the move, a falling
+/// player does not float (falling into the void never kicks); rising or hovering does.
+#[test]
+fn only_moves_that_do_not_fall_float() {
+    let rules = rules();
+    let world = World::default();
+    let (mut movement, mut body) = start();
+    let sink = Sink::default();
+    for (y, floating) in [(66.0, true), (66.0, true), (65.9, false), (65.0, false)] {
+        let ctx = MoveContext {
+            allow_flight: false,
+            ..ctx(&rules, &world)
+        };
+        let request = MoveRequest {
+            pos: Some(Vec3::new(0.5, y, 0.5)),
+            rot: None,
+            on_ground: false,
+            horizontal_collision: false,
+        };
+        movement.client_tick_end();
+        movement
+            .handle_move(request, &mut body, ctx, &sink)
+            .unwrap();
+        assert_eq!(movement.floating.player, floating, "y {y}");
+    }
+}
+
+/// Serves only the chunk at its position.
+struct OnlyChunk(soulshale_base::ChunkPos);
+
+impl crate::player::chunks::ChunkSource for OnlyChunk {
+    fn chunk_packet(&self, pos: soulshale_base::ChunkPos) -> Option<Arc<SharedPacket>> {
+        (pos == self.0).then(|| Arc::new(SharedPacket::new(vec![0])))
+    }
+}
+
+/// `movement.unsent-chunk-check`: a move into a chunk the client was not sent is held
+/// (teleported back, so the client cannot fall through the missing ground) until the
+/// chunk went out; spectators are not held, and without the rule the move is accepted.
+#[test]
+fn moves_into_unsent_chunks_are_held() {
+    use crate::player::chunks::PlayerChunks;
+    use soulshale_base::ChunkPos;
+    let world = World::default();
+    let sink = Sink::default();
+    let mut chunks = PlayerChunks::new(false);
+    chunks.update_view(ChunkPos::new(0, 0), 2, &sink);
+    let walk =
+        |rules: &MovementRules, chunks: &PlayerChunks, no_physics: bool, x: f64| -> (Body, bool) {
+            let (mut movement, mut body) = start();
+            let ctx = MoveContext {
+                chunks: Some(chunks),
+                no_physics,
+                ..ctx(rules, &world)
+            };
+            let request = MoveRequest {
+                pos: Some(Vec3::new(x, 64.0, 0.5)),
+                rot: None,
+                on_ground: true,
+                horizontal_collision: false,
+            };
+            movement
+                .handle_move(request, &mut body, ctx, &sink)
+                .unwrap();
+            (body, movement.awaiting_teleport())
+        };
+    let vanilla = rules();
+    assert!(!vanilla.unsent_chunk_check, "off in the vanilla profile");
+    let paper = <soulshale_config::WorldRules as soulshale_config::RuleSet>::for_profile(
+        soulshale_config::Profile::Paper,
+    );
+    assert!(paper.movement.unsent_chunk_check, "on in the paper profile");
+    let rules = MovementRules {
+        unsent_chunk_check: true,
+        ..vanilla
+    };
+    let start = Vec3::new(0.5, 64.0, 0.5);
+    // Nothing sent yet: held, also within the player's own chunk.
+    assert_eq!(
+        walk(&rules, &chunks, false, 0.8),
+        (
+            Body {
+                pos: start,
+                ..start_body()
+            },
+            true
+        )
+    );
+    // The own chunk went out: moves in it pass, moves into the unsent neighbour are held.
+    chunks.send_next_chunks(&OnlyChunk(ChunkPos::new(0, 0)), &sink);
+    let (body, held) = walk(&rules, &chunks, false, 0.8);
+    assert!(!held);
+    assert!((body.pos.x - 0.8).abs() < 1e-9);
+    assert_eq!(walk(&rules, &chunks, false, -0.2).0.pos, start);
+    // Outside the view: held.
+    let mut far = PlayerChunks::new(false);
+    far.update_view(ChunkPos::new(40, 40), 2, &sink);
+    assert!(walk(&rules, &far, false, 0.8).1);
+    // Spectators, and the rule off: accepted.
+    assert!(!walk(&rules, &chunks, true, -0.2).1);
+    let off = MovementRules {
+        unsent_chunk_check: false,
+        ..rules.clone()
+    };
+    assert!(!walk(&off, &chunks, false, -0.2).1);
+    // A plugin's refresh of a sent chunk: the client still has it.
+    assert!(chunks.resend(ChunkPos::new(0, 0)));
+    assert!(!walk(&rules, &chunks, false, 0.8).1);
+}
+
+fn start_body() -> Body {
+    start().1
+}

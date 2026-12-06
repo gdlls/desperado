@@ -13,7 +13,11 @@
 //! its own parts, which `run_step` runs right after the built-in part of the same step (biomes,
 //! noise, surface and bedrock, carvers, and the populators on the 3×3 area of each chunk after
 //! the features). An instance without steps costs what it did before.
+//!
+//! A generator that fails stops only its world's generation ([`ChunkGenerator::failed`]); the
+//! server keeps running and lists it in [`PluginHost::generator_failures`] (#714).
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, PoisonError};
 
 use soulshale_abi::{self as abi, gen_step, status};
@@ -193,14 +197,11 @@ impl NamedGenerator {
             ));
         }
         log::info!("Plugin {} generates {}", self.plugin.id(), world.dimension);
-        PluginGenerator::create(
-            &self.host,
-            &self.plugin,
-            self.table,
-            instance,
-            world,
-            built_in,
-        )
+        let owner = Owner {
+            host: Arc::clone(&self.host),
+            generator_id: id.to_owned(),
+        };
+        PluginGenerator::create(owner, &self.plugin, self.table, instance, world, built_in)
     }
 }
 
@@ -251,8 +252,12 @@ impl ChunkGeneratorProvider for PluginGeneratorProvider {
             return self.fallback.create(world);
         }
         log::info!("Plugin {} generates {}", self.plugin.id(), world.dimension);
+        let owner = Owner {
+            host: Arc::clone(&self.host),
+            generator_id: String::new(),
+        };
         PluginGenerator::create(
-            &self.host,
+            owner,
             &self.plugin,
             self.table,
             instance,
@@ -281,9 +286,55 @@ struct Steps {
     plugin: u32,
 }
 
+/// Where a generator reports that it failed.
+struct Owner {
+    host: Arc<Inner>,
+    /// The id the world chose it with (`<generator>:<id>`), empty for a plugin's default
+    /// provider: a hosting plugin's generator names the hosted plugin first (`Iris:...`).
+    generator_id: String,
+}
+
+/// A plugin world generator that failed (#710): its world generates no new chunks until the
+/// next start (or until the world is loaded anew); saved chunks still load.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GeneratorFailure {
+    /// The plugin as `/plugins` lists it: the hosted plugin the generator id names
+    /// (`Iris` of `bukkit:Iris:...`), else the native plugin's name.
+    pub plugin: String,
+    /// The id of the native plugin that registered the generator.
+    pub host: String,
+    /// The world's dimension (`minecraft:overworld`).
+    pub world: String,
+    /// What failed and how (`a terrain step: it panicked`).
+    pub what: String,
+}
+
+impl GeneratorFailure {
+    /// The reason `/plugins` shows in the plugin's hover.
+    pub fn reason(&self) -> String {
+        format!(
+            "its world generator failed in {} ({}); that world generates no new chunks until \
+             the next start",
+            self.world, self.what
+        )
+    }
+}
+
+impl PluginHost {
+    /// The plugin world generators that failed and whose worlds are still loaded, in the
+    /// order they failed.
+    pub fn generator_failures(&self) -> Vec<GeneratorFailure> {
+        self.inner
+            .generator_failures
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+}
+
 /// The generator of one world, created by a plugin.
 struct PluginGenerator {
-    host: Arc<Inner>,
+    owner: Owner,
     plugin: Arc<Plugin>,
     table: abi::ChunkGeneratorProvider,
     instance: crate::SendPtr,
@@ -293,6 +344,8 @@ struct PluginGenerator {
     steps: Option<(Steps, abi::GeneratorStepFn)>,
     /// The world's built-in generator, for the built-in parts.
     built_in: Option<Arc<dyn ChunkGenerator>>,
+    /// The plugin failed: it is not called again and the world generates nothing more.
+    broken: AtomicBool,
 }
 
 // SAFETY: the table holds the plugin's functions and user data and the instance, which
@@ -315,7 +368,7 @@ impl PluginGenerator {
     /// The adapter of a created instance; asks it for its steps and creates the world's
     /// built-in generator when it has built-in parts.
     fn create(
-        host: &Arc<Inner>,
+        owner: Owner,
         plugin: &Arc<Plugin>,
         table: abi::ChunkGeneratorProvider,
         instance: *mut std::ffi::c_void,
@@ -323,13 +376,14 @@ impl PluginGenerator {
         built_in: &dyn ChunkGeneratorProvider,
     ) -> Result<Arc<dyn ChunkGenerator>, String> {
         let mut generator = PluginGenerator {
-            host: Arc::clone(host),
+            owner,
             plugin: Arc::clone(plugin),
             table,
             instance: crate::SendPtr(instance),
             world: world.clone(),
             steps: None,
             built_in: None,
+            broken: AtomicBool::new(false),
         };
         if let (Some(steps), Some(run)) = (table.steps, table.run_step) {
             let mut mask = abi::GenStepMask {
@@ -384,27 +438,68 @@ impl PluginGenerator {
         }
     }
 
-    /// The generator failed: the world cannot continue without it, so the server saves and
-    /// stops.
-    fn failed(&self, what: &str, s: abi::Status) {
-        let reason = format!(
-            "the chunk generator of plugin {} failed ({what}: {})",
-            self.plugin.id(),
-            if s == status::PANICKED {
-                "it panicked"
-            } else {
-                "it returned an error"
-            }
-        );
-        log::error!("{reason}; stopping the server");
-        if let Some(server) = self.host.server() {
-            server.shutdown(&reason);
+    /// The generator failed: the world cannot be generated further without it, so it stops
+    /// generating (the chunks of the failed steps are dropped, nothing incomplete is saved)
+    /// while the server and the other worlds go on; the next start tries again.
+    fn fail(&self, what: &str, s: abi::Status) {
+        if self.broken.swap(true, Ordering::AcqRel) {
+            return;
         }
+        let how = if s == status::PANICKED {
+            "it panicked"
+        } else {
+            "it returned an error"
+        };
+        log::error!(
+            "The chunk generator of plugin {} failed in world {} ({what}: {how}): the world \
+             generates no new chunks until the next start (the plugin's log above says why); \
+             saved chunks still load and the other worlds go on",
+            self.plugin.id(),
+            self.world.dimension,
+        );
+        let failure = GeneratorFailure {
+            plugin: self.blamed(),
+            host: self.plugin.id().to_owned(),
+            world: self.world.dimension.clone(),
+            what: format!("{what}: {how}"),
+        };
+        self.owner
+            .host
+            .generator_failures
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(failure);
     }
 
-    /// Calls the plugin's `generate` (`step` `None`) or `run_step` on `records`; `false` (and
-    /// the server stops) when it fails.
+    /// The plugin `/plugins` shows for this generator: the hosted plugin of the native one
+    /// whose name starts the generator id, else the native plugin.
+    fn blamed(&self) -> String {
+        let first = self.owner.generator_id.split(':').next().unwrap_or("");
+        if !first.is_empty() {
+            let hosted = self
+                .owner
+                .host
+                .hosted
+                .read()
+                .unwrap_or_else(PoisonError::into_inner);
+            let named = hosted
+                .iter()
+                .filter(|(h, _)| *h == self.plugin.local)
+                .flat_map(|(_, entries)| entries)
+                .find(|e| e.name.eq_ignore_ascii_case(first));
+            if let Some(entry) = named {
+                return entry.name.clone();
+            }
+        }
+        self.plugin.manifest.name.clone()
+    }
+
+    /// Calls the plugin's `generate` (`step` `None`) or `run_step` on `records`; `false` when
+    /// it fails or failed before (the world then generates nothing more).
     fn run(&self, step: Option<u32>, records: &[abi::GenChunk]) -> bool {
+        if self.broken.load(Ordering::Acquire) {
+            return false;
+        }
         let stride = size_of::<abi::GenChunk>();
         let s = self.plugin.call_provider(|| {
             // SAFETY: the instance comes from `create`; the records and arrays are valid for
@@ -434,7 +529,7 @@ impl PluginGenerator {
                 Some(gen_step::POPULATE) => "populators",
                 Some(_) => "a terrain step",
             };
-            self.failed(what, s);
+            self.fail(what, s);
             return false;
         }
         true
@@ -700,10 +795,24 @@ impl ChunkGenerator for PluginGenerator {
                 .is_some_and(|g| g.spawns_original_mobs()),
         }
     }
+
+    fn failed(&self) -> bool {
+        self.broken.load(Ordering::Acquire)
+    }
 }
 
 impl Drop for PluginGenerator {
     fn drop(&mut self) {
+        if *self.broken.get_mut() {
+            // The world is gone: a new generator of it starts without the failure.
+            let world = &self.world.dimension;
+            self.owner
+                .host
+                .generator_failures
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .retain(|f| f.world != *world);
+        }
         let table = &self.table;
         self.plugin.call_provider(|| {
             // SAFETY: the instance comes from `create` and is destroyed once.
@@ -896,21 +1005,20 @@ impl Area {
         let Some(blocks) = blocks else {
             return;
         };
+        // A section at a time, the heightmaps once: as `set_block` on each block in this order.
+        let mut any = false;
         for s in 0..count {
-            let base_y = self.min_y + 16 * s as i32;
-            for y in 0..16 {
-                for z in 0..16 {
-                    for x in 0..16 {
-                        let state = blocks[self.block_index(ox, oz, s, x, y, z)];
-                        if Some(state) == skip {
-                            continue;
-                        }
-                        if let Some(id) = valid_state(state) {
-                            chunk.set_block(x as u32, base_y + y as i32, z as u32, id);
-                        }
-                    }
+            any |= chunk.write_section_blocks(s, |entry| {
+                let (x, z, y) = (entry & 15, (entry >> 4) & 15, entry >> 8);
+                let state = blocks[self.block_index(ox, oz, s, x, y, z)];
+                if Some(state) == skip {
+                    return None;
                 }
-            }
+                valid_state(state)
+            });
+        }
+        if any {
+            chunk.prime_live_heightmaps();
         }
     }
 }

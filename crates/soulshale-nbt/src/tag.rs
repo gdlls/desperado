@@ -221,6 +221,11 @@ impl Compound {
         self
     }
 
+    /// A compound of entries whose names are known to be distinct (no duplicate checks).
+    pub fn from_unique(entries: Vec<(String, Tag)>) -> Self {
+        Self(entries)
+    }
+
     /// Appends without checking for an existing entry (used by readers).
     pub(crate) fn push_unchecked(&mut self, name: String, value: Tag) {
         self.0.push((name, value));

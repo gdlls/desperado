@@ -97,16 +97,33 @@ pub fn decode_handshake(packet: &[u8]) -> Result<ServerboundHandshake> {
     }))
 }
 
-/// The forwarded data of a login's handshake `host` under `config`: `Ok(None)` when legacy
-/// forwarding is off, or for a direct connection where those are allowed.
+/// The forwarded data of a login's handshake `host` from `peer` under `config`: `Ok(None)`
+/// when legacy forwarding is off, or for a direct connection where those are allowed.
+///
+/// Unsigned data is only taken where it cannot be forged by anyone who reaches the port:
+/// with `trusted_proxies` set, only from those; with a Velocity secret set as well, only
+/// with a `BungeeGuard` token or from a trusted proxy (else modern forwarding would protect
+/// nothing).
 pub fn accept(
     config: &NetConfig,
     host: &str,
+    peer: IpAddr,
 ) -> std::result::Result<Option<Forwarded>, &'static str> {
     if !config.bungee_forwarding {
         return Ok(None);
     }
+    let trusted = config.trusted_proxies.iter().any(|n| n.contains(peer));
     match parse(host, config.bungeeguard_tokens.as_ref()) {
+        Ok(_) if !config.trusted_proxies.is_empty() && !trusted => {
+            Err("Unable to verify player details.")
+        }
+        Ok(_)
+            if config.forwarding_secret.is_some()
+                && config.bungeeguard_tokens.is_none()
+                && !trusted =>
+        {
+            Err("Unable to verify player details.")
+        }
         Ok(f) => Ok(Some(f)),
         // A direct connection, or one with Velocity modern forwarding.
         Err(ForwardError::Missing)
@@ -216,6 +233,34 @@ mod tests {
         assert_eq!(
             parse("h\x001.2.3.4\0+123", None),
             Err(ForwardError::Malformed)
+        );
+    }
+
+    /// Unsigned data is refused from untrusted sources when trusted proxies are set, and
+    /// without a token when a Velocity secret is set as well.
+    #[test]
+    fn accepts_only_unforgeable_sources() {
+        let host = format!("h\x001.2.3.4\0{UUID}");
+        let proxy: IpAddr = [10, 0, 0, 5].into();
+        let other: IpAddr = [192, 0, 2, 9].into();
+        let mut config = NetConfig {
+            bungee_forwarding: true,
+            ..NetConfig::default()
+        };
+        assert!(matches!(accept(&config, &host, other), Ok(Some(_))));
+        config.forwarding_secret = crate::velocity::Secret::new(b"secret");
+        assert!(
+            accept(&config, &host, other).is_err(),
+            "secret without token"
+        );
+        config.trusted_proxies = crate::limits::IpNet::parse("10.0.0.0/8")
+            .into_iter()
+            .collect();
+        assert!(matches!(accept(&config, &host, proxy), Ok(Some(_))));
+        config.forwarding_secret = None;
+        assert!(
+            accept(&config, &host, other).is_err(),
+            "not a trusted proxy"
         );
     }
 

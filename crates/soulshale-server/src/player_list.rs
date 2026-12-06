@@ -127,7 +127,7 @@ impl PlayerEntry {
 /// quit and world change, read for the server list, the tab list and messages to everyone.
 #[derive(Debug)]
 pub struct PlayerList {
-    max_players: usize,
+    max_players: std::sync::atomic::AtomicUsize,
     players: Mutex<Vec<PlayerEntry>>,
     /// Some player may have requested debug subscriptions (cleared by
     /// [`PlayerList::debug_subscribers`] when none has).
@@ -145,7 +145,7 @@ impl PlayerList {
     /// An empty list for at most `max_players` players.
     pub fn new(max_players: usize) -> PlayerList {
         PlayerList {
-            max_players,
+            max_players: std::sync::atomic::AtomicUsize::new(max_players),
             players: Mutex::new(Vec::new()),
             debug_requested: std::sync::atomic::AtomicBool::new(false),
             own_views: std::sync::atomic::AtomicBool::new(false),
@@ -358,7 +358,13 @@ impl PlayerList {
 
     /// The configured maximum.
     pub fn max_players(&self) -> usize {
+        self.max_players.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// Changes the maximum (`Server.setMaxPlayers`); the server list follows with the tick.
+    pub fn set_max_players(&self, max: usize) {
         self.max_players
+            .store(max, std::sync::atomic::Ordering::Relaxed);
     }
 
     /// Number of online players.
@@ -397,6 +403,14 @@ impl PlayerList {
             .iter()
             .find(|p| p.uuid == uuid)
             .map(|p| (p.world, Arc::clone(&p.presence)))
+    }
+
+    /// Every online player with its world and published presence.
+    pub fn presences(&self) -> Vec<(Uuid, WorldId, Arc<soulshale_game::presence::Presence>)> {
+        self.lock()
+            .iter()
+            .map(|p| (p.uuid, p.world, Arc::clone(&p.presence)))
+            .collect()
     }
 
     /// The world an online player is in.
@@ -452,6 +466,15 @@ impl PlayerList {
         }
     }
 
+    /// New client options of a player: its skin parts in the tab list and whether it may be
+    /// shown in the server list sample ("Allow server listings").
+    pub fn set_client_options(&self, uuid: Uuid, model_customisation: u8, allows_listing: bool) {
+        if let Some(player) = self.lock().iter_mut().find(|p| p.uuid == uuid) {
+            player.info.model_customisation = model_customisation;
+            player.allows_listing = allows_listing;
+        }
+    }
+
     /// A copy of the list.
     pub fn snapshot(&self) -> Vec<PlayerEntry> {
         self.lock().clone()
@@ -490,6 +513,19 @@ impl PlayerList {
     /// A system message to the players whose name passes `to` (`broadcastSystemToTeam`,
     /// `broadcastSystemToAllExceptTeam`), encoded once.
     pub fn broadcast_system_to(&self, content: Component, to: impl Fn(&str) -> bool) {
+        self.broadcast_system_about(content, &[], to);
+    }
+
+    /// [`PlayerList::broadcast_system_to`] of a message about the players `about` (a death
+    /// message's victim and killer, an advancement's player): while one of them is vanished,
+    /// only the players that see vanished players and those of `about` get it.
+    pub fn broadcast_system_about(
+        &self,
+        content: Component,
+        about: &[u128],
+        to: impl Fn(&str) -> bool,
+    ) {
+        let hidden = about.iter().any(|&uuid| self.is_vanished(uuid));
         let shared = SharedPacket::of(&SystemChat {
             content,
             overlay: false,
@@ -498,6 +534,7 @@ impl PlayerList {
             .lock()
             .iter()
             .filter(|p| to(&p.name))
+            .filter(|p| !hidden || p.sees_vanished || about.contains(&p.uuid.0))
             .map(|p| (Arc::clone(&p.sink), Arc::clone(&p.inbox)))
             .collect();
         for (sink, inbox) in receivers {

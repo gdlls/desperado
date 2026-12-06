@@ -406,6 +406,54 @@ fn inventory_shift_crafting_crafts_everything() {
 
 // --- Dupe tests ------------------------------------------------------------------------------
 
+/// `BundleItem.broadcastChangesOnContainerMenu`: taking a stack out of a bundle in the grid
+/// recomputes the result, so the dyed bundle no longer holds it.
+#[test]
+fn bundle_changed_in_the_grid_recomputes_the_result() {
+    install_data();
+    let mut inv = PlayerInventory::default();
+    let mut drops = Vec::new();
+    let mut bundle = stack("bundle", 1);
+    crate::bundle::set_items(&mut bundle, &[stack("diamond", 8)]);
+    inv.menu.carried = bundle;
+    inv.click(1, 0, ContainerInput::Pickup, SURVIVAL, &mut drops);
+    inv.menu.carried = stack("red_dye", 1);
+    inv.click(2, 0, ContainerInput::Pickup, SURVIVAL, &mut drops);
+    assert_eq!(inv.craft_result.item, item("red_bundle"));
+    // A right click with an empty cursor takes the diamonds out of the bundle in the grid.
+    inv.click(1, 1, ContainerInput::Pickup, SURVIVAL, &mut drops);
+    assert_eq!(inv.menu.carried.item, item("diamond"));
+    let inside = crate::bundle::items(&inv.craft_result).unwrap_or_default();
+    assert!(inside.is_empty(), "result still holds {inside:?}");
+}
+
+/// `getBlockEntity(pos) == this`: a menu closes when another block entity takes the place of
+/// the one it was opened on.
+#[test]
+fn a_replaced_block_entity_invalidates_the_menu() {
+    install_data();
+    let pos = BlockPos::new(0, 0, 0);
+    let mut level = level_with(pos, blocks::FURNACE.default_state());
+    let mut inv = PlayerInventory::default();
+    open(
+        &mut inv,
+        &mut level,
+        request(
+            MenuKind::Furnace(crate::recipe::CookingKind::Smelting),
+            Storage::Block(pos),
+            pos,
+            blocks::FURNACE,
+        ),
+    );
+    let valid = |inv: &PlayerInventory, level: &Level| {
+        super::container::still_valid(inv, level, None, &|_| true, &|_| true)
+    };
+    assert!(valid(&inv, &level));
+    level.set_block(pos, blocks::CHEST.default_state(), update::ALL);
+    assert!(level.block_entity(pos).is_some());
+    assert!(!valid(&inv, &level));
+}
+
 /// Item counts by item id of everything a player holds or dropped.
 fn census(inv: &PlayerInventory, extra: &[ItemStack], drops: &[Drop]) -> Vec<(u16, i32)> {
     let mut all: Vec<&ItemStack> = inv.items.iter().collect();
@@ -530,6 +578,7 @@ pub(super) fn open(inv: &mut PlayerInventory, level: &mut Level, request: MenuRe
         spectator: false,
         infinite: false,
         disconnected: false,
+        vanished: false,
     };
     let mut drops = Vec::new();
     super::container::open(inv, level, request, who, &mut drops, &sink);
@@ -686,6 +735,7 @@ fn breaking_a_chest_drops_its_contents_and_closing_returns_the_carried_stack() {
         spectator: false,
         infinite: false,
         disconnected: false,
+        vanished: false,
     };
     super::container::close(&mut inv, &mut level, who, &mut drops, None);
     assert_eq!(inv.items[0].count, 20);
@@ -1115,4 +1165,180 @@ fn only_the_editor_writes_signs_and_wax_locks_them() {
     let other = ["c".to_owned(), String::new(), String::new(), String::new()];
     crate::block::sign::update_text(&mut level, pos, 7, true, &other);
     assert_eq!(text(&level), "ab");
+}
+
+// --- Plugin click events ---------------------------------------------------------------------
+
+/// A plugin that puts a diamond into the clicked slot (Bukkit's `setCurrentItem`) without
+/// cancelling the click.
+struct SetCurrentItem;
+
+impl crate::hooks::GameHooks for SetCurrentItem {
+    fn wants(&self, kind: u32) -> bool {
+        kind == soulshale_abi::event::INVENTORY_CLICK
+    }
+
+    fn event_lent(
+        &self,
+        _: crate::hooks::HookWorld<'_>,
+        event: &mut crate::hooks::Event,
+        _: u128,
+        lent: &mut dyn crate::hooks::LentMenu,
+    ) {
+        let slot = usize::try_from(event.value).unwrap_or(0);
+        lent.slots_mut().set_item(slot, stack("diamond", 1));
+    }
+}
+
+/// The handler's write is made before the click goes on, as on Paper: the click picks up the
+/// diamond and the stone that was there is gone (no dupe of the old stack onto the cursor).
+#[test]
+fn click_handler_writes_before_the_click() {
+    install_data();
+    let mut inv = PlayerInventory::default();
+    let mut drops = Vec::new();
+    // Menu slot 36 is the first hotbar slot.
+    inv.set(0, stack("stone", 5));
+    assert!(inv.click_events(
+        &SetCurrentItem,
+        crate::hooks::HookWorld::NONE,
+        1,
+        36,
+        0,
+        ContainerInput::Pickup
+    ));
+    inv.click(36, 0, ContainerInput::Pickup, SURVIVAL, &mut drops);
+    assert_eq!(
+        (inv.menu.carried.item, inv.menu.carried.count),
+        (item("diamond"), 1)
+    );
+    assert!(inv.get(0).is_empty());
+}
+
+/// A plugin that reads a block of the player's world in its click handler: through the hook
+/// world, or through the lent menu (an open container's view holds the level).
+struct ReadsBlock(
+    BlockPos,
+    std::sync::Mutex<Option<soulshale_data::block::BlockState>>,
+);
+
+impl crate::hooks::GameHooks for ReadsBlock {
+    fn wants(&self, kind: u32) -> bool {
+        kind == soulshale_abi::event::INVENTORY_CLICK
+    }
+
+    fn event_lent(
+        &self,
+        world: crate::hooks::HookWorld<'_>,
+        _: &mut crate::hooks::Event,
+        _: u128,
+        lent: &mut dyn crate::hooks::LentMenu,
+    ) {
+        let level = world.level.or(lent.level());
+        *self
+            .1
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = level.map(|l| l.block(self.0));
+    }
+}
+
+/// Click handlers read the player's world (#689): of the own inventory through the hook world
+/// the caller lends, of an open container through its view.
+#[test]
+fn click_handlers_read_the_world() {
+    install_data();
+    let pos = BlockPos::new(0, 0, 0);
+    let furnace = blocks::FURNACE.default_state();
+    let mut level = level_with(pos, furnace);
+    let hooks = ReadsBlock(pos, std::sync::Mutex::default());
+    let mut inv = PlayerInventory::default();
+    let world = crate::hooks::HookWorld::of(&level);
+    assert!(inv.click_events(&hooks, world, 1, 36, 0, ContainerInput::Pickup));
+    assert_eq!(hooks.1.lock().unwrap().take(), Some(furnace));
+    open(
+        &mut inv,
+        &mut level,
+        request(
+            MenuKind::Furnace(CookingKind::Smelting),
+            Storage::Block(pos),
+            pos,
+            blocks::FURNACE,
+        ),
+    );
+    super::container::with_view(&mut inv, &mut level, Vec3::default(), None, None, |view| {
+        assert!(view.click_events(&hooks, 1, 0, 0, ContainerInput::Pickup));
+    });
+    assert_eq!(hooks.1.lock().unwrap().take(), Some(furnace));
+}
+
+/// A client that counts the packets it gets.
+#[derive(Default)]
+struct CountSink(std::sync::atomic::AtomicUsize);
+
+impl crate::player::PacketSink for CountSink {
+    fn send_body(&self, _: Vec<u8>) -> bool {
+        self.0.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        true
+    }
+    fn send_shared(&self, _: &Arc<soulshale_protocol::SharedPacket>) -> bool {
+        self.0.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        true
+    }
+    fn close(&self) {}
+    fn is_closed(&self) -> bool {
+        false
+    }
+    fn latency_ms(&self) -> u32 {
+        0
+    }
+}
+
+/// L-21: a client prediction whose component hashes (Vanilla's `HashOps`, values recorded from
+/// Vanilla 26.3) match the stack is taken over without sending the slot again; a wrong hash
+/// sends it.
+#[test]
+fn predicted_stacks_with_components_compare_by_hash() {
+    use soulshale_protocol::components::ids::{CUSTOM_NAME, DAMAGE};
+    use soulshale_protocol::packets::play::serverbound::{HashedItem, HashedStack};
+    let mut name = Vec::new();
+    soulshale_nbt::write::write_network(&soulshale_nbt::Tag::String("plain".into()), &mut name)
+        .expect("text");
+    let mut sword = stack("diamond_sword", 1);
+    let mut patch = soulshale_protocol::item::ComponentPatch::default();
+    patch.set(DAMAGE, vec![5].into());
+    patch.set(CUSTOM_NAME, name.into());
+    sword.patch = Some(Box::new(patch));
+    let predicted = |damage_hash: i32| HashedStack {
+        item: Some(HashedItem {
+            item: i32::from(sword.item),
+            count: 1,
+            added: vec![
+                (i32::from(CUSTOM_NAME), 1_718_800_843),
+                (i32::from(DAMAGE), damage_hash),
+            ],
+            removed: Vec::new(),
+        }),
+    };
+    let mut inv = PlayerInventory::default();
+    inv.items[9] = sword.clone();
+    super::send_all(&mut inv, &NullSink);
+    let empty = HashedStack { item: None };
+
+    super::receive_predictions(
+        super::MenuSlots::state(&mut inv),
+        &[(9, predicted(645_064_431))],
+        &empty,
+    );
+    let sink = CountSink::default();
+    super::broadcast_changes(&mut inv, &sink);
+    assert_eq!(sink.0.into_inner(), 0, "matching hashes resend nothing");
+
+    super::receive_predictions(
+        super::MenuSlots::state(&mut inv),
+        &[(9, predicted(1))],
+        &empty,
+    );
+    let sink = CountSink::default();
+    super::broadcast_changes(&mut inv, &sink);
+    assert_eq!(sink.0.into_inner(), 1, "a wrong hash resends the slot");
 }

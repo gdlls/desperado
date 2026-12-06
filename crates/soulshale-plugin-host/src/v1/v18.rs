@@ -35,6 +35,8 @@ pub(crate) fn creator<'a>(spec: *const abi::WorldCreate) -> Option<WorldCreator<
         generator,
         seed: (spec.flags & abi::world_create_flag::SEED != 0).then_some(spec.seed),
         structures: spec.flags & abi::world_create_flag::NO_STRUCTURES == 0,
+        dimension_type: "",
+        spawn: None,
     })
 }
 
@@ -57,6 +59,13 @@ pub(crate) unsafe extern "C" fn world_create(
             generator: spec.generator,
             seed: spec.seed,
             flags: spec.flags & !abi::world_create_flag::EXISTING,
+            dimension_type: abi::Str::new(""),
+            spawn: abi::Vec3 {
+                x: 0.0,
+                y: 0.0,
+                z: 0.0,
+            },
+            spawn_yaw: 0.0,
         };
         let created = v2::WorldsGlobal::create(server, caller, &spec).map(|h| h.index);
         v1_write(out, created)
@@ -83,6 +92,13 @@ pub(crate) unsafe extern "C" fn world_open(
             generator: spec.generator,
             seed: spec.seed,
             flags: spec.flags,
+            dimension_type: abi::Str::new(""),
+            spawn: abi::Vec3 {
+                x: 0.0,
+                y: 0.0,
+                z: 0.0,
+            },
+            spawn_yaw: 0.0,
         };
         let mut opened = 0;
         let result = v2::host_ctx(raw, |call, ctx| {
@@ -113,6 +129,13 @@ pub(crate) unsafe extern "C" fn world_load(
             generator: abi::Str::new(""),
             seed: 0,
             flags: abi::world_create_flag::EXISTING,
+            dimension_type: abi::Str::new(""),
+            spawn: abi::Vec3 {
+                x: 0.0,
+                y: 0.0,
+                z: 0.0,
+            },
+            spawn_yaw: 0.0,
         };
         let loaded = v2::WorldsGlobal::create(server, caller, &spec).map(|h| h.index);
         v1_write(out, loaded)

@@ -375,6 +375,46 @@ impl<'a> WorldGenRegion<'a> {
         }
     }
 
+    /// Whether [`Self::height_at`] is at least `y` in some column of the box from `min` to `max`
+    /// (x, z; inclusive). Answers as the columns tested one by one in any order when the
+    /// region holds every chunk of the box (`height_at` has no side effects there); otherwise
+    /// they are tested in x, then z order.
+    pub fn any_height_at_least(
+        &self,
+        kind: HeightmapKind,
+        min: (i32, i32),
+        max: (i32, i32),
+        y: i32,
+    ) -> bool {
+        let chunks_x = (min.0 >> 4)..=(max.0 >> 4);
+        let chunks_z = (min.1 >> 4)..=(max.1 >> 4);
+        let all_held = chunks_x
+            .clone()
+            .all(|cx| chunks_z.clone().all(|cz| self.slot(cx, cz).is_some()));
+        if !all_held {
+            return (min.0..=max.0)
+                .any(|x| (min.1..=max.1).any(|z| y <= self.height_at(kind, x, z)));
+        }
+        for cz in chunks_z {
+            let (z0, z1) = (min.1.max(cz << 4), max.1.min((cz << 4) + 15));
+            for cx in chunks_x.clone() {
+                let Some(slot) = self.slot(cx, cz) else {
+                    continue;
+                };
+                let local = |v: i32| (v & 15).cast_unsigned() as usize;
+                let (x0, x1) = (local(min.0.max(cx << 4)), local(max.0.min((cx << 4) + 15)));
+                let heights = self.chunks[slot].heights(kind);
+                for z in z0..=z1 {
+                    let row = local(z) * 16;
+                    if heights[row + x0..=row + x1].iter().any(|&h| y <= h) {
+                        return true;
+                    }
+                }
+            }
+        }
+        false
+    }
+
     /// `getHeightmapPos(type, pos)`.
     pub fn heightmap_pos(&self, kind: HeightmapKind, pos: BlockPos) -> BlockPos {
         BlockPos::new(pos.x, self.height_at(kind, pos.x, pos.z), pos.z)

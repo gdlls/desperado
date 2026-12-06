@@ -117,6 +117,7 @@ fn actor(game_mode: GameMode) -> Actor {
         own_mining: None,
         luck: 0.0,
         dead: false,
+        vanished: false,
     }
 }
 
@@ -159,6 +160,7 @@ fn with_hooks(
         stats: None,
         advancements: None,
         cooldowns: None,
+        attributes: None,
     };
     f(&mut ctx);
     inventory
@@ -460,7 +462,7 @@ impl crate::hooks::GameHooks for DenyLeftClick {
         action: u32,
         _: u32,
         item: &crate::item::ItemStack,
-        _: Option<(BlockPos, u32, BlockState)>,
+        _: Option<crate::hooks::InteractBlock>,
     ) -> bool {
         self.0
             .lock()

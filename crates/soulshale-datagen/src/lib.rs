@@ -12,6 +12,7 @@
 pub mod build;
 pub mod cache;
 pub mod codegen;
+pub mod jdk;
 pub mod keep;
 pub mod multiversion;
 pub mod normalize;

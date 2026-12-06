@@ -15,7 +15,7 @@ exclude = ["examples/c-plugin"]
 default-members = ["crates/*"]
 
 [workspace.package]
-version = "0.1.0-beta.11"
+version = "0.1.0-beta.14"
 edition = "2024"
 rust-version = "1.99"
 license = "Apache-2.0"
@@ -26,36 +26,39 @@ homepage = "https://soulshale.org"
 [workspace.dependencies]
 # Internal crates.
 microbench = { path = "tools/microbench" }
-soulshale-abi = { path = "crates/soulshale-abi", version = "0.1.0-beta.11" }
-soulshale-base = { path = "crates/soulshale-base", version = "0.1.0-beta.11" }
-soulshale-bedrock = { path = "crates/soulshale-bedrock", version = "0.1.0-beta.11" }
-soulshale-chunk = { path = "crates/soulshale-chunk", version = "0.1.0-beta.11" }
-soulshale-command = { path = "crates/soulshale-command", version = "0.1.0-beta.11" }
-soulshale-config = { path = "crates/soulshale-config", version = "0.1.0-beta.11" }
-soulshale-data = { path = "crates/soulshale-data", version = "0.1.0-beta.11" }
-soulshale-datagen = { path = "crates/soulshale-datagen", version = "0.1.0-beta.11" }
-soulshale-datapack = { path = "crates/soulshale-datapack", version = "0.1.0-beta.11" }
-soulshale-game = { path = "crates/soulshale-game", version = "0.1.0-beta.11" }
-soulshale-light = { path = "crates/soulshale-light", version = "0.1.0-beta.11" }
-soulshale-macros = { path = "crates/soulshale-macros", version = "0.1.0-beta.11" }
-soulshale-multiversion = { path = "crates/soulshale-multiversion", version = "0.1.0-beta.11" }
-soulshale-nbt = { path = "crates/soulshale-nbt", version = "0.1.0-beta.11" }
-soulshale-net = { path = "crates/soulshale-net", version = "0.1.0-beta.11" }
+soulshale-abi = { path = "crates/soulshale-abi", version = "0.1.0-beta.14" }
+soulshale-base = { path = "crates/soulshale-base", version = "0.1.0-beta.14" }
+soulshale-bedrock = { path = "crates/soulshale-bedrock", version = "0.1.0-beta.14" }
+soulshale-chunk = { path = "crates/soulshale-chunk", version = "0.1.0-beta.14" }
+soulshale-command = { path = "crates/soulshale-command", version = "0.1.0-beta.14" }
+soulshale-config = { path = "crates/soulshale-config", version = "0.1.0-beta.14" }
+soulshale-data = { path = "crates/soulshale-data", version = "0.1.0-beta.14" }
+soulshale-datagen = { path = "crates/soulshale-datagen", version = "0.1.0-beta.14" }
+soulshale-datapack = { path = "crates/soulshale-datapack", version = "0.1.0-beta.14" }
+soulshale-game = { path = "crates/soulshale-game", version = "0.1.0-beta.14" }
+soulshale-light = { path = "crates/soulshale-light", version = "0.1.0-beta.14" }
+soulshale-macros = { path = "crates/soulshale-macros", version = "0.1.0-beta.14" }
+soulshale-multiversion = { path = "crates/soulshale-multiversion", version = "0.1.0-beta.14" }
+soulshale-nbt = { path = "crates/soulshale-nbt", version = "0.1.0-beta.14" }
+soulshale-net = { path = "crates/soulshale-net", version = "0.1.0-beta.14" }
 soulshale-plugin = { path = "crates/soulshale-plugin", version = "2.0.0" }
 soulshale-plugin-v1 = { path = "crates/soulshale-plugin-v1" }
-soulshale-plugin-host = { path = "crates/soulshale-plugin-host", version = "0.1.0-beta.11" }
-soulshale-protocol = { path = "crates/soulshale-protocol", version = "0.1.0-beta.11" }
-soulshale-proxy = { path = "crates/soulshale-proxy", version = "0.1.0-beta.11" }
-soulshale-server = { path = "crates/soulshale-server", version = "0.1.0-beta.11" }
-soulshale-storage = { path = "crates/soulshale-storage", version = "0.1.0-beta.11" }
-soulshale-test = { path = "crates/soulshale-test", version = "0.1.0-beta.11" }
-soulshale-world = { path = "crates/soulshale-world", version = "0.1.0-beta.11" }
-soulshale-worldgen = { path = "crates/soulshale-worldgen", version = "0.1.0-beta.11" }
+soulshale-plugin-host = { path = "crates/soulshale-plugin-host", version = "0.1.0-beta.14" }
+soulshale-protocol = { path = "crates/soulshale-protocol", version = "0.1.0-beta.14" }
+soulshale-proxy = { path = "crates/soulshale-proxy", version = "0.1.0-beta.14" }
+soulshale-server = { path = "crates/soulshale-server", version = "0.1.0-beta.14" }
+soulshale-storage = { path = "crates/soulshale-storage", version = "0.1.0-beta.14" }
+soulshale-test = { path = "crates/soulshale-test", version = "0.1.0-beta.14" }
+soulshale-world = { path = "crates/soulshale-world", version = "0.1.0-beta.14" }
+soulshale-worldgen = { path = "crates/soulshale-worldgen", version = "0.1.0-beta.14" }
 
 # External crates.
 arc-swap = "1.7"
 bumpalo = { version = "3.20", features = ["collections"] }
 ctrlc = { version = "3.5", features = ["termination"] }
+# Time zones of the scheduled tasks (#716): the system's tz database, the bundled one where
+# there is none (Docker images from scratch, Windows).
+jiff = { version = "1", default-features = false, features = ["std", "tz-system", "tzdb-zoneinfo", "tzdb-bundle-always"] }
 libc = "0.2"
 libloading = "0.8"
 log = { version = "0.4", features = ["std"] }
@@ -88,6 +91,9 @@ env_logger = { version = "0.11", default-features = false }
 rsa = { version = "0.10", features = ["pkcs1v15"] }
 getrandom = { version = "0.4", features = ["sys_rng"] }
 tokio = { version = "1", features = ["rt-multi-thread", "net", "io-util", "time", "sync", "macros"] }
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "logging"] }
+ring = "0.17"
+webpki-roots = "1"
 
 # Workspace-wide lints. Input-handling crates (SEC-07) repeat these in their own
 # `[lints]` tables and add the SEC-07 deny set, because Cargo cannot extend

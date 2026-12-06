@@ -30,7 +30,8 @@ mod yaml;
 pub use yaml::*;
 
 use crate::{
-    EnvOverrides, ExtraWorld, Profile, RuleSet, ServerProperties, ServerRules, WorldRules,
+    EnvOverrides, ExtraWorld, Profile, RuleSet, RuleValue, ServerProperties, ServerRules,
+    StorageLayout, WorldRules,
 };
 
 /// `bukkit.yml`.
@@ -50,17 +51,18 @@ const MULTIVERSE_WORLDS: &str = "plugins/Multiverse-Core/worlds.yml";
 /// Where the original `server.properties` is kept before Soulshale writes it back.
 pub const BACKUP_DIR: &str = "soulshale-migration";
 
-/// Whether `dir` is the folder of a Bukkit, Spigot or Paper server.
+/// The first line of the `bukkit.yml` the Bukkit layer writes into a Soulshale server folder.
+const OWN_BUKKIT_YML: &str = "Soulshale's own settings are in";
+
+/// Whether `dir` is the folder of a Bukkit, Spigot or Paper server. The `bukkit.yml` the Bukkit
+/// layer writes into Soulshale's own folder does not count (#712).
 pub fn is_bukkit_folder(dir: &Path) -> bool {
-    [
-        BUKKIT_YML,
-        SPIGOT_YML,
-        PAPER_GLOBAL,
-        PAPER_WORLD_DEFAULTS,
-        "paper.yml",
-    ]
-    .iter()
-    .any(|f| dir.join(f).is_file())
+    let own_bukkit_yml = fs::read_to_string(dir.join(BUKKIT_YML))
+        .is_ok_and(|text| text.lines().take(3).any(|l| l.contains(OWN_BUKKIT_YML)));
+    [SPIGOT_YML, PAPER_GLOBAL, PAPER_WORLD_DEFAULTS, "paper.yml"]
+        .iter()
+        .any(|f| dir.join(f).is_file())
+        || (!own_bukkit_yml && dir.join(BUKKIT_YML).is_file())
 }
 
 /// The result of a migration.
@@ -78,8 +80,17 @@ pub fn migrate(dir: &Path, properties: &ServerProperties) -> Option<Migration> {
     if !is_bukkit_folder(dir) {
         return None;
     }
+    // A broken file is not taken over (Paper reads it as empty or does not start), only reported.
+    let broken = std::cell::RefCell::new(Vec::new());
     let read = |name: &str| {
         let text = fs::read_to_string(dir.join(name)).ok()?;
+        if let Some(error) = yaml_error(&text) {
+            broken.borrow_mut().push(format!(
+                "{name} is no valid YAML ({error}): none of its settings are taken over; fix it \
+                 and take them over by hand"
+            ));
+            return None;
+        }
         Some(Yaml::parse(&text))
     };
     let paper = dir.join(PAPER_GLOBAL).is_file()
@@ -196,10 +207,17 @@ pub fn migrate(dir: &Path, properties: &ServerProperties) -> Option<Migration> {
         }
     }
 
-    let layout = spigot_layout(dir, level);
-    if layout {
-        let value = toml::Value::String("spigot".to_owned());
-        let source = format!("the world folders {level}_nether/ and {level}_the_end/");
+    // The Nether and the End stay where they are, whatever the profile's layout (#712).
+    let found_layout = found_layout(dir, level);
+    let layout = found_layout == Some(StorageLayout::Spigot);
+    if let Some(found) = found_layout {
+        let source = match found {
+            StorageLayout::Spigot => {
+                format!("the world folders {level}_nether/ and {level}_the_end/")
+            }
+            StorageLayout::Vanilla => format!("the world folder {level}/dimensions/minecraft/"),
+        };
+        let value = found.to_toml();
         m.set(&Scope::Global, &["storage.layout"], &value, &source);
     }
 
@@ -215,6 +233,7 @@ pub fn migrate(dir: &Path, properties: &ServerProperties) -> Option<Migration> {
         });
     if let Err(e) = check {
         let mut log = m.log;
+        log.extend(broken.take());
         log.push(format!(
             "The migrated soulshale.toml is invalid ({e}); writing the default one instead"
         ));
@@ -262,6 +281,7 @@ pub fn migrate(dir: &Path, properties: &ServerProperties) -> Option<Migration> {
         }
     }
     log.extend(m.problems);
+    log.extend(broken.take());
     if layout {
         log.push(format!(
             "The Nether and the End are in {level}_nether/ and {level}_the_end/ (Spigot's \
@@ -291,8 +311,9 @@ fn intro(kind: &str) -> String {
     )
 }
 
-/// Whether the default world keeps its Nether or End in Spigot's own world folders.
-fn spigot_layout(dir: &Path, level: &str) -> bool {
+/// The layout the default world's Nether and End are stored in; `None` if neither has data
+/// or both layouts have (the server then refuses to start rather than guess).
+fn found_layout(dir: &Path, level: &str) -> Option<StorageLayout> {
     let has = |p: &Path| fs::read_dir(p).is_ok_and(|mut d| d.next().is_some());
     let vanilla = ["the_nether", "the_end"]
         .iter()
@@ -305,7 +326,11 @@ fn spigot_layout(dir: &Path, level: &str) -> bool {
                 .join("dimensions/minecraft")
                 .join(d))
         });
-    spigot && !vanilla
+    match (vanilla, spigot) {
+        (true, false) => Some(StorageLayout::Vanilla),
+        (false, true) => Some(StorageLayout::Spigot),
+        _ => None,
+    }
 }
 
 /// The jar files of `plugins/`, by name.

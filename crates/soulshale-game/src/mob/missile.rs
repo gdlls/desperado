@@ -324,7 +324,8 @@ fn spawn_owned(
 /// (its constructor) and a UUID, `shootFromRotation(xRot, yRot, yOffset, pow, uncertainty)`
 /// draws the spread from its random and adds the source's known movement (its vertical part
 /// only off the ground), then it joins the world at `start`. Its random's state ends in
-/// `data.random_state`; the owner is the source.
+/// `data.random_state`; the owner is the source. `None` when a plugin cancelled its spawn or
+/// launch (it is gone again).
 #[allow(clippy::too_many_arguments, reason = "split borrows of world state")]
 pub fn spawn_from_rotation(
     ents: &mut Entities,
@@ -367,7 +368,8 @@ pub fn spawn_from_rotation(
     if let Some(mut e) = ents.store.get_mut(id) {
         e.set_flags(soulshale_world::entity::EntityFlags::HAS_IMPULSE, true);
     }
-    Some(id)
+    // `spawnProjectile` → `addFreshEntity`: the spawn and launch events; cancelled, it is gone.
+    ents.launched(None, id, Some(source)).then_some(id)
 }
 
 /// The direction of `shootFromRotation(xRot, yRot, yOffset)`.

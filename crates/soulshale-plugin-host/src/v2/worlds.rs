@@ -34,9 +34,18 @@ impl WorldsHost for HostCall<'_> {
             seed: spec.seed,
             flags: spec.flags,
         };
-        let creator = crate::v1::v18::creator(&raw const v1)
-            .filter(|_| spec.size as usize >= size_of::<WorldCreate>())
+        let mut creator = crate::v1::v18::creator(&raw const v1)
+            .filter(|_| spec.size as usize >= std::mem::offset_of!(WorldCreate, dimension_type))
             .ok_or_else(|| Error::invalid("invalid world spec"))?;
+        if spec.size as usize >= std::mem::offset_of!(WorldCreate, spawn) {
+            // SAFETY: the plugin's string is valid for the call.
+            creator.dimension_type = unsafe { crate::v2::record_str(spec.dimension_type) }?;
+        }
+        if spec.size as usize >= size_of::<WorldCreate>()
+            && spec.flags & world_create_flag::SPAWN != 0
+        {
+            creator.spawn = Some(([spec.spawn.x, spec.spawn.y, spec.spawn.z], spec.spawn_yaw));
+        }
         let create = spec.flags & world_create_flag::EXISTING == 0;
         let server = self.inner.server().ok_or_else(Error::wrong_phase)?;
         if let Some(worlds) = ctx.worlds.as_deref_mut() {

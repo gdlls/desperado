@@ -38,7 +38,7 @@ impl Connection {
         let to = crate::hooks::Place::looking(body.pos, body.y_rot, body.x_rot);
         let Some(ev) = super::super::player_event(
             play.hooks,
-            play.level.hook_world(),
+            play.hook_world(),
             event::PLAYER_MOVE,
             play.actor.uuid,
             |e| {
@@ -74,7 +74,7 @@ impl Connection {
             return;
         };
         if play.hooks.wants(v2::PLAYER_CLIENT_LOADED) {
-            let world = play.level.hook_world();
+            let world = play.hook_world();
             let kind = v2::PLAYER_CLIENT_LOADED;
             super::super::player_event(play.hooks, world, kind, play.actor.uuid, |e| {
                 e.flags = u32::from(timed_out);
@@ -100,7 +100,7 @@ impl Connection {
         .into_iter()
         .filter(|&(held, _)| held)
         .fold(0, |keys, (_, bit)| keys | bit);
-        let world = play.level.hook_world();
+        let world = play.hook_world();
         super::super::player_event(play.hooks, world, v2::PLAYER_INPUT, play.actor.uuid, |e| {
             e.flags = keys;
         });
@@ -113,7 +113,7 @@ impl Connection {
         !play.hooks.wants(kind)
             || super::super::player_event(
                 play.hooks,
-                play.level.hook_world(),
+                play.hook_world(),
                 kind,
                 play.actor.uuid,
                 |e| {
@@ -134,7 +134,7 @@ impl Connection {
         if !play.hooks.wants(kind) {
             return;
         }
-        let world = play.level.hook_world();
+        let world = play.hook_world();
         super::super::player_event(play.hooks, world, kind, play.actor.uuid, |e| {
             e.cause = u32::try_from(book).unwrap_or(0);
             e.flags = u32::from(open) | u32::from(filtering) << 1;

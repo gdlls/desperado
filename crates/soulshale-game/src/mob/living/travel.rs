@@ -131,7 +131,9 @@ pub fn gravity(t: &Tick<'_, '_>) -> f64 {
 fn travel_in_air(t: &mut Tick<'_, '_>, input: Vec3) {
     let below = pos_below_affecting_movement(t);
     let friction_modifier = t.mob_ref().attrs.friction_modifier as f32;
-    let block_friction = if t.on_ground() {
+    // Paper's `frictionState`: true takes the ground's friction also in the air, false none.
+    let paper_friction = t.ents.friction(t.id);
+    let block_friction = if t.on_ground() || paper_friction == Some(true) {
         modified_friction(
             t.level.block(below).block().info().friction,
             friction_modifier,
@@ -202,7 +204,11 @@ fn travel_in_air(t: &mut Tick<'_, '_>, input: Vec3) {
     }
     let drag_modifier = t.mob_ref().attrs.air_drag_modifier as f32;
     let air_drag = modified_friction(0.91, drag_modifier);
-    let friction = block_friction * air_drag;
+    let friction = if paper_friction == Some(false) {
+        1.0
+    } else {
+        block_friction * air_drag
+    };
     let vertical = if omnidirectional_air_mover(t.mob_ref()) {
         air_drag
     } else {
@@ -222,7 +228,7 @@ fn travel_in_air(t: &mut Tick<'_, '_>, input: Vec3) {
 
 /// `omnidirectionalAirMover`: parrots, bees and sulfur cubes holding a block slow down
 /// vertically like horizontally in the air.
-fn omnidirectional_air_mover(m: &super::super::MobData) -> bool {
+pub(crate) fn omnidirectional_air_mover(m: &super::super::MobData) -> bool {
     match m.kind {
         super::super::Kind::Parrot | super::super::Kind::Bee => true,
         super::super::Kind::SulfurCube => {

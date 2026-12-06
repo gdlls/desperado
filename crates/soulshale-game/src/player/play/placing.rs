@@ -134,9 +134,14 @@ impl Digging {
         if !dig_events::can_build(ctx, target, state, hand_index(hand), buildable) {
             return false;
         }
+        let placed = crate::hooks::BlockPlaced {
+            against: target.relative(place_ctx.face.opposite()),
+            hand: hand_index(hand),
+            item: stack,
+        };
         if !ctx
             .hooks
-            .block_place(ctx.level.hook_world(), ctx.actor.uuid, target, state)
+            .block_place(ctx.hook_world(), ctx.actor.uuid, target, state, &placed)
         {
             return false;
         }
@@ -239,9 +244,11 @@ impl Digging {
             // or its front has text that is not plain.
             if crate::block::sign::is_sign(placed.block())
                 && let Some(player) = ctx.actor.entity
-                && let Some(crate::level::BlockEntity::Sign(sign)) = level.block_entity_mut(target)
+                && let Some(crate::level::BlockEntity::Sign(sign)) = level.block_entity(target)
                 && !sign.waxed
                 && sign.front.has_editable_text()
+                && crate::block::sign::open_allowed(level, player, target, true, true)
+                && let Some(crate::level::BlockEntity::Sign(sign)) = level.block_entity_mut(target)
             {
                 sign.editor = Some(ctx.actor.uuid);
                 level.request_sign_editor(player, target, true);
@@ -399,7 +406,7 @@ impl Digging {
             return false;
         }
         if !ctx.hooks.player_interact(
-            ctx.level.hook_world(),
+            ctx.hook_world(),
             ctx.actor.uuid,
             soulshale_abi::interact::USE_ITEM,
             hand_index(hand),

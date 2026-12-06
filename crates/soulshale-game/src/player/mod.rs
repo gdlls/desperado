@@ -174,6 +174,37 @@ impl sink::PacketSink for NoSink {
 }
 
 impl PlayerData {
+    /// The player is vanished (`/soulshale vanish`).
+    #[inline]
+    pub fn vanished(&self) -> bool {
+        self.connection.chunks.vanish.vanished
+    }
+
+    /// `isSpectator()` as the world around the player sees it: a spectator, or a vanished
+    /// player, which mobs, block triggers, vibrations and other entities ignore alike. The
+    /// player's own mechanics (flight, collisions with blocks) keep reading
+    /// [`PlayerData::game_mode`].
+    #[inline]
+    pub fn unseen(&self) -> bool {
+        self.game_mode == GameMode::Spectator || self.vanished()
+    }
+
+    /// Takes the world actions of the player's moves; a vanished player's leave no trace
+    /// ([`crate::mob::WorldAction::leaves_trace`]).
+    pub fn take_world_actions(&mut self) -> impl Iterator<Item = crate::mob::WorldAction> + '_ {
+        let vanished = self.vanished();
+        self.survival
+            .world_actions
+            .drain(..)
+            .filter(move |a| !vanished || !a.leaves_trace())
+    }
+
+    /// [`PlayerData::unseen`] or in creative mode (`NO_CREATIVE_OR_SPECTATOR` negated).
+    #[inline]
+    pub fn unseen_or_creative(&self) -> bool {
+        self.game_mode == GameMode::Creative || self.unseen()
+    }
+
     /// `restoreFrom` after a death, with `keep_rule` the `keepInventory` game rule (a plugin's
     /// choice at death wins, spectators always keep). Without keeping, the new player starts
     /// empty (no `transferInventoryXpAndScore`), also of what reached the inventory on the
@@ -186,6 +217,8 @@ impl PlayerData {
             inventory.items.fill(crate::item::ItemStack::EMPTY);
             inventory.armor.fill(crate::item::ItemStack::EMPTY);
             inventory.offhand = crate::item::ItemStack::EMPTY;
+            inventory.body = crate::item::ItemStack::EMPTY;
+            inventory.saddle = crate::item::ItemStack::EMPTY;
         }
         self.survival = self.survival.respawned(keep);
     }
@@ -467,6 +500,9 @@ pub fn locale_change(
         });
     }
 }
+
+#[cfg(test)]
+mod vanish_tests;
 
 #[cfg(test)]
 mod eye_tests {

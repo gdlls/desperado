@@ -112,6 +112,11 @@ pub(crate) fn to_v2(kind: u32) -> Option<u32> {
 /// The host's slot of `PLAYER_CUSTOM_CLICK`, an event of ABI 2 only.
 pub(crate) const PLAYER_CUSTOM_CLICK: u32 = 160;
 
+/// The host's slots of the voice chat's events (ABI 2 only), which run on no owner.
+pub(crate) const VOICE_CONNECTED: u32 = 266;
+pub(crate) const VOICE_DISCONNECTED: u32 = 267;
+pub(crate) const VOICE_SPEAK: u32 = 268;
+
 /// The built-in events of ABI 2 only as (host slot, ABI 2 kind). Their slots lie between the
 /// ABI 1 kinds and ABI 1's plugin events (192 on) and have a bit in the subscription mask; ABI 1
 /// cannot subscribe them ([`to_v2`] knows only [`KINDS`]). The server's hook points name them
@@ -142,6 +147,9 @@ const V2_ONLY: &[(u32, u32)] = &[
     (263, v2::PLAYER_SPAWN_LOCATION),
     (264, v2::SERVER_COMMAND),
     (265, v2::UNKNOWN_COMMAND),
+    (VOICE_CONNECTED, v2::VOICE_CONNECTED),
+    (VOICE_DISCONNECTED, v2::VOICE_DISCONNECTED),
+    (VOICE_SPEAK, v2::VOICE_SPEAK),
     // Gameplay and entities: 320 to 383.
     (320, v2::ENTITY_EXHAUSTION),
     (321, v2::ITEM_DAMAGE),
@@ -212,6 +220,23 @@ static SLOT_OF: [u16; V2_SPAN] = {
         }
         i += 1;
     }
+    // The world and system slots in the span too: a hook point that asks by the ABI 2 kind
+    // (the pre-login) finds its slot.
+    let world = soulshale_abi::host_slot::WORLD_SLOTS;
+    let mut i = 0;
+    while i < world.len() {
+        let (slot, kind) = world[i];
+        assert!(slot > 0 && slot < 512 && kind >= FIRST_V2);
+        let at = (kind - FIRST_V2) as usize;
+        if at < V2_SPAN {
+            assert!(table[at] == 0);
+            #[allow(clippy::cast_possible_truncation, reason = "asserted below 512")]
+            {
+                table[at] = slot as u16;
+            }
+        }
+        i += 1;
+    }
     table
 };
 
@@ -255,4 +280,41 @@ pub(crate) fn v2_of_slot(slot: u32) -> Option<u32> {
         .chain(soulshale_abi::host_slot::WORLD_SLOTS)
         .find(|&&(k1, _)| k1 == slot)
         .map(|&(_, k2)| k2)
+}
+
+#[cfg(test)]
+mod tests {
+    use soulshale_abi::host_slot;
+    use soulshale_abi::v2::events::event as v2;
+
+    /// The server asks for the pre-login by its ABI 2 kind; subscriptions sit on its slot.
+    #[test]
+    fn world_slot_events_are_found_by_their_abi2_kind() {
+        assert_eq!(
+            super::host_kind(v2::PLAYER_PRE_LOGIN),
+            host_slot::PLAYER_PRE_LOGIN
+        );
+        assert_eq!(
+            super::host_kind(v2::LIGHTNING_STRIKE),
+            host_slot::LIGHTNING_STRIKE
+        );
+        assert_eq!(super::host_kind(v2::CHUNKS_SAVED), host_slot::CHUNKS_SAVED);
+        assert_eq!(super::host_kind(v2::VOICE_SPEAK), super::VOICE_SPEAK);
+        assert_eq!(
+            super::v2_of_slot(super::VOICE_CONNECTED),
+            Some(v2::VOICE_CONNECTED)
+        );
+        assert_eq!(
+            super::to_v1(v2::CHUNKS_SAVED),
+            Some(host_slot::CHUNKS_SAVED)
+        );
+    }
+
+    #[test]
+    fn voice_events_cost_a_mask_check_without_listeners() {
+        let host = crate::PluginHost::empty();
+        assert!(!host.wants(v2::VOICE_SPEAK));
+        assert!(!host.voice_event(v2::VOICE_SPEAK, 1, true));
+        assert!(!host.voice_event(v2::PLAYER_JOIN, 1, false));
+    }
 }

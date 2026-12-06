@@ -110,6 +110,10 @@ pub struct NetConfig {
     /// Default 4096 (about a minute of a playing client's packets, so server lag spikes never
     /// kick).
     pub max_inbound_packets: usize,
+    /// Leave out a packet too large to send instead of closing the connection (a menu's
+    /// content goes slot by slot). Chat packets are always left out, like in Vanilla. Default
+    /// false (Vanilla).
+    pub degrade_oversized_packets: bool,
     /// Joined connections waiting for the server (SEC-18). Default 256.
     pub max_pending_joins: usize,
     /// Rate limit per bucket, indexed by [`Bucket::index`] (SEC-16).
@@ -125,9 +129,16 @@ pub struct NetConfig {
     /// With legacy forwarding, the `BungeeGuard` tokens one of which the proxy must present.
     /// Default none (unchecked).
     pub bungeeguard_tokens: Option<crate::bungee::Tokens>,
+    /// Addresses or networks of the proxies (and NAT gateways) in front of the server: exempt
+    /// from the per-address limits, and with legacy forwarding the only sources whose
+    /// forwarded data is accepted. Default none.
+    pub trusted_proxies: Vec<crate::limits::IpNet>,
     /// With forwarding on, also accept clients that connect directly (they log in normally).
     /// Default false: direct connections are refused (SEC-14).
     pub allow_direct_connections: bool,
+    /// Login names may only use letters, digits, `_` and `.`. Default false (Vanilla: every
+    /// printable ASCII character).
+    pub reasonable_player_names: bool,
     /// Older client versions accepted through the multi-version layer. Default none.
     pub multiversion: soulshale_multiversion::Accepted,
     /// Answer server list pings (`enable-status`). Default true.
@@ -141,6 +152,9 @@ pub struct NetConfig {
     pub resource_pack: Option<ResourcePackInfo>,
     /// Links sent in configuration (`bug-report-link`). Default none.
     pub server_links: Vec<soulshale_protocol::packets::common::ServerLink>,
+    /// Plugin channels the server receives, announced with `minecraft:register` in
+    /// configuration (the voice chat's). Default none.
+    pub channels: Vec<&'static str>,
     /// Codes of conduct by lower-case language (`enable-code-of-conduct`). Default none.
     pub code_of_conduct: std::collections::BTreeMap<String, String>,
     /// The packet tap: where plugins listen on packets. Default: no listeners.
@@ -186,19 +200,23 @@ impl Default for NetConfig {
             auth_timeout: Duration::from_secs(10),
             max_outbound_bytes: 8 << 20,
             max_inbound_packets: 4096,
+            degrade_oversized_packets: false,
             max_pending_joins: 256,
             rate_limits: RateLimit::buckets(500.0, 7.0),
             brand: "soulshale".into(),
             forwarding_secret: None,
             bungee_forwarding: false,
             bungeeguard_tokens: None,
+            trusted_proxies: Vec::new(),
             allow_direct_connections: false,
+            reasonable_player_names: false,
             multiversion: soulshale_multiversion::Accepted::default(),
             enable_status: true,
             rate_limit: 0,
             log_ips: true,
             resource_pack: None,
             server_links: Vec::new(),
+            channels: Vec::new(),
             code_of_conduct: std::collections::BTreeMap::new(),
             tap: std::sync::Arc::default(),
             on_idle: None,

@@ -394,6 +394,29 @@ fn parents(
     }
 }
 
+/// About the bytes a tag takes in binary NBT (`Tag.sizeInBytes`, without its name).
+pub(crate) fn approx_bytes(tag: &Tag) -> usize {
+    match tag {
+        Tag::Byte(_) => 1,
+        Tag::Short(_) => 2,
+        Tag::Int(_) | Tag::Float(_) => 4,
+        Tag::Long(_) | Tag::Double(_) => 8,
+        Tag::String(s) => s.len().saturating_add(2),
+        Tag::ByteArray(a) => a.len().saturating_add(4),
+        Tag::IntArray(a) => a.len().saturating_mul(4).saturating_add(4),
+        Tag::LongArray(a) => a.len().saturating_mul(8).saturating_add(4),
+        Tag::List(l) => {
+            l.0.iter()
+                .map(approx_bytes)
+                .fold(5usize, usize::saturating_add)
+        }
+        Tag::Compound(c) => c.iter().fold(1usize, |sum, (key, value)| {
+            sum.saturating_add(key.len().saturating_add(3))
+                .saturating_add(approx_bytes(value))
+        }),
+    }
+}
+
 /// `NbtPath.isTooDeep`.
 pub(crate) fn depth_of(tag: &Tag, depth: usize) -> bool {
     if depth >= MAX_DEPTH {

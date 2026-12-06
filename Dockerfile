@@ -1,4 +1,4 @@
-# syntax=docker/dockerfile:1
+# syntax=docker/dockerfile:1.29.0@sha256:572cebbc2b15e6f84c077742952674889cb63cd5e9b80abdffcbe587b6f19183
 #
 # The Soulshale server image: one static (musl) binary on an empty base. /licenses/ holds the
 # licences (LICENSE, NOTICE, THIRD-PARTY-LICENSES, THIRD-PARTY-IMAGE.txt).
@@ -25,6 +25,8 @@ ARG ZIG_VERSION=0.14.1
 ARG ZIG_SHA256_X86_64=24aeeec8af16c381934a6cd7d95c807a8cb2cf7df9fa40d359aa884195c4716c
 ARG ZIG_SHA256_AARCH64=f7a654acc967864f7a050ddacfaa778c7504a0eca8d2b678839c21eea47c992b
 ARG ZIGBUILD_VERSION=0.24.1
+ARG ZIGBUILD_SHA256_X86_64=32581c8e13f27a807bb244aaaac870522f5b51263c766cf77b1a99771ce9fa5c
+ARG ZIGBUILD_SHA256_AARCH64=70bb4c9cc71a6d16211b9079996e3cd588671053312adeff4d043499ed887601
 ARG CARGO_ABOUT_VERSION=0.9.3
 ARG CARGO_ABOUT_SHA256_X86_64=3ad1e94ea1e63d69d1961f4fb15ccbbe9575d906111f96d2cb4dce6df48f71b4
 ARG CARGO_ABOUT_SHA256_AARCH64=eb4d9ff6ebd2518152a8308729431a04b3836e71d2bd5ead7aea69f91a71162e
@@ -32,8 +34,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends curl xz-utils c
     && rm -rf /var/lib/apt/lists/* \
     && arch="$(uname -m)" \
     && case "${arch}" in \
-      x86_64) about_sha="${CARGO_ABOUT_SHA256_X86_64}" zig_sha="${ZIG_SHA256_X86_64}" ;; \
-      aarch64) about_sha="${CARGO_ABOUT_SHA256_AARCH64}" zig_sha="${ZIG_SHA256_AARCH64}" ;; \
+      x86_64) about_sha="${CARGO_ABOUT_SHA256_X86_64}" zig_sha="${ZIG_SHA256_X86_64}" zigbuild_sha="${ZIGBUILD_SHA256_X86_64}" ;; \
+      aarch64) about_sha="${CARGO_ABOUT_SHA256_AARCH64}" zig_sha="${ZIG_SHA256_AARCH64}" zigbuild_sha="${ZIGBUILD_SHA256_AARCH64}" ;; \
       *) echo "unsupported build architecture ${arch}" >&2; exit 1 ;; \
     esac \
     && about="cargo-about-${CARGO_ABOUT_VERSION}-${arch}-unknown-linux-musl" \
@@ -43,8 +45,11 @@ RUN apt-get update && apt-get install -y --no-install-recommends curl xz-utils c
     && curl -fsSL -o /tmp/zig.tar.xz "https://ziglang.org/download/${ZIG_VERSION}/zig-${arch}-linux-${ZIG_VERSION}.tar.xz" \
     && echo "${zig_sha}  /tmp/zig.tar.xz" | sha256sum -c - \
     && tar -xJf /tmp/zig.tar.xz -C /opt && ln -s /opt/zig-*/zig /usr/local/bin/zig \
-    && rm /tmp/about.tar.gz /tmp/zig.tar.xz \
-    && cargo install --locked cargo-zigbuild --version "${ZIGBUILD_VERSION}" \
+    && zigbuild="cargo-zigbuild-${arch}-unknown-linux-gnu" \
+    && curl -fsSL -o /tmp/zigbuild.tar.xz "https://github.com/rust-cross/cargo-zigbuild/releases/download/v${ZIGBUILD_VERSION}/${zigbuild}.tar.xz" \
+    && echo "${zigbuild_sha}  /tmp/zigbuild.tar.xz" | sha256sum -c - \
+    && tar -xJf /tmp/zigbuild.tar.xz --strip-components=1 -C /usr/local/cargo/bin "${zigbuild}/cargo-zigbuild" \
+    && rm /tmp/about.tar.gz /tmp/zig.tar.xz /tmp/zigbuild.tar.xz \
     && rustup target add x86_64-unknown-linux-musl aarch64-unknown-linux-musl \
        x86_64-unknown-linux-gnu aarch64-unknown-linux-gnu
 WORKDIR /src
@@ -72,7 +77,7 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry,sharing=locked \
     && CFLAGS_x86_64_unknown_linux_musl=-mevex512 cargo zigbuild --release --locked -p soulshale --target "${triple}" \
     && mkdir -p /out && cp "target/${triple}/release/soulshale" /out/soulshale \
     # Only for the x86-64 target: for arm64 the variable reaches the host's gcc (build scripts).
-    && CFLAGS_x86_64_unknown_linux_gnu="${evex}" cargo zigbuild --release --locked -p soulshale --features mimalloc --target "${gnu}.2.28" \
+    && CFLAGS_x86_64_unknown_linux_gnu="${evex}" cargo zigbuild --release --locked -p soulshale --features release-allocator --target "${gnu}.2.28" \
     && cp "target/${gnu}/release/soulshale" /out/soulshale-gnu \
     # amd64: also the x86-64-v3 build (AVX2), which the baseline binary starts where the CPU has it.
     && if [ "${TARGETARCH}" = amd64 ]; then \

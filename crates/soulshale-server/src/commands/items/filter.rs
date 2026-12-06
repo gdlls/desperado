@@ -11,7 +11,7 @@ use soulshale_command::{
 };
 use soulshale_data::registry::{DATA_COMPONENT_TYPE, ITEM};
 use soulshale_game::entities::Entities;
-use soulshale_game::inventory::OFFHAND;
+use soulshale_game::inventory::SADDLE;
 use soulshale_game::item::{self, ItemStack};
 use soulshale_nbt::{Compound, Tag};
 use soulshale_protocol::codec::Reader;
@@ -420,7 +420,7 @@ fn clear_player(
         count = count.saturating_add(removed);
     };
     let inventory = &mut player.inventory;
-    for index in 0..=OFFHAND {
+    for index in 0..=SADDLE {
         if let Some(stack) = inventory.get_mut(index) {
             take(stack);
         }
@@ -452,8 +452,8 @@ pub(crate) fn clear(
     let counting = max == 0;
     let mut tracker = Tracker::<Component>::default();
     for player in &players {
-        let count = match player.entity {
-            Some(id) => clear_player(&mut env.level.entities, id, &accepted, counting, max),
+        let count = match env.target_level(player) {
+            Some((level, id)) => clear_player(&mut level.entities, id, &accepted, counting, max),
             None => {
                 if !counting {
                     let accepted = accepted.clone();

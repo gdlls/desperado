@@ -230,12 +230,14 @@ pub(crate) fn advancement(
     let criterion_index = criterion.as_ref().map(|(c, _)| *c);
     let mut tracker = Tracker::<Component>::default();
     for player in &players {
-        let count = match player.entity {
-            Some(id) => {
-                let count = perform_on(env.level, id, action, &list, criterion_index, show);
-                crate::progress::grant_rewards(env, id);
-                count
-            }
+        let here = env.at_target(player, |env, player| {
+            let id = player.entity?;
+            let count = perform_on(env.level, id, action, &list, criterion_index, show);
+            crate::progress::grant_rewards(env, id);
+            Some(count)
+        });
+        let count = match here {
+            Some(count) => count,
             None => {
                 let (uuid, targets) = (player.uuid, list.clone());
                 let global = env.global.arc();

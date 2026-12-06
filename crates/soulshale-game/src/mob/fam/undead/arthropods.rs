@@ -140,7 +140,7 @@ pub fn check_spawn_rules(
             let mut near = false;
             ents.store.for_each_in(&area, true, |id| {
                 if let (Some(p), Some(e)) = (ents.player(id), ents.store.get(id))
-                    && p.game_mode != soulshale_config::GameMode::Spectator
+                    && !p.unseen()
                     && e.pos().distance_to_sqr(c) < 25.0
                 {
                     near = true;

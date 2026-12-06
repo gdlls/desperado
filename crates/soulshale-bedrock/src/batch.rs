@@ -89,6 +89,8 @@ pub enum BatchError {
     Malformed(io::Error),
     /// More packets than allowed in one batch.
     TooManyPackets,
+    /// The connection's byte budget is used up.
+    Budget,
 }
 
 impl std::fmt::Display for BatchError {
@@ -99,6 +101,7 @@ impl std::fmt::Display for BatchError {
             Self::Inflate => f.write_str("batch does not inflate within the limit"),
             Self::Malformed(e) => write!(f, "malformed batch: {e}"),
             Self::TooManyPackets => f.write_str("too many packets in one batch"),
+            Self::Budget => f.write_str("too much data"),
         }
     }
 }
@@ -151,8 +154,14 @@ impl Codec {
         self.decrypt = Some(Cipher::new(key));
     }
 
-    /// Turns a received batch into packets (each `header VarInt + body`).
-    pub fn decode(&mut self, mut data: Vec<u8>, out: &mut Vec<Vec<u8>>) -> Result<(), BatchError> {
+    /// Turns a received batch into packets (each `header VarInt + body`) and returns the
+    /// batch's plain size. Inflating stops past `budget` bytes (the connection's byte budget).
+    pub fn decode(
+        &mut self,
+        mut data: Vec<u8>,
+        out: &mut Vec<Vec<u8>>,
+        budget: usize,
+    ) -> Result<usize, BatchError> {
         if let Some(c) = &mut self.decrypt {
             c.decrypt(&mut data)?;
         }
@@ -163,13 +172,18 @@ impl Codec {
                 COMPRESSION_DEFLATE => {
                     use std::io::Read;
                     self.scratch.clear();
-                    let limit = u64::try_from(self.max_inflated).unwrap_or(u64::MAX);
+                    let max = self.max_inflated.min(budget);
+                    let limit = u64::try_from(max).unwrap_or(u64::MAX);
                     flate2::read::DeflateDecoder::new(rest)
                         .take(limit.saturating_add(1))
                         .read_to_end(&mut self.scratch)
                         .map_err(|_| BatchError::Inflate)?;
-                    if self.scratch.len() > self.max_inflated {
-                        return Err(BatchError::Inflate);
+                    if self.scratch.len() > max {
+                        return Err(if max < self.max_inflated {
+                            BatchError::Budget
+                        } else {
+                            BatchError::Inflate
+                        });
                     }
                     &self.scratch
                 }
@@ -178,6 +192,10 @@ impl Codec {
         } else {
             &data
         };
+        let size = plain.len();
+        if size > budget {
+            return Err(BatchError::Budget);
+        }
         let mut r = Reader::new(plain);
         while r.remaining() > 0 {
             if out.len() >= self.max_packets {
@@ -192,7 +210,7 @@ impl Codec {
             // A large login batch must not pin its buffer for the whole session.
             self.scratch = Vec::new();
         }
-        Ok(())
+        Ok(size)
     }
 
     /// Encodes packets (already `header + body`, VarInt-prefixed and concatenated in `plain`)
@@ -263,7 +281,7 @@ mod tests {
             push_packet(&mut plain, 1, b"x");
             let wire = server.encode(&plain);
             let mut packets = Vec::new();
-            client.decode(wire, &mut packets).unwrap();
+            client.decode(wire, &mut packets, usize::MAX).unwrap();
             assert_eq!(packets.len(), 2);
             assert_eq!(split_packet(&packets[0]).unwrap(), (9, &[round; 300][..]));
         }
@@ -280,7 +298,7 @@ mod tests {
         push_packet(&mut plain, 9, &[0; 4096]);
         let wire = server.encode(&plain);
         assert_eq!(
-            client.decode(wire, &mut Vec::new()),
+            client.decode(wire, &mut Vec::new(), usize::MAX),
             Err(BatchError::Inflate)
         );
 
@@ -290,6 +308,9 @@ mod tests {
         b.enable_encryption([1; 32]);
         let mut wire = a.encode(b"\x01\x01");
         wire[0] ^= 1;
-        assert_eq!(b.decode(wire, &mut Vec::new()), Err(BatchError::Checksum));
+        assert_eq!(
+            b.decode(wire, &mut Vec::new(), usize::MAX),
+            Err(BatchError::Checksum)
+        );
     }
 }

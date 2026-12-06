@@ -84,6 +84,8 @@ pub(crate) struct Player {
     /// The client's compression threshold, offered to backends for a trusted link; `None` if
     /// the link is off.
     pub(crate) link_threshold: Option<i32>,
+    /// [`velocity::Standing::bits`] of the player for the next login (admin, vanished).
+    pub(crate) standing: Arc<std::sync::atomic::AtomicU8>,
 }
 
 /// Connects and logs in.
@@ -164,6 +166,13 @@ async fn login(name: Arc<str>, address: &str, player: &Player) -> Result<Backend
                             &mut answer,
                         );
                         Some(RawBytes(std::mem::take(&mut answer)))
+                    }
+                    Some(secret) if q.channel.as_str() == velocity::STANDING_CHANNEL => {
+                        answer.clear();
+                        let bits = player.standing.load(std::sync::atomic::Ordering::Relaxed);
+                        let standing = velocity::Standing::from_bits(bits);
+                        velocity::standing_answer(secret, &q.payload.0, standing, &mut answer)
+                            .then(|| RawBytes(std::mem::take(&mut answer)))
                     }
                     Some(secret) if q.channel.as_str() == velocity::LINK_CHANNEL => {
                         answer.clear();
@@ -453,6 +462,7 @@ mod tests {
             token: None,
             compression_level: 4,
             link_threshold,
+            standing: Arc::default(),
         });
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
@@ -487,6 +497,7 @@ mod tests {
             token: None,
             compression_level: 4,
             link_threshold: None,
+            standing: Arc::default(),
         };
         assert_eq!(
             legacy_host("lobby", &player, None),

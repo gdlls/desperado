@@ -42,6 +42,7 @@ pub fn update(root: &Path, version: Option<&str>, local_jar: Option<&Path>) -> R
         version,
         local_jar,
         Extractor::Full,
+        None,
     )?;
     let dir = store_full(root, &x)?;
     let inner_sha256 = sha256_file(&x.inner_jar)?;
@@ -78,6 +79,7 @@ pub fn multiversion_add(root: &Path, args: &[&str]) -> Result<()> {
             Some(id),
             None,
             Extractor::Multiversion,
+            None,
         )?;
         let dir = cache::store(root, &pin(&x.info), Extractor::Multiversion, |out| {
             crate::keep::keep(&x, out)

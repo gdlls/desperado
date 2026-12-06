@@ -443,7 +443,7 @@ fn nearest_player_near(level: &Level, pos: BlockPos) -> bool {
     let at = Vec3::new(f64::from(pos.x), f64::from(pos.y), f64::from(pos.z));
     let range = PLAYER_DETECTION_RANGE * PLAYER_DETECTION_RANGE;
     level.entities.players.iter().any(|(id, p)| {
-        p.game_mode != soulshale_config::GameMode::Spectator
+        !p.unseen()
             && level
                 .entities
                 .store

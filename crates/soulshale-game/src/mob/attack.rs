@@ -457,8 +457,11 @@ pub fn player_attack(
     };
     let magic_boost = scale * (enchanted - base_damage);
     base_damage *= 0.2 + scale * scale * 0.8;
-    // `onAttack`: `resetOnlyAttackStrengthTicker`.
-    if let Some(p) = ents.player_mut(attacker) {
+    // `onAttack`: `resetOnlyAttackStrengthTicker` (Paper's `PlayerAttackEntityCooldownResetEvent`
+    // may keep the cooldown going).
+    if crate::gameplay_actions::attack_cooldown_reset(ents, attacker, target, scale)
+        && let Some(p) = ents.player_mut(attacker)
+    {
         p.survival.attack_ticker = 0;
     }
     if deflect_projectile(ents, env, attacker, target) {

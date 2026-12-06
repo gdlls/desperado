@@ -45,7 +45,7 @@ pub(super) fn debug(
         .ok_or_else(|| CommandError::new("argument.entity.notfound.player", vec![]))?;
     let source = source.clone();
     let world = entry.world;
-    global.run_in_world(world, move |w| {
+    let queued = global.run_in_world(world, move |w| {
         let view = w
             .level()
             .entities
@@ -89,6 +89,9 @@ pub(super) fn debug(
             );
         });
     });
+    if !queued {
+        return Err(super::soulshale_cmd::not_running());
+    }
     Ok(1)
 }
 

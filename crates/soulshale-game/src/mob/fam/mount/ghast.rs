@@ -293,7 +293,7 @@ fn player_above_of(ents: &crate::entities::Entities, id: EntityId) -> bool {
         let Some(p) = ents.player(id) else {
             return;
         };
-        if p.game_mode == soulshale_config::GameMode::Spectator {
+        if p.unseen() {
             return;
         }
         // `getRootVehicle`.
@@ -701,7 +701,7 @@ fn tempting_player(t: &Tick<'_, '_>) -> Option<EntityId> {
         let Some(pd) = t.ents.player(id) else {
             return;
         };
-        if pd.game_mode == soulshale_config::GameMode::Spectator || pd.survival.is_dead_or_dying() {
+        if pd.unseen() || pd.survival.is_dead_or_dying() {
             return;
         }
         let holds = [EquipmentSlot::MainHand, EquipmentSlot::OffHand]

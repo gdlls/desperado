@@ -369,7 +369,7 @@ write_if_changed /usr/local/bin/soulshale-replay-worker 755 <<'EOF'
 # (soulshale-replay-worker.timer, every 20 minutes): outside the nightly window (00:15-03:15
 # Europe/Berlin) takes the lock without waiting (held: next time), puts the newest dev commit
 # whose CI passed into /opt/soulshale-work/src (or the branch in /etc/soulshale-replay-worker.ref
-# while that commit does not contain the branch yet) and runs its scripts/testserver/replay-worker.sh
+# while that commit does not contain the branch yet; a deleted branch removes the file) and runs its scripts/testserver/replay-worker.sh
 # at low CPU and IO priority: new recordings start for 25 minutes, a started one may finish
 # up to the nightly window (two hours at most).
 # Installed by scripts/testserver/provision-test2.sh.
@@ -401,10 +401,20 @@ git_work() {
 git_work fetch --quiet origin "+refs/heads/dev:refs/heads/dev" || { echo "cannot fetch dev" >&2; exit 1; }
 if [ -s /etc/soulshale-replay-worker.ref ]; then
     ref=$(cat /etc/soulshale-replay-worker.ref)
-    if git_work fetch --quiet origin "+refs/heads/$ref:refs/heads/$ref" \
-        && ! git_work merge-base --is-ancestor "refs/heads/$ref" "$sha"; then
-        sha=$(git_work rev-parse "refs/heads/$ref")
-    fi
+    git_work ls-remote --exit-code --heads origin "$ref" > /dev/null
+    case $? in
+    2)
+        # The branch was deleted (landed): dev from now on.
+        echo "branch $ref no longer exists, replaying dev from now on"
+        rm -f /etc/soulshale-replay-worker.ref
+        ;;
+    0)
+        if git_work fetch --quiet origin "+refs/heads/$ref:refs/heads/$ref" \
+            && ! git_work merge-base --is-ancestor "refs/heads/$ref" "$sha"; then
+            sha=$(git_work rev-parse "refs/heads/$ref")
+        fi
+        ;;
+    esac
 fi
 git_work reset --quiet --hard "$sha"
 git_work clean -qffdx -e /target

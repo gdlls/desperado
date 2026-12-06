@@ -218,11 +218,14 @@ fn finish(
 ) -> io::Result<()> {
     match to {
         WorldFormat::Soulshale => mark_own_format(level_dir)?,
-        WorldFormat::Anvil => match fs::remove_file(marker_path(level_dir)) {
-            Ok(()) => {}
-            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
-            Err(e) => return Err(e),
-        },
+        WorldFormat::Anvil => {
+            match fs::remove_file(marker_path(level_dir)) {
+                Ok(()) => {}
+                Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+                Err(e) => return Err(e),
+            }
+            sync_hint(level_dir, WorldFormat::Anvil)?;
+        }
     }
     let from = to.other();
     for dir in dimension_dirs {
@@ -378,11 +381,18 @@ fn read_marker(level_dir: &Path) -> io::Result<Option<Marker>> {
 
 /// Writes the marker of this data version with the older data versions records may have.
 fn write_marker(level_dir: &Path, older: &[i32]) -> io::Result<()> {
-    let mut text = format!("format = \"vwr\"\nversion = 1\ndata-version = {DATA_VERSION}\n");
-    if !older.is_empty() {
+    write_marker_of(level_dir, DATA_VERSION, older)
+}
+
+/// Writes the marker of `data_version` with the older data versions records may have.
+fn write_marker_of(level_dir: &Path, data_version: i32, older: &[i32]) -> io::Result<()> {
+    let older = if older.is_empty() {
+        String::new()
+    } else {
         let list: Vec<String> = older.iter().map(i32::to_string).collect();
-        text.push_str(&format!("older-data-versions = \"{}\"\n", list.join(",")));
-    }
+        format!("older-data-versions = \"{}\"\n", list.join(","))
+    };
+    let text = format!("format = \"vwr\"\nversion = 1\ndata-version = {data_version}\n{older}");
     files::write_atomic(&marker_path(level_dir), text.as_bytes(), false)
 }
 
@@ -418,11 +428,66 @@ pub fn detect(level_dir: &Path, dimension_dirs: &[PathBuf]) -> io::Result<Option
         }
         return Ok(Some(WorldFormat::Soulshale));
     }
+    if let Some(version) = lost_marker(level_dir, dimension_dirs)? {
+        return Ok(Some(version));
+    }
     let anvil = level_dir.join("level.dat").exists()
         || dimension_dirs
             .iter()
             .any(|dir| count_files(dir, WorldFormat::Anvil) > 0);
     Ok(anvil.then_some(WorldFormat::Anvil))
+}
+
+/// An own-format world whose `soulshale/format` marker was deleted (with or without its
+/// folder): its `.vwr` files and no `.mca` file, and no conversion under way. Taken for
+/// Anvil it would be generated anew over its own files, so the marker is written again, with
+/// the newest id table that is left (else this version's) and a warning.
+fn lost_marker(level_dir: &Path, dimension_dirs: &[PathBuf]) -> io::Result<Option<WorldFormat>> {
+    let own = dimension_dirs
+        .iter()
+        .any(|dir| count_files(dir, WorldFormat::Soulshale) > 0);
+    let anvil = dimension_dirs
+        .iter()
+        .any(|dir| count_files(dir, WorldFormat::Anvil) > 0);
+    if !own || anvil || journal_path(level_dir).exists() {
+        return Ok(None);
+    }
+    let tables: Vec<i32> = fs::read_dir(level_dir.join("soulshale"))
+        .into_iter()
+        .flatten()
+        .filter_map(Result::ok)
+        .filter_map(|e| {
+            let name = e.file_name().into_string().ok()?;
+            name.strip_prefix("ids-")?
+                .strip_suffix(".txt.zst")?
+                .parse::<i32>()
+                .ok()
+        })
+        .filter(|&v| v <= DATA_VERSION)
+        .collect();
+    match tables.iter().max() {
+        Some(&newest) if newest != DATA_VERSION => {
+            let mut older = tables.clone();
+            older.retain(|&v| v != newest);
+            older.sort_unstable();
+            write_marker_of(level_dir, newest, &older)?;
+        }
+        _ => mark_own_format(level_dir)?,
+    }
+    log::warn!(
+        "{} is missing, but the world's chunks are in the own format (.vwr files): wrote it \
+         again{}. Do not delete the folder {}.",
+        marker_path(level_dir).display(),
+        if tables.is_empty() {
+            format!(
+                ", assuming the chunks were saved by this version (data version {DATA_VERSION})"
+            )
+        } else {
+            String::new()
+        },
+        level_dir.join("soulshale").display()
+    );
+    Ok(Some(WorldFormat::Soulshale))
 }
 
 /// Region files of `format` in a dimension folder.
@@ -457,7 +522,44 @@ fn region_files(dir: &Path, format: WorldFormat) -> Vec<(PathBuf, (i32, i32))> {
 /// its id table.
 pub fn mark_own_format(level_dir: &Path) -> io::Result<()> {
     write_id_table(level_dir)?;
-    write_marker(level_dir, &[])
+    write_marker(level_dir, &[])?;
+    sync_hint(level_dir, WorldFormat::Soulshale)
+}
+
+/// The plain-text note in the folder of an own-format world for whoever copies it into another
+/// server (#723); Vanilla, Paper and Spigot ignore it.
+pub const HINT_FILE: &str = "README-SOULSHALE.txt";
+
+const HINT_TEXT: &str = "\
+This world is stored in Soulshale's own world format (region files ending in .vwr).
+
+Vanilla, Paper, Spigot and other servers cannot read these files: copied there as it is, the
+world is generated anew. To open it in another server, first make a Vanilla (Anvil) copy:
+
+    soulshale export <folder>
+
+or convert this world in place with `soulshale convert --to anvil`.
+More: https://docs.soulshale.org/guides/move-a-world
+
+Soulshale writes this file itself and removes it when the world is stored in the Anvil format.
+";
+
+/// Writes [`HINT_FILE`] into an own-format world (only when its content differs, so backups see
+/// no change) and removes it from an Anvil world.
+pub fn sync_hint(level_dir: &Path, format: WorldFormat) -> io::Result<()> {
+    let path = level_dir.join(HINT_FILE);
+    match format {
+        WorldFormat::Soulshale => {
+            if fs::read(&path).is_ok_and(|old| old == HINT_TEXT.as_bytes()) {
+                return Ok(());
+            }
+            fs::write(&path, HINT_TEXT)
+        }
+        WorldFormat::Anvil => match fs::remove_file(&path) {
+            Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
+            _ => Ok(()),
+        },
+    }
 }
 
 /// Before an own-format world of an older data version is written to: writes this version's id
@@ -902,6 +1004,7 @@ fn copy_tree(from: &Path, to: &Path, format: WorldFormat) -> io::Result<()> {
         };
         if region_file
             || name == "session.lock"
+            || name == HINT_FILE
             || name.ends_with(".tmp")
             || (name == "soulshale" && path.join("format").exists())
         {

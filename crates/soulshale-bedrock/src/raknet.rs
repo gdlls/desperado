@@ -59,6 +59,22 @@ const MAX_FRAME_HEADER: usize = 23;
 /// 24-bit index space.
 const U24: u32 = 1 << 24;
 const U24_MASK: u32 = U24 - 1;
+/// Datagrams waiting for acknowledgement at most (a fixed congestion window).
+const WINDOW: usize = 1024;
+/// Queued frames beyond which unreliable messages are dropped.
+const MAX_QUEUED_UNRELIABLE: usize = 256;
+/// Connected pings answered per second.
+const MAX_PONGS_PER_SECOND: u32 = 10;
+/// Doublings of the resend timeout at most.
+const MAX_BACKOFF: u32 = 3;
+/// Time without any acknowledgement while datagrams wait for one after which the peer is
+/// dropped.
+const STALL_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// Bytes a queued frame counts: its body and its largest header.
+fn frame_cost(body: usize) -> usize {
+    body.saturating_add(MAX_FRAME_HEADER)
+}
 
 /// Limits of one peer (SEC-17: everything a peer can make us store is bounded).
 #[derive(Debug, Clone, Copy)]
@@ -281,6 +297,14 @@ pub struct RakConn {
     queued_bytes: usize,
     in_flight: FxHashMap<u32, InFlight>,
     srtt: Duration,
+    /// Resend rounds since the last acknowledgement (doubles the resend timeout each).
+    backoff: u32,
+    /// Last acknowledgement, or when the first datagram after an idle time went out.
+    last_ack: Instant,
+    /// The `connection_request` was answered (once per connection).
+    accepted: bool,
+    /// Start of the current one-second window and the pongs sent in it.
+    pongs: (Instant, u32),
     /// Last time anything arrived.
     pub last_receive: Instant,
 }
@@ -312,6 +336,10 @@ impl RakConn {
             queued_bytes: 0,
             in_flight: FxHashMap::default(),
             srtt: Duration::from_millis(100),
+            backoff: 0,
+            last_ack: now,
+            accepted: false,
+            pongs: (now, 0),
             last_receive: now,
         }
     }
@@ -329,6 +357,12 @@ impl RakConn {
     /// Whether the peer stopped acknowledging so much data that it must be dropped.
     pub fn overloaded(&self) -> bool {
         self.queued_bytes > self.limits.max_send_queue
+    }
+
+    /// Whether datagrams wait for acknowledgement and none came for [`STALL_TIMEOUT`]: the
+    /// peer is gone or only pretends to be there.
+    pub fn stalled(&self, now: Instant) -> bool {
+        !self.in_flight.is_empty() && now.saturating_duration_since(self.last_ack) > STALL_TIMEOUT
     }
 
     /// Handles one datagram from the peer.
@@ -355,7 +389,12 @@ impl RakConn {
         let mut r = Reader::new(data.get(1..).unwrap_or_default());
         if flags & FLAG_ACK != 0 {
             let ranges = read_ranges(&mut r, self.next_datagram)?;
-            for (_, f) in self.take_in_flight(&ranges) {
+            let acked = self.take_in_flight(&ranges);
+            if !acked.is_empty() {
+                self.last_ack = now;
+                self.backoff = 0;
+            }
+            for (_, f) in acked {
                 self.release(&f.frames);
                 let sample = now.saturating_duration_since(f.sent);
                 self.srtt = (self.srtt.saturating_mul(7).saturating_add(sample))
@@ -458,7 +497,7 @@ impl RakConn {
         let len = usize::from(bits).div_ceil(8);
         let mut fresh = true;
         if is_reliable(reliability) {
-            fresh = self.accept_reliable(read_u24(r)?)?;
+            fresh = self.accept_reliable(read_u24(r)?);
         }
         let sequence_index = if is_sequenced(reliability) {
             read_u24(r)?
@@ -522,22 +561,21 @@ impl RakConn {
     }
 
     /// Records a reliable index; `false` for a duplicate.
-    fn accept_reliable(&mut self, index: u32) -> std::result::Result<bool, RakError> {
+    fn accept_reliable(&mut self, index: u32) -> bool {
         let ahead = diff24(index, self.reliable_base);
-        if ahead >= U24 / 2 {
-            return Ok(false);
-        }
-        if ahead >= self.limits.reliable_window {
-            return Err(RakError::Limit("reliable window"));
+        // Old, or outside the window (a peer never sends that far ahead): dropped, so a
+        // spoofed frame cannot close the connection.
+        if ahead >= U24 / 2 || ahead >= self.limits.reliable_window {
+            return false;
         }
         if ahead == 0 {
             self.reliable_base = next24(self.reliable_base);
             while self.reliable_seen.remove(&self.reliable_base) {
                 self.reliable_base = next24(self.reliable_base);
             }
-            return Ok(true);
+            return true;
         }
-        Ok(self.reliable_seen.insert(index))
+        self.reliable_seen.insert(index)
     }
 
     #[allow(
@@ -632,10 +670,10 @@ impl RakConn {
             if let Some(h) = self.sequence_highest.get_mut(ch) {
                 *h = next24(sequence_index);
             }
-            return self.handle_message(body, out, now);
+            return self.handle_message(body, out, now, false);
         }
         if !is_ordered(reliability) {
-            return self.handle_message(body, out, now);
+            return self.handle_message(body, out, now, false);
         }
         let expected = self.order_expected.get(ch).copied().unwrap_or(0);
         let ahead = diff24(order_index, expected);
@@ -646,7 +684,8 @@ impl RakConn {
             let too_far =
                 usize::try_from(ahead).unwrap_or(usize::MAX) > self.limits.max_out_of_order;
             if too_far || self.out_of_order.len() >= self.limits.max_out_of_order {
-                return Err(RakError::Limit("out-of-order frames"));
+                // Dropped: a peer resends what was not acknowledged.
+                return Ok(());
             }
             self.buffered = self.buffered.saturating_add(body.len());
             if self.buffered > self.limits.max_buffered {
@@ -657,11 +696,11 @@ impl RakConn {
             }
             return Ok(());
         }
-        self.handle_message(body, out, now)?;
+        self.handle_message(body, out, now, true)?;
         let mut next = next24(expected);
         while let Some(body) = self.out_of_order.remove(&(channel, next)) {
             self.buffered = self.buffered.saturating_sub(body.len());
-            self.handle_message(body, out, now)?;
+            self.handle_message(body, out, now, true)?;
             next = next24(next);
         }
         if let Some(e) = self.order_expected.get_mut(ch) {
@@ -671,11 +710,14 @@ impl RakConn {
     }
 
     /// Handles a complete message: connection control here, game batches for the session.
+    /// `ordered`: it came reliable and in order (only such a message may end the connection: a
+    /// spoofed unreliable datagram cannot).
     fn handle_message(
         &mut self,
         body: Vec<u8>,
         out: &mut Received,
         now: Instant,
+        ordered: bool,
     ) -> std::result::Result<(), RakError> {
         let Some(&kind) = body.first() else {
             return Ok(());
@@ -690,7 +732,8 @@ impl RakConn {
                 body.remove(0);
                 out.game.push(body);
             }
-            id::CONNECTION_REQUEST => {
+            id::CONNECTION_REQUEST if !self.accepted => {
+                self.accepted = true;
                 let _client_guid = r.i64()?;
                 let time = i64::from_be_bytes(r.array()?);
                 let mut reply = vec![id::CONNECTION_REQUEST_ACCEPTED];
@@ -707,12 +750,19 @@ impl RakConn {
             id::NEW_INCOMING_CONNECTION => out.connected = true,
             id::CONNECTED_PING => {
                 let time = i64::from_be_bytes(r.array()?);
+                if now.saturating_duration_since(self.pongs.0) >= Duration::from_secs(1) {
+                    self.pongs = (now, 0);
+                }
+                self.pongs.1 = self.pongs.1.saturating_add(1);
+                if self.pongs.1 > MAX_PONGS_PER_SECOND {
+                    return Ok(());
+                }
                 let mut reply = vec![id::CONNECTED_PONG];
                 reply.extend_from_slice(&time.to_be_bytes());
                 reply.extend_from_slice(&millis(now).to_be_bytes());
                 self.send(reply, Reliability::Unreliable);
             }
-            id::DISCONNECT => out.disconnected = true,
+            id::DISCONNECT if ordered => out.disconnected = true,
             _ => {}
         }
         Ok(())
@@ -726,8 +776,14 @@ impl RakConn {
         self.send(body, Reliability::ReliableOrdered);
     }
 
-    /// Queues a message, split into parts that fit the MTU.
+    /// Queues a message, split into parts that fit the MTU. An unreliable message is dropped
+    /// while the window is full or much is queued (it would be stale when it goes out).
     pub fn send(&mut self, body: Vec<u8>, reliability: Reliability) {
+        if reliability == Reliability::Unreliable
+            && (self.in_flight.len() >= WINDOW || self.queue.len() >= MAX_QUEUED_UNRELIABLE)
+        {
+            return;
+        }
         let max = self
             .mtu
             .saturating_sub(UDP_OVERHEAD + DATAGRAM_HEADER + MAX_FRAME_HEADER)
@@ -776,7 +832,9 @@ impl RakConn {
                     u32::try_from(part).unwrap_or(u32::MAX),
                 )
             });
-            self.queued_bytes = self.queued_bytes.saturating_add(end.saturating_sub(start));
+            self.queued_bytes = self
+                .queued_bytes
+                .saturating_add(frame_cost(end.saturating_sub(start)));
             self.queue.push_back(Frame {
                 reliability: r,
                 reliable_index,
@@ -796,7 +854,7 @@ impl RakConn {
         for f in frames {
             self.queued_bytes = self
                 .queued_bytes
-                .saturating_sub(f.body.end.saturating_sub(f.body.start));
+                .saturating_sub(frame_cost(f.body.end.saturating_sub(f.body.start)));
         }
     }
 
@@ -813,12 +871,14 @@ impl RakConn {
             write_ranges(flag, list, max, &mut buf, &mut send);
             list.clear();
         }
-        // Resend what was not acknowledged in time.
+        // Resend what was not acknowledged in time; each round without an acknowledgement
+        // doubles the timeout.
         let rto = self
             .srtt
             .saturating_mul(2)
             .saturating_add(Duration::from_millis(50))
-            .clamp(Duration::from_millis(100), Duration::from_secs(2));
+            .clamp(Duration::from_millis(100), Duration::from_secs(2))
+            .saturating_mul(1 << self.backoff.min(MAX_BACKOFF));
         let mut expired: Vec<u32> = self
             .in_flight
             .iter()
@@ -826,6 +886,9 @@ impl RakConn {
             .map(|(&seq, _)| seq)
             .collect();
         expired.sort_unstable_by_key(|&s| std::cmp::Reverse(diff24(s, self.next_datagram)));
+        if !expired.is_empty() {
+            self.backoff = self.backoff.saturating_add(1);
+        }
         for seq in expired {
             if let Some(f) = self.in_flight.remove(&seq) {
                 for frame in f.frames.into_iter().rev() {
@@ -834,7 +897,7 @@ impl RakConn {
             }
         }
         // At most this many datagrams wait for acknowledgement (a fixed congestion window).
-        while !self.queue.is_empty() && self.in_flight.len() < 1024 {
+        while !self.queue.is_empty() && self.in_flight.len() < WINDOW {
             buf.clear();
             buf.push(FLAG_VALID | FLAG_NEEDS_B_AND_AS);
             let seq = self.next_datagram;
@@ -856,6 +919,9 @@ impl RakConn {
             }
             self.next_datagram = next24(seq);
             if !reliable.is_empty() {
+                if self.in_flight.is_empty() {
+                    self.last_ack = now;
+                }
                 self.in_flight.insert(
                     seq,
                     InFlight {
@@ -1118,7 +1184,8 @@ pub struct PerNetwork {
     start: Instant,
     window: Duration,
     max: u32,
-    counts: FxHashMap<IpAddr, u32>,
+    /// Keyed by spoofable addresses: a keyed hasher, so crafted addresses cannot collide.
+    counts: std::collections::HashMap<IpAddr, u32>,
 }
 
 impl PerNetwork {
@@ -1131,12 +1198,24 @@ impl PerNetwork {
             start: now,
             window,
             max,
-            counts: FxHashMap::default(),
+            counts: std::collections::HashMap::new(),
         }
     }
 
-    /// Counts a request from `ip`; `false` when its network used up the window.
+    /// Counts a request from `ip`; `false` when its network used up the window, or when the
+    /// table is full and the network is not in it.
     pub fn allow(&mut self, ip: IpAddr, now: Instant) -> bool {
+        self.counted(ip, now, false).is_some()
+    }
+
+    /// Counts a request from `ip`: the requests of its network in the window including this
+    /// one, `None` when they used up the window. With the table full, a network not in it
+    /// counts as its first request (callers bound those in total).
+    pub fn count(&mut self, ip: IpAddr, now: Instant) -> Option<u32> {
+        self.counted(ip, now, true)
+    }
+
+    fn counted(&mut self, ip: IpAddr, now: Instant, untracked: bool) -> Option<u32> {
         if now.saturating_duration_since(self.start) >= self.window {
             self.start = now;
             self.counts.clear();
@@ -1149,14 +1228,14 @@ impl PerNetwork {
             v6 @ IpAddr::V6(_) => v6,
         };
         if self.counts.len() >= Self::MAX_NETWORKS && !self.counts.contains_key(&key) {
-            return false;
+            return untracked.then_some(1);
         }
         let n = self.counts.entry(key).or_insert(0);
         if *n >= self.max {
-            return false;
+            return None;
         }
         *n = n.saturating_add(1);
-        true
+        Some(*n)
     }
 }
 
@@ -1243,6 +1322,18 @@ mod tests {
         d.extend_from_slice(&0u32.to_be_bytes());
         d.push(0xfe);
         assert!(b.receive(&d, now).is_err());
+    }
+
+    #[test]
+    fn spoofed_unreliable_disconnect_is_ignored() {
+        let (mut a, mut b, now) = pair();
+        // Flags, datagram 0, an unreliable frame of one byte: `disconnect`.
+        let spoofed = [FLAG_VALID, 0, 0, 0, 0, 0, 8, id::DISCONNECT];
+        assert!(!b.receive(&spoofed, now).unwrap().disconnected);
+        a.disconnect();
+        let mut datagrams = Vec::new();
+        a.flush(now, |d| datagrams.push(d.to_vec()));
+        assert!(b.receive(&datagrams[0], now).unwrap().disconnected);
     }
 
     #[test]

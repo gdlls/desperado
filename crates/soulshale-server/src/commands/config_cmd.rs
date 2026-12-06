@@ -66,7 +66,7 @@ pub(super) fn run(
         }
         SoulshaleOp::ConfigReset => {
             let path = key(arg("key"))?;
-            if path.secret() && !console(source) {
+            if console_only_key(&path) && !console(source) {
                 return Err(console_only(&path));
             }
             let source = source.clone();
@@ -115,12 +115,36 @@ fn failure(text: impl Into<String>) -> CommandError {
     )
 }
 
+/// Folders the server writes into and deletes from: like secrets, changed from the console
+/// only (not in game, not over RCON).
+const FOLDER_KEYS: &[&str] = &[
+    "backup.directory",
+    "debug.session-recording-dir",
+    "debug.replay-library",
+];
+
+/// Whether a key may only be changed from the console.
+fn console_only_key(path: &KeyPath) -> bool {
+    path.secret() || FOLDER_KEYS.contains(&path.key())
+}
+
 fn console_only(path: &KeyPath) -> CommandError {
+    let (key, fallback) = if path.secret() {
+        (
+            "config.console_only",
+            "%s is a secret and can only be changed from the console",
+        )
+    } else {
+        (
+            "config.console_only_folder",
+            "%s is a folder of the server and can only be changed from the console",
+        )
+    };
     CommandError::new(
         "%s",
         vec![ErrArg::Component(Box::new(t(
-            "config.console_only",
-            "%s is a secret and can only be changed from the console",
+            key,
+            fallback,
             vec![super::soulshale_cmd::plain(path.display())],
         )))],
     )
@@ -146,7 +170,7 @@ fn key(text: &str) -> Result<KeyPath, CommandError> {
 fn setting(text: &str, source: &CommandSource) -> Result<(KeyPath, toml::Value), CommandError> {
     let (key_text, value) = text.split_once(' ').unwrap_or((text, ""));
     let path = key(key_text)?;
-    if path.secret() && !console(source) {
+    if console_only_key(&path) && !console(source) {
         return Err(console_only(&path));
     }
     if value.trim().is_empty() {
@@ -498,7 +522,7 @@ fn search(config: &Config, text: &str) -> Vec<Component> {
 
 /// Reads the file, applies `change` to its text, checks and writes it, and reloads the
 /// configuration. `Err` holds the lines of a failure.
-fn edit_file(
+pub(super) fn edit_file(
     server: &mut Server,
     change: impl FnOnce(&str) -> Result<Option<String>, String>,
 ) -> Result<Option<Result<crate::server::ReloadReport, String>>, Vec<Component>> {

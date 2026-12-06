@@ -297,6 +297,7 @@ fn example_plugin_runs_through_the_abi() {
         pos: [0, 64, 0],
         face: 1,
         state: "minecraft:stone",
+        cursor: None,
     };
     assert!(!host.player_interact(
         None,

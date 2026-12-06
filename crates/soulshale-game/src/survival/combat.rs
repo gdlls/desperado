@@ -147,6 +147,53 @@ impl CombatTracker {
         None
     }
 
+    /// The recorded entries, oldest first (`entries`).
+    pub fn entries(&self) -> &[CombatEntry] {
+        &self.entries
+    }
+
+    /// `inCombat`.
+    pub fn in_combat(&self) -> bool {
+        self.in_combat
+    }
+
+    /// `takingDamage`.
+    pub fn taking_damage(&self) -> bool {
+        self.taking_damage
+    }
+
+    /// `lastDamageTime`.
+    pub fn last_damage_time(&self) -> i32 {
+        self.last_damage_time
+    }
+
+    /// Paper's `resetCombatState`: the entries go, the owner is out of combat as of
+    /// `tick_count`.
+    pub fn reset(&mut self, tick_count: i32) {
+        self.entries.clear();
+        if self.in_combat {
+            self.combat_end_time = tick_count;
+        }
+        self.in_combat = false;
+        self.taking_damage = false;
+    }
+
+    /// Paper's `setCombatEntries`: the entries replace the recorded ones; the tracker counts
+    /// as taking damage while it has any.
+    pub fn set_entries(&mut self, entries: Vec<CombatEntry>, tick_count: i32) {
+        self.taking_damage = !entries.is_empty();
+        if self.taking_damage {
+            self.last_damage_time = tick_count;
+        }
+        self.entries = entries;
+    }
+
+    /// The index of `getMostSignificantFall` among the entries.
+    pub fn significant_fall_index(&self, types: &DamageTypes) -> Option<usize> {
+        let fall = self.most_significant_fall(types)?;
+        self.entries.iter().position(|e| std::ptr::eq(e, fall))
+    }
+
     /// `getCombatDuration`.
     pub fn combat_duration(&self, tick_count: i32) -> i32 {
         if self.in_combat {
@@ -323,6 +370,15 @@ pub fn damage_after_absorb_with(
 pub fn damage_after_magic_absorb(damage: f32, total_magic_armor: f32) -> f32 {
     let real_armor = total_magic_armor.clamp(0.0, 20.0);
     damage * (1.0 - real_armor / 25.0)
+}
+
+/// `FallLocation.getCurrentFallLocation`.
+pub fn fall_location(s: &super::player::Survival) -> Option<FallLocation> {
+    match s.last_climbable {
+        Some(location) => Some(location),
+        None if s.fluids.in_water() => Some(FallLocation::Water),
+        None => None,
+    }
 }
 
 #[cfg(test)]

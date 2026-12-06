@@ -5,7 +5,9 @@
 //! (`setMaxDomestication`), whether mobs pick an item up (`Item.setCanMobPickup`), whether an
 //! armor stand ticks and moves (`setCanTick`, `setCanMove`) and a minecart's speed and motion
 //! factors (`setMaxSpeed`, `setSlowWhenEmpty`, the derailed and flying velocity modifiers) and
-//! whether an entity is saved with its chunk (`Entity.setPersistent`).
+//! whether an entity is saved with its chunk (`Entity.setPersistent`), a mob's despawning in
+//! peaceful and burning in the sun (`setDespawnInPeacefulOverride`, `setShouldBurnInDay`) and
+//! whether a player counts for spawning (`Player.setAffectsSpawning`).
 //! Only entities a plugin changed have an entry ([`Entities::paper`]); every check is a no-op
 //! in a world without any. What Paper saves is saved under its keys (`Bukkit.Aware`,
 //! `Bukkit.MaxAirSupply`, `Bukkit.MaxDomestication`, `Paper.CanTickOverride`) with the other
@@ -67,6 +69,16 @@ pub struct PaperState {
     pub hook: crate::paper_extra::HookMods,
     /// `Entity.persist`: false, it is not saved with its chunk.
     pub saved: bool,
+    /// `Mob.despawnInPeacefulOverride`, `None`: the type's (`shouldDespawnInPeaceful`).
+    pub peaceful_despawn: Option<bool>,
+    /// `shouldBurnInDay` of a mob: false, it does not burn in the sun.
+    pub burns_in_day: bool,
+    /// A player's `affectsSpawning`: false, it neither makes mobs spawn nor keeps them from
+    /// despawning, and activates no spawner.
+    pub affects_spawning: bool,
+    /// Paper's `frictionState`: `None` Vanilla's friction, `Some(false)` none, `Some(true)`
+    /// the ground friction also in the air.
+    pub friction: Option<bool>,
 }
 
 /// The speed and motion factors Bukkit adds to a minecart; the default is Vanilla's.
@@ -113,6 +125,10 @@ impl Default for PaperState {
             riptide: false,
             hook: crate::paper_extra::HookMods::default(),
             saved: true,
+            peaceful_despawn: None,
+            burns_in_day: true,
+            affects_spawning: true,
+            friction: None,
         }
     }
 }
@@ -129,6 +145,18 @@ pub fn default_max_air(kind: EntityTypeId) -> i32 {
 }
 
 impl Entities {
+    /// Whether a player counts for spawning (Paper's `affectsSpawning`).
+    #[inline]
+    pub fn affects_spawning(&self, id: EntityId) -> bool {
+        self.paper(id).is_none_or(|s| s.affects_spawning)
+    }
+
+    /// Paper's `frictionState` of an entity (`None`: Vanilla's friction).
+    #[inline]
+    pub fn friction(&self, id: EntityId) -> Option<bool> {
+        self.paper(id).and_then(|s| s.friction)
+    }
+
     /// The Paper state of an entity a plugin changed.
     #[inline]
     pub fn paper(&self, id: EntityId) -> Option<&PaperState> {

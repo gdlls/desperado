@@ -119,6 +119,7 @@ pub fn update(root: &Path, args: &[&str]) -> Result<()> {
         Some(&pinned),
         None,
         vanilla::Extractor::Full,
+        None,
     )?;
     println!("version: extracting {id}");
     let new = vanilla::extract(
@@ -128,6 +129,7 @@ pub fn update(root: &Path, args: &[&str]) -> Result<()> {
         Some(&id),
         None,
         vanilla::Extractor::Full,
+        None,
     )?;
     if finalise && new.kind != "release" {
         return Err(format!(

@@ -13,7 +13,6 @@
 
 use soulshale_base::random::{LegacyRandom, RandomSource};
 use soulshale_base::{Aabb, BlockPos, Vec3};
-use soulshale_config::GameMode;
 use soulshale_data::block::ids;
 use soulshale_nbt::Compound;
 use soulshale_world::entity::{EntityFlags, EntityId};
@@ -505,9 +504,9 @@ fn bullet_tick(t: &mut MissileTick<'_, '_>) {
         t.ents
             .mob(id)
             .is_some_and(super::super::super::MobData::is_alive)
-            || t.ents.player(id).is_some_and(|p| {
-                !p.survival.is_dead_or_dying() && p.game_mode != GameMode::Spectator
-            })
+            || t.ents
+                .player(id)
+                .is_some_and(|p| !p.survival.is_dead_or_dying() && !p.unseen())
     });
     if target_alive {
         let c = |x: f64| (x * 1.025).clamp(-1.0, 1.0);
@@ -750,9 +749,9 @@ fn fangs_bite(t: &mut MissileTick<'_, '_>, d: &MissileData) {
             .ents
             .mob(target)
             .is_some_and(super::super::super::MobData::is_alive)
-            || t.ents.player(target).is_some_and(|p| {
-                !p.survival.is_dead_or_dying() && p.game_mode != GameMode::Spectator
-            });
+            || t.ents
+                .player(target)
+                .is_some_and(|p| !p.survival.is_dead_or_dying() && !p.unseen());
         if !alive || crate::mob::entity_nbt::is_invulnerable(t.ents, target) {
             continue;
         }

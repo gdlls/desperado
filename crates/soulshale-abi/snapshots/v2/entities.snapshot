@@ -1,4 +1,4 @@
-abi 2.9
+abi 2.12
 const prop::HEALTH: u32 = 1
 const prop::MAX_HEALTH: u32 = 2
 const prop::ABSORPTION: u32 = 3
@@ -139,6 +139,80 @@ const prop::CAN_EXPLODE: u32 = 190
 const prop::POSE_FIXED: u32 = 191
 const prop::HOOK_MIN_LURE_TIME: u32 = 192
 const prop::HOOK_MAX_LURE_TIME: u32 = 193
+const prop::ARROWS_IN_BODY: u32 = 194
+const prop::ARROW_REMOVE_TIME: u32 = 195
+const prop::STINGERS_IN_BODY: u32 = 196
+const prop::STINGER_REMOVE_TIME: u32 = 197
+const prop::FREEZE_LOCKED: u32 = 198
+const prop::AIR_DRAG: u32 = 199
+const prop::BOOST_TICKS: u32 = 200
+const prop::CURRENT_BOOST_TICKS: u32 = 201
+const prop::DESPAWN_IN_PEACEFUL: u32 = 202
+const prop::DESPAWNS_IN_PEACEFUL: u32 = 203
+const prop::BURNS_IN_DAY: u32 = 204
+const prop::MOVE_SIDEWAYS: u32 = 205
+const prop::MOVE_UPWARDS: u32 = 206
+const prop::MOVE_FORWARDS: u32 = 207
+const prop::PLAYER_AFFECTS_SPAWNING: u32 = 208
+const prop::FRICTION_STATE: u32 = 209
+const prop::PLAYER_ENCHANTMENT_SEED: u32 = 210
+const prop::PLAYER_SEEN_CREDITS: u32 = 211
+const prop::PLAYER_WARDEN_LEVEL: u32 = 212
+const prop::PLAYER_WARDEN_COOLDOWN: u32 = 213
+const prop::PLAYER_WARDEN_SINCE_WARNING: u32 = 214
+const prop::COMBAT_IN: u32 = 215
+const prop::COMBAT_TAKING_DAMAGE: u32 = 216
+const prop::COMBAT_DURATION: u32 = 217
+const prop::COMBAT_LAST_DAMAGE_TIME: u32 = 218
+const prop::FOX_INTERESTED: u32 = 219
+const prop::FOX_LEAPING: u32 = 220
+const prop::FOX_FACEPLANTED: u32 = 221
+const prop::FOX_DEFENDING: u32 = 222
+const prop::PANDA_UNHAPPY_TICKS: u32 = 223
+const prop::PANDA_SNEEZE_TICKS: u32 = 224
+const prop::PANDA_EAT_TICKS: u32 = 225
+const prop::CAT_LYING: u32 = 226
+const prop::CAT_HEAD_UP: u32 = 227
+const prop::WOLF_INTERESTED: u32 = 228
+const prop::WOLF_WET: u32 = 229
+const prop::POLAR_BEAR_STANDING: u32 = 230
+const prop::LLAMA_CARAVAN_HEAD: u32 = 231
+const prop::LLAMA_CARAVAN_TAIL: u32 = 232
+const prop::WITCH_DRINKING: u32 = 233
+const prop::WITCH_POTION_TICKS: u32 = 234
+const prop::WOLOLO_TARGET: u32 = 235
+const prop::RAIDER_CELEBRATING: u32 = 236
+const prop::RAIDER_TICKS_OUTSIDE_RAID: u32 = 237
+const prop::CHARGING_CROSSBOW: u32 = 238
+const prop::BEE_ROLLING: u32 = 239
+const prop::BEE_TIME_SINCE_STING: u32 = 240
+const prop::DOLPHIN_TREASURE: u32 = 241
+const prop::TURTLE_GOING_HOME: u32 = 242
+const prop::TURTLE_LAYING_EGG: u32 = 243
+const prop::BAT_TARGET: u32 = 244
+const prop::SNIFFER_STATE: u32 = 245
+const prop::FROG_TONGUE_TARGET: u32 = 246
+const prop::CREEPER_SWELL: u32 = 247
+const prop::GUARDIAN_MOVING: u32 = 248
+const prop::GUARDIAN_BEAM_TARGET: u32 = 249
+const prop::WITHER_TARGET_CENTER: u32 = 250
+const prop::WITHER_TARGET_LEFT: u32 = 251
+const prop::WITHER_TARGET_RIGHT: u32 = 252
+const prop::HORSE_EATING: u32 = 253
+const prop::HORSE_REARING: u32 = 254
+const prop::COPPER_GOLEM_STATE: u32 = 255
+const prop::CREAKING_ACTIVE: u32 = 256
+const prop::FISH_SCHOOL_LEADER: u32 = 257
+const prop::FISH_SCHOOL_SIZE: u32 = 258
+const prop::FISH_MAX_SCHOOL_SIZE: u32 = 259
+const prop::TRIDENT_LOYALTY: u32 = 260
+const prop::TRIDENT_GLINT: u32 = 261
+const prop::LIGHTNING_FLASHES: u32 = 262
+const prop::LIGHTNING_LIFE: u32 = 263
+const prop::LIGHTNING_VISUAL_ONLY: u32 = 264
+const prop::FIREWORK_ATTACHED: u32 = 265
+const prop::DRAGON_DEATH_TICKS: u32 = 266
+const prop::VEX_OWNER: u32 = 267
 const item_use_end::STOP: u32 = 0
 const item_use_end::RELEASE: u32 = 1
 const item_use_end::COMPLETE: u32 = 2
@@ -173,6 +247,25 @@ const entity_action::FIREWORK_ATTACH: u32 = 50
 const entity_action::ALLAY_DUPLICATE: u32 = 51
 const entity_action::HANGING_REFRESH: u32 = 52
 const entity_action::CAN_USE_SLOT: u32 = 53
+const entity_action::PLAYER_ATTACK: u32 = 54
+const entity_action::RESET_ATTACK_STRENGTH: u32 = 55
+const entity_action::RESET_FLYING_TICKS: u32 = 56
+const entity_action::WARDEN_WARN: u32 = 57
+const entity_action::RIPTIDE: u32 = 58
+const entity_action::XP_REWARD: u32 = 59
+const entity_action::IN_DAYLIGHT: u32 = 60
+const entity_action::COMBAT_RESET: u32 = 61
+const entity_action::COMBAT_SET_ENTRIES: u32 = 62
+const entity_action::COMBAT_SIGNIFICANT_FALL: u32 = 63
+const entity_action::SET_POST_EFFECTS: u32 = 64
+const entity_action::ARMADILLO_ROLL_UP: u32 = 65
+const entity_action::ARMADILLO_ROLL_OUT: u32 = 66
+const entity_action::CREAKING_ACTIVATE: u32 = 67
+const entity_action::CREAKING_DEACTIVATE: u32 = 68
+const entity_action::COMBAT_ENTRIES: u32 = 80
+const entity_action::COMBAT_DEATH_MESSAGE: u32 = 81
+const entity_action::COMBAT_FALL_LOCATION: u32 = 82
+const entity_action::POST_EFFECTS: u32 = 83
 const effect_flag::AMBIENT: u32 = 1
 const effect_flag::HIDE_PARTICLES: u32 = 2
 const effect_flag::HIDE_ICON: u32 = 4
@@ -213,13 +306,14 @@ struct EffectSpec size=20 align=4
   duration_ticks: i32 @8
   amplifier: i32 @12
   flags: u32 @16
-struct ActionSpec size=48 align=8
+struct ActionSpec size=64 align=8
   size: u32 @0
   action: u32 @4
   arg: i64 @8
   target: Uuid @16
   pos: BlockPos @32
-struct Entities size=272 align=8
+  data: Str @48
+struct Entities size=280 align=8
   location(ctx:Ctx,entity:Uuid)->Location [read(entity)] @8
   kind(ctx:Ctx,entity:Uuid)->Key [read(entity)] @16
   teleport(ctx:Ctx,entity:Uuid,to:In<Location>) [write(entity)] @24
@@ -253,3 +347,4 @@ struct Entities size=272 align=8
   register_attribute(ctx:Ctx,entity:Uuid,attribute:Key)->Bool [write(entity)] @248
   act(ctx:Ctx,entity:Uuid,spec:In<ActionSpec>)->Value [write(entity)] @256
   damage(ctx:Ctx,entity:Uuid,amount:f32,source:In<DamageSpec>)->Bool [write(entity)] @264
+  act_text(ctx:Ctx,entity:Uuid,spec:In<ActionSpec>)->Str [write(entity)] @272

@@ -13,7 +13,7 @@
 //!
 //! `pause` and `speed` are the server's `tick freeze` and `tick rate`; `seek` forward sprints
 //! (`tick sprint`), back it loads the recording again and sprints from its start, then pauses.
-//! The library holds one folder per recording (`<port>-<start>/` with `world/`, `meta.json`,
+//! The library holds one folder per recording (`<port>[-<world>]-<start>/` with `world/`, `meta.json`,
 //! `packets.jsonl` and, optionally (from a tool that checked the recording against Vanilla), `info.json`: `source`, `start`, `players`,
 //! `ticks`, `packets`, `verdict`, `divergence_tick`, `marked`).
 //!
@@ -360,9 +360,15 @@ impl Info {
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_default();
+        // `<port>-<start>`, or `<port>-<world>-<start>` of a server whose worlds record apart.
         let (source, start) = match name.split_once('-') {
-            Some((port, start)) if port.chars().all(|c| c.is_ascii_digit()) => {
-                (port.to_owned(), start.to_owned())
+            Some((port, rest)) if port.chars().all(|c| c.is_ascii_digit()) => {
+                match rest.split_once('-') {
+                    Some((world, start)) if world.starts_with(|c: char| c.is_ascii_lowercase()) => {
+                        (format!("{port}/{world}"), start.to_owned())
+                    }
+                    _ => (port.to_owned(), rest.to_owned()),
+                }
             }
             _ => (String::new(), name.clone()),
         };
@@ -424,6 +430,9 @@ impl Info {
     }
 }
 
+/// Length of a recording's start time (`2026-01-02_03-04-05`).
+const START_LEN: usize = 19;
+
 /// The recordings of the library, newest first.
 fn library(root: &Path) -> Vec<(String, PathBuf)> {
     let mut out: Vec<(String, PathBuf)> = std::fs::read_dir(root)
@@ -433,9 +442,13 @@ fn library(root: &Path) -> Vec<(String, PathBuf)> {
         .filter(|e| e.path().join("packets.jsonl").is_file() && e.path().join("world").is_dir())
         .map(|e| (e.file_name().to_string_lossy().into_owned(), e.path()))
         .collect();
-    // `<port>-<start>`: newest start first.
+    // `<port>[-<world>]-<start>`: newest start first.
     out.sort_by(|a, b| {
-        let start = |s: &str| s.split_once('-').map_or(s, |(_, r)| r).to_owned();
+        let start = |s: &str| {
+            s.get(s.len().saturating_sub(START_LEN)..)
+                .unwrap_or(s)
+                .to_owned()
+        };
         start(&b.0).cmp(&start(&a.0)).then(b.0.cmp(&a.0))
     });
     out
@@ -459,6 +472,14 @@ impl Recording {
                 continue;
             };
             let s = |k: &str| e[k].as_str().map(str::to_owned);
+            // A bot's name goes into the viewer's commands: only what a player name may be.
+            if s("join").is_some_and(|n| {
+                n.is_empty()
+                    || n.len() > 16
+                    || !n.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+            }) {
+                continue;
+            }
             let entry = if let Some(name) = s("join") {
                 let f = |v: &serde_json::Value, i: usize| v[i].as_f64().unwrap_or(0.0);
                 Entry::Join {
@@ -560,6 +581,8 @@ fn prepare_folder(
         generator: "normal".to_owned(),
         seed: recording.meta["seed"].as_i64(),
         generate_structures: true,
+        dimension_type: None,
+        spawn: None,
     };
     let generator = spec.generator_json(server.factory.packs.as_deref(), &server.world_gen)?;
     crate::world_setup::WorldGen::create_single(

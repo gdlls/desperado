@@ -29,7 +29,8 @@
 //!     `uuid:<hex>` of another entity or `none`; their entity id (or UUID) in `data` is zeroed;
 //!   - `{"tick":5,"player":"p0","command":"fill ~ ~ ~ ~2 ~ ~2 stone"}`: a command the player
 //!     ran (without the slash), only of the game commands in [`COMMANDS`] (no chat text, no
-//!     administration), with the names of online players replaced by their anonymous ids
+//!     administration) and only of players with at least the game master level (the replay
+//!     runs them as the player's bot at that level, in the replay world), with the names of online players replaced by their anonymous ids
 //!     (`none` for players that are not recorded);
 //!   - `{"tick":9,"leave":"p0"}` (left the server or the overworld);
 //! - `checkpoints/<tick>/` (`debug.session-checkpoint-minutes`): every few minutes the
@@ -216,6 +217,34 @@ const LEFT_OUT: &[&str] = &[
 
 /// Command roots a session keeps: game commands without chat text that name no offline
 /// player. `execute` is kept when everything it runs is one of them.
+/// Marks one session keeps.
+const MAX_MARKS: usize = 100;
+/// Characters of a mark's note.
+const MAX_MARK_NOTE: usize = 256;
+
+/// What `/soulshale session mark` did.
+pub(crate) enum Mark {
+    /// Marked at this tick.
+    Marked(u64),
+    /// No session is being recorded.
+    NoSession,
+    /// Too many marks, or one less than a second ago.
+    Limited,
+}
+
+/// Whether a session keeps `command`: its root and everything `execute` runs are in
+/// [`COMMANDS`].
+pub(crate) fn kept_command(command: &str) -> bool {
+    let command = command.trim().trim_start_matches('/');
+    let words: Vec<&str> = command.split_whitespace().collect();
+    let kept = |root: Option<&&str>| root.is_some_and(|r| COMMANDS.contains(r));
+    kept(words.first())
+        && words
+            .iter()
+            .enumerate()
+            .all(|(i, word)| *word != "run" || words[0] != "execute" || kept(words.get(i + 1)))
+}
+
 const COMMANDS: &[&str] = &[
     "advancement",
     "attribute",
@@ -517,7 +546,13 @@ impl SessionRecording {
     }
 
     /// The packets `player` handled this tick.
-    pub(crate) fn packets(&mut self, id: EntityId, player: &mut PlayerData, entities: &Entities) {
+    pub(crate) fn packets(
+        &mut self,
+        id: EntityId,
+        player: &mut PlayerData,
+        entities: &Entities,
+        global: &crate::global::Global,
+    ) {
         let Some(session) = &mut self.session else {
             return;
         };
@@ -541,6 +576,14 @@ impl SessionRecording {
                 _ => None,
             };
             if let Some(command) = command {
+                // Only what the player may run itself: a replay runs it at that level.
+                let level = entities
+                    .store
+                    .get(id)
+                    .map_or(0, |e| crate::commands::permission_level(global, e.uuid()));
+                if level < soulshale_game::commands::level::GAMEMASTERS {
+                    continue;
+                }
                 if let Some(command) = session.anonymous_command(command, entities) {
                     if java {
                         session.activity.commands += 1;
@@ -623,18 +666,33 @@ impl SessionRecording {
     }
 
     /// `/soulshale session mark [<note>]`: marks the running session for checking at its
-    /// current tick; the tick, or `None` without a session.
-    pub(crate) fn mark(&mut self, note: &str) -> Option<u64> {
-        let session = self.session.as_mut()?;
-        session.marks.push((session.tick, note.to_owned()));
-        let _ = session.out.flush();
-        session.write_meta(false);
+    /// current tick. At most [`MAX_MARKS`] marks of [`MAX_MARK_NOTE`] characters, one per
+    /// second; `meta.json` gets the first one at once, the others with its next regular write.
+    pub(crate) fn mark(&mut self, note: &str) -> Mark {
+        let Some(session) = self.session.as_mut() else {
+            return Mark::NoSession;
+        };
+        let recent = session
+            .marks
+            .last()
+            .is_some_and(|(tick, _)| session.tick < tick + 20);
+        if session.marks.len() >= MAX_MARKS || recent {
+            return Mark::Limited;
+        }
+        let first = session.marks.is_empty();
+        session
+            .marks
+            .push((session.tick, note.chars().take(MAX_MARK_NOTE).collect()));
+        if first {
+            let _ = session.out.flush();
+            session.write_meta(false);
+        }
         log::info!(
             "Session {} marked at tick {}",
             session.dir.display(),
             session.tick
         );
-        Some(session.tick)
+        Mark::Marked(session.tick)
     }
 
     /// After the tick's packets: the players that left; the session ends without players.
@@ -814,15 +872,8 @@ impl Session {
     /// `command` as a session keeps it ([`COMMANDS`], player names anonymous), or `None`.
     fn anonymous_command(&self, command: &str, entities: &Entities) -> Option<String> {
         let command = command.trim().trim_start_matches('/');
-        let words: Vec<&str> = command.split_whitespace().collect();
-        let kept = |root: Option<&&str>| root.is_some_and(|r| COMMANDS.contains(r));
-        if !kept(words.first()) {
+        if !kept_command(command) {
             return None;
-        }
-        for (i, word) in words.iter().enumerate() {
-            if *word == "run" && words[0] == "execute" && !kept(words.get(i + 1)) {
-                return None;
-            }
         }
         let names: Vec<(&str, String)> = entities
             .players

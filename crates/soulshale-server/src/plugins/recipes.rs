@@ -6,10 +6,10 @@ use serde_json::{Map, Value};
 use soulshale_abi::v2::recipes::{
     PatternKey, Recipe, RecipeChoice, RecipeIngredient, choice_kind, recipe_category, recipe_type,
 };
-use soulshale_abi::v2::{Items, Str, Uuid as AbiUuid};
+use soulshale_abi::v2::{ItemStack as Handle, Items, Str, Uuid as AbiUuid, WorldHandle, status};
 use soulshale_data::registry::ITEM;
 use soulshale_game::item::ItemStack;
-use soulshale_game::recipe::{CookingKind, Crafting, Ingredient, Recipes, Smithing};
+use soulshale_game::recipe::{CookingKind, Crafting, CraftingInput, Ingredient, Recipes, Smithing};
 use soulshale_nbt::Tag;
 use soulshale_plugin_host::v2::{
     Caller, Error, RecipesGlobal, RecipesRead, RecipesWrite, Result, generate,
@@ -517,17 +517,125 @@ fn discovered(w: &impl ReadWorld, player: u128, out: &mut dyn FnMut(&Str)) -> Re
     Ok(())
 }
 
-impl RecipesRead for PluginWorld<'_> {
-    fn discovered(&self, player: AbiUuid, out: &mut dyn FnMut(&Str)) -> Result<()> {
-        discovered(self, player.to_u128(), out)
-    }
+// ----- Crafting without a menu (Bukkit's `Server.craftItem`)
+
+/// A grid's stacks, its crafting input, the matching recipe's index and the grid's width.
+type Matched = (Vec<ItemStack>, CraftingInput, usize, usize);
+
+/// The grid's stacks, its crafting input and the matching recipe (`getRecipeFor(CRAFTING)`).
+fn match_grid(
+    w: &impl ReadWorld,
+    stacks: &super::items::Stacks,
+    grid: &[Handle],
+) -> Result<Option<Matched>> {
+    let size = match grid.len() {
+        9 => 3,
+        4 => 2,
+        _ => return Err(Error::invalid("a crafting grid has 9 or 4 slots")),
+    };
+    let items = grid
+        .iter()
+        .map(|h| stacks.get(*h))
+        .collect::<Result<Vec<_>>>()?;
+    let input = CraftingInput::of(size, size, &items);
+    let level = w.level()?;
+    let data = soulshale_game::player::play::game_data()
+        .ok_or_else(|| Error::new(status::WRONG_PHASE, "the game data is not loaded yet"))?;
+    let recipe = data.recipes.crafting_for_in(&input, &|m| {
+        soulshale_game::map::info(level, m).map(|i| i.scale)
+    });
+    Ok(recipe.map(|r| (items, input, r, size)))
 }
 
-impl RecipesRead for LevelView<'_> {
-    fn discovered(&self, player: AbiUuid, out: &mut dyn FnMut(&Str)) -> Result<()> {
-        discovered(self, player.to_u128(), out)
+/// The result of the grid's recipe, then every slot after taking one of each ingredient and
+/// putting back the remainders (`ResultSlot.onTake`); nothing when no recipe matches.
+fn craft(
+    w: &impl ReadWorld,
+    stacks: &super::items::Stacks,
+    grid: &[Handle],
+    out: &mut dyn FnMut(&Handle),
+) -> Result<()> {
+    let Some((mut items, input, recipe, size)) = match_grid(w, stacks, grid)? else {
+        return Ok(());
+    };
+    let data = soulshale_game::player::play::game_data()
+        .ok_or_else(|| Error::new(status::WRONG_PHASE, "the game data is not loaded yet"))?;
+    let result = data.recipes.assemble(recipe, &input);
+    if result.is_empty() {
+        return Ok(());
     }
+    let remaining = data.recipes.remainders(Some(recipe), &input);
+    for stack in &mut items {
+        if !stack.is_empty() {
+            stack.shrink(1);
+        }
+    }
+    for (i, mut rest) in remaining.into_iter().enumerate() {
+        if rest.is_empty() || input.width == 0 {
+            continue;
+        }
+        let slot = input.left + i % input.width + (input.top + i / input.width) * size;
+        let Some(current) = items.get_mut(slot) else {
+            continue;
+        };
+        if current.is_empty() {
+            *current = rest;
+        } else if current.same_item_same_components(&rest) {
+            rest.grow(current.count);
+            *current = rest;
+        }
+    }
+    out(&stacks.insert(result)?);
+    for stack in items {
+        out(&stacks.insert(stack)?);
+    }
+    Ok(())
 }
+
+/// The id of the recipe [`craft`] would use; empty when none matches.
+fn craft_recipe(
+    w: &impl ReadWorld,
+    stacks: &super::items::Stacks,
+    grid: &[Handle],
+) -> Result<String> {
+    let Some((_, _, recipe, _)) = match_grid(w, stacks, grid)? else {
+        return Ok(String::new());
+    };
+    let data = soulshale_game::player::play::game_data()
+        .ok_or_else(|| Error::new(status::WRONG_PHASE, "the game data is not loaded yet"))?;
+    Ok(data
+        .recipes
+        .crafting
+        .get(recipe)
+        .map(|r| r.id.clone())
+        .unwrap_or_default())
+}
+
+macro_rules! recipes_read {
+    ($ty:ty) => {
+        impl RecipesRead for $ty {
+            fn discovered(&self, player: AbiUuid, out: &mut dyn FnMut(&Str)) -> Result<()> {
+                discovered(self, player.to_u128(), out)
+            }
+
+            fn craft(
+                &self,
+                _world: WorldHandle,
+                grid: &[Handle],
+                out: &mut dyn FnMut(&Handle),
+            ) -> Result<()> {
+                craft(self, super::blocks::HeldStacks::stacks(self), grid, out)
+            }
+
+            fn craft_recipe(&self, _world: WorldHandle, grid: &[Handle]) -> Result<String> {
+                craft_recipe(self, super::blocks::HeldStacks::stacks(self), grid)
+            }
+        }
+    };
+}
+
+recipes_read!(PluginWorld<'_>);
+recipes_read!(LevelView<'_>);
 
 impl RecipesWrite for LevelView<'_> {}
 

@@ -181,7 +181,7 @@ fn build_binaries(root: &Path) -> Result<()> {
     let mut gnu = Command::new(&cargo);
     gnu.current_dir(root)
         .args(["zigbuild", "--release", "--locked", "-p", "soulshale"])
-        .args(["--features", "mimalloc"])
+        .args(["--features", "release-allocator"])
         .env("CFLAGS_x86_64_unknown_linux_gnu", ZIG_X86_CFLAGS.1)
         .env(THIRD_PARTY_ENV, &licenses);
     for (_, _, target) in ARCHES {

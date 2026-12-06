@@ -127,8 +127,8 @@ fn set_experience(level: &mut Level, id: EntityId, amount: i32, levels: bool) ->
     true
 }
 
-/// `/experience (add|set|query) ...`. Players in other worlds are changed there and count as
-/// changed; they cannot be queried.
+/// `/experience (add|set|query) ...`. Players in other worlds not at hand are changed there and
+/// count as changed; they cannot be queried.
 pub(crate) fn experience(
     op: ExperienceOp,
     levels: bool,
@@ -139,16 +139,18 @@ pub(crate) fn experience(
     let unit = if levels { "levels" } else { "points" };
     if op == ExperienceOp::Query {
         let target = single(args, "target", source, env)?;
-        let player = target
-            .entity
-            .and_then(|id| env.level.entities.player(id))
-            .ok_or_else(|| error("command.failed", vec![]))?;
-        let xp = &player.survival.xp;
-        let result = if levels {
-            xp.level
-        } else {
-            (xp.progress * xp.needed_for_next_level() as f32).floor() as i32
-        };
+        let result = env.at_target(&target, |env, target| {
+            let player = target
+                .entity
+                .and_then(|id| env.level.entities.player(id))
+                .ok_or_else(|| error("command.failed", vec![]))?;
+            let xp = &player.survival.xp;
+            Ok(if levels {
+                xp.level
+            } else {
+                (xp.progress * xp.needed_for_next_level() as f32).floor() as i32
+            })
+        })?;
         source.send_success(
             env.global,
             Component::translatable_args(
@@ -169,8 +171,8 @@ pub(crate) fn experience(
             });
             true
         } else {
-            match player.entity {
-                Some(id) => set_experience(env.level, id, amount, levels),
+            match env.target_level(player) {
+                Some((level, id)) => set_experience(level, id, amount, levels),
                 None => {
                     on_player(env, player, move |level, id| {
                         set_experience(level, id, amount, levels);
@@ -234,10 +236,8 @@ pub(crate) fn recipe(
     };
     for player in &players {
         let refs: Vec<&str> = ids.iter().map(String::as_str).collect();
-        let here = player.entity.and_then(|id| {
-            with_player_hooks(&mut env.level.entities, id, &kinds, |p, ev| {
-                apply(p, ev, &refs)
-            })
+        let here = env.target_level(player).and_then(|(level, id)| {
+            with_player_hooks(&mut level.entities, id, &kinds, |p, ev| apply(p, ev, &refs))
         });
         let changed = match here {
             Some(changed) => changed,
@@ -286,18 +286,31 @@ pub(crate) fn recipe(
 type RemoteChange = Box<dyn FnOnce(&mut soulshale_game::entities::Entities, EntityId) + Send>;
 
 /// `/attribute <target> <attribute> ...` (`AttributeCommand`) over the entity's attribute map
-/// ([`soulshale_game::effect::attribute_map`]). A target in another world is changed there;
-/// its values read as the type's defaults.
+/// ([`soulshale_game::effect::attribute_map`]). A target in another world not at hand is changed
+/// there; its values read as the type's defaults.
 pub(crate) fn attribute(
     op: AttributeOp,
     args: &Args,
     source: &CommandSource,
     env: &mut Env<'_>,
 ) -> Result<i32, CommandError> {
+    let target = single(args, "target", source, env)?;
+    env.at_target(&target, |env, target| {
+        attribute_on(op, args, source, env, target)
+    })
+}
+
+/// [`attribute`] on its target, seen from the target's world when that is at hand.
+fn attribute_on(
+    op: AttributeOp,
+    args: &Args,
+    source: &CommandSource,
+    env: &mut Env<'_>,
+    target: &Target,
+) -> Result<i32, CommandError> {
     use soulshale_game::effect::Operation;
     use soulshale_game::effect::attribute::Attribute;
     use soulshale_game::effect::attribute_map::{self as map, AttributeError};
-    let target = single(args, "target", source, env)?;
     let name = args
         .identifier("attribute")
         .ok_or_else(|| missing("attribute"))?;
@@ -349,7 +362,7 @@ pub(crate) fn attribute(
     let local = target.entity;
     // A target in another world: changes run there, reads see the type's defaults.
     let remote = |env: &mut Env<'_>, f: RemoteChange| {
-        on_player(env, &target, move |level, id| f(&mut level.entities, id));
+        on_player(env, target, move |level, id| f(&mut level.entities, id));
     };
     match op {
         AttributeOp::Get | AttributeOp::BaseGet => {

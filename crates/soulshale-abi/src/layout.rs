@@ -341,7 +341,7 @@ pub fn compare(old: &str, new: &str) -> Result<Change, String> {
 }
 
 /// Checks a unit against its recorded snapshot. `Ok(true)` when the snapshot must be recorded
-/// again (a correctly versioned change), `Ok(false)` when nothing changed; `Err` with the reason
+/// again (a correctly versioned change, or the next minor for a change of behaviour only), `Ok(false)` when nothing changed; `Err` with the reason
 /// when the version does not match the change.
 pub fn check(abi: &Abi, snapshot: &str) -> Result<bool, String> {
     let current = render(abi);
@@ -349,6 +349,8 @@ pub fn check(abi: &Abi, snapshot: &str) -> Result<bool, String> {
     let (major, minor) = (abi.major, abi.minor);
     match compare(snapshot, &current)? {
         Change::None if (old.major, old.minor) == (major, minor) => Ok(false),
+        // A minor that only allows more (a call accepted in more phases) needs no new layout.
+        Change::None if major == old.major && minor == old.minor + 1 => Ok(true),
         Change::None => Err(format!(
             "the version changed to {major}.{minor} without an ABI change (snapshot: {}.{})",
             old.major, old.minor

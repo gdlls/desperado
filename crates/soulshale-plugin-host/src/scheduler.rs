@@ -28,6 +28,14 @@ const SLOW_EXCLUSIVE: Duration = Duration::from_millis(50);
 thread_local! {
     /// Set while a background task runs on this thread.
     static IN_BACKGROUND: Cell<bool> = const { Cell::new(false) };
+    /// How many tasks this thread put on a world's queue to run in the same tick: a plugin
+    /// that changes what its event's site holds (a player's packets) writes through them.
+    static SAME_TICK_WORLD_TASKS: Cell<u64> = const { Cell::new(0) };
+}
+
+/// How many world tasks due at once this thread scheduled so far ([`SAME_TICK_WORLD_TASKS`]).
+pub(crate) fn same_tick_world_tasks() -> u64 {
+    SAME_TICK_WORLD_TASKS.with(Cell::get)
 }
 
 /// The queue of an owner.
@@ -324,6 +332,9 @@ impl Tasks {
             let host = HostRef(inner.self_arc().ok_or(status::WRONG_PHASE)?);
             server.spawn_background(Box::new(move || run_background(&host.0, task)));
             return Ok(id);
+        }
+        if request.delay == 0 && matches!(request.queue, Queue::World(_)) {
+            SAME_TICK_WORLD_TASKS.with(|c| c.set(c.get().wrapping_add(1)));
         }
         self.push(request.queue, now.saturating_add(request.delay), task);
         Ok(id)

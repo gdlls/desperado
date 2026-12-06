@@ -39,6 +39,11 @@ pub(crate) fn created(
     id: EntityId,
     player: Option<EntityId>,
 ) -> bool {
+    // Bukkit's `EntityPlaceEvent` of a player's boat or minecart, against the block below it.
+    if player.is_some() && !placed(ents, id, player) {
+        ents.despawn(id);
+        return false;
+    }
     let Some(hooks) = ents.hooks_for(v2::VEHICLE_CREATE) else {
         return true;
     };
@@ -51,6 +56,24 @@ pub(crate) fn created(
     }
     ents.despawn(id);
     false
+}
+
+/// `ENTITY_PLACE` of the vehicle `id` a player placed: whether it may stay.
+fn placed(ents: &Entities, id: EntityId, player: Option<EntityId>) -> bool {
+    let Some(pos) = ents.store.get(id).map(|e| e.pos()) else {
+        return true;
+    };
+    let below = soulshale_base::BlockPos::containing(pos.x, pos.y - 1.0e-3, pos.z);
+    crate::gameplay_actions::allowed(
+        ents,
+        crate::gameplay_actions::action::ENTITY_PLACE,
+        id,
+        |a| {
+            a.other_of(ents, player)
+                .pos(below)
+                .cause(soulshale_base::Direction::Up as u32)
+        },
+    )
 }
 
 /// [`created`] of a vehicle a block put into the whole `level` (a dispenser).
@@ -73,6 +96,8 @@ fn hurt_world<'w>(ents: &'w Entities, level: Option<&'w Level>) -> HookWorld<'w>
     HookWorld {
         level,
         entities: Some(ents),
+        player: None,
+        attributes: None,
     }
 }
 
@@ -227,6 +252,8 @@ fn collision(
     let world = HookWorld {
         level,
         entities: Some(ents),
+        player: None,
+        attributes: None,
     };
     events::vehicle_entity_collision(&*hooks, world, uuid, kind, other.uuid())
         .is_some_and(|flags| flags & suppressed == 0)

@@ -135,7 +135,11 @@ async fn run(
 ) {
     let timeout = shared.config().limits.read_timeout;
     let mut state = State::Handshake;
-    let r = pre_play(&shared, &mut rx, &mut tx, addr, &mut state, vouched).await;
+    // A full pending pool may give this connection's place to a newcomer.
+    let r = tokio::select! {
+        r = pre_play(&shared, &mut rx, &mut tx, addr, &mut state, vouched) => r,
+        () = guard.evicted() => return,
+    };
     let (profile, host, registered, control) = match r {
         Ok(Some(v)) => v,
         Ok(None) => return,
@@ -332,6 +336,7 @@ async fn pre_play(
                 address: addr,
                 control,
                 transfer_to,
+                vanished: shared.standing(profile.id, &profile.name).vanished,
             },
         );
         shared.update_status(&players);

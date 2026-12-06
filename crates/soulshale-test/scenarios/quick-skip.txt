@@ -71,3 +71,4 @@ progress_flint_and_steel
 progress_honey_slide
 progress_predicates
 progress_trade
+worldgen_partial_chunks

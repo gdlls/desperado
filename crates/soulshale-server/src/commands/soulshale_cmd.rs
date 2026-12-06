@@ -1,5 +1,5 @@
 //! Soulshale's own commands (#250): `soulshale <sub>` (`soul`, also `soulshale:`): `version`,
-//! `status`, `tps`, `mspt`, `profile`, `chunks`, `entities`, `memory`, `reload config` and
+//! `status`, `tps`, `mspt`, `profile`, `lag`, `chunks`, `entities`, `memory`, `reload config` and
 //! `debug`, `session [mark [<note>]]`, `tablist`. They cost nothing while nobody runs them: everything is read when asked, and what
 //! needs every world runs on the worlds between their ticks and answers a moment later.
 //!
@@ -23,7 +23,7 @@ use super::source::CommandSource;
 use crate::diagnostics::{self, Detail, WorldSnapshot};
 use crate::global::Global;
 use crate::player_list::Uuid;
-use crate::profiler::{Finished, Report, Row, WorldProfile};
+use crate::profiler::{Finished, Kind, Report, Row, WorldProfile};
 use crate::server::Server;
 use crate::tick_rate::TickWindow;
 use crate::world::WorldId;
@@ -135,6 +135,9 @@ pub(crate) fn run(
             on_server(global, source, Detail::Entities(only), world, entities)
         }
         SoulshaleOp::Profile => profile(parsed, source, global),
+        SoulshaleOp::Lag | SoulshaleOp::LagStop | SoulshaleOp::LagShow => {
+            super::lag_cmd::run(op, parsed, source, global)
+        }
         SoulshaleOp::ReloadConfig => reload(source, global),
         SoulshaleOp::Config
         | SoulshaleOp::ConfigList
@@ -143,6 +146,7 @@ pub(crate) fn run(
         | SoulshaleOp::ConfigReset
         | SoulshaleOp::ConfigSearch => super::config_cmd::run(op, parsed, source, global),
         SoulshaleOp::Debug => super::soulshale_debug::debug(parsed, source, env),
+        SoulshaleOp::Schedule(op) => super::schedule_cmd::run(op, parsed, source, global),
         SoulshaleOp::Session => session(None, source, global),
         SoulshaleOp::SessionMark => {
             let note = parsed.args.string("note").map_or("", String::as_str);
@@ -155,6 +159,26 @@ pub(crate) fn run(
         | SoulshaleOp::PluginsEnable
         | SoulshaleOp::PluginsDisable
         | SoulshaleOp::PluginsLoad => super::plugin_manager::run(op, parsed, source, global),
+        SoulshaleOp::Inspect
+        | SoulshaleOp::BlockLogLookup
+        | SoulshaleOp::BlockLogPage
+        | SoulshaleOp::BlockLogConfirm
+        | SoulshaleOp::BlockLogCancel
+        | SoulshaleOp::Rollback
+        | SoulshaleOp::Restore => super::blocklog_cmd::run(op, parsed, source, env),
+        SoulshaleOp::Tunnel
+        | SoulshaleOp::TunnelOn
+        | SoulshaleOp::TunnelOff
+        | SoulshaleOp::TunnelName => super::tunnel_cmd::run(op, parsed, source, global),
+        SoulshaleOp::Fork
+        | SoulshaleOp::ForkCreative
+        | SoulshaleOp::ForkList
+        | SoulshaleOp::ForkTp
+        | SoulshaleOp::ForkReset
+        | SoulshaleOp::ForkResetConfirm
+        | SoulshaleOp::ForkDelete
+        | SoulshaleOp::ForkDeleteConfirm => super::fork_cmd::run(op, parsed, source, global),
+        SoulshaleOp::Voice => Ok(super::voice_cmd::run(source, global)),
         // The operator subcommands.
         _ => super::admin_cmd::run(op, parsed, source, env),
     }
@@ -536,7 +560,34 @@ fn status(
         "/soulshale plugins",
         Component::text("Click to list them"),
     ));
+    lines.extend(generator_failures(global));
     lines
+}
+
+/// The failed plugin world generators of `status` (#714).
+fn generator_failures(global: &Global) -> Vec<Component> {
+    global
+        .plugins
+        .generator_failures()
+        .into_iter()
+        .map(|f| {
+            style::hover(
+                style::error(t(
+                    "status.generator_failed",
+                    "World generator of %s failed in %s: no new chunks there until a restart",
+                    vec![
+                        arg(style::name(f.plugin.clone())),
+                        arg(style::name(f.world.clone())),
+                    ],
+                )),
+                Component::text(format!(
+                    "{}\nSaved chunks still load; the other worlds are not affected.\n\
+                     Check the plugin's errors in the server log or update it, then restart.",
+                    f.what
+                )),
+            )
+        })
+        .collect()
 }
 
 /// The memory limit, or `no limit`.
@@ -649,7 +700,12 @@ fn memory_impl(
 }
 
 /// A chunk of a top list as a line: teleports there on click.
-fn chunk_line(dimension: &str, pos: ChunkPos, text: Component, hover: String) -> Component {
+pub(super) fn chunk_line(
+    dimension: &str,
+    pos: ChunkPos,
+    text: Component,
+    hover: String,
+) -> Component {
     let (x, z) = (pos.x * 16 + 8, pos.z * 16 + 8);
     let short = short(dimension);
     let mut hover = hover;
@@ -805,9 +861,14 @@ fn profile(
         .copied()
         .unwrap_or(PROFILE_SECONDS);
     let seconds = u32::try_from(seconds).unwrap_or(1).max(1);
-    if !global.diagnostics.profiler.start(source.clone(), seconds) {
+    if !global
+        .diagnostics
+        .profiler
+        .start(source.clone(), Kind::Profile, seconds)
+    {
         return Err(err("profile.running", "A profile is already running"));
     }
+    global.plugins.start_timings();
     source.send_system(
         global,
         style::text(t(
@@ -1046,21 +1107,32 @@ fn session(
         .find(|w| global.dimensions.name(*w) == Some("minecraft:overworld"))
         .unwrap_or(WorldId(0));
     let source = source.clone();
-    global.run_in_world(overworld, move |w| {
+    let queued = global.run_in_world(overworld, move |w| {
+        use crate::session_recording::Mark;
         let recording = &mut w.players.recording;
         let line = match &mark {
             Some(note) => match recording.mark(note) {
-                Some(tick) => style::success(t(
+                Mark::Marked(tick) => style::success(t(
                     "session.marked",
                     "Session marked at tick %s",
                     vec![value(tick.to_string())],
                 )),
-                None => style::error(t("session.none", "No session is being recorded", vec![])),
+                Mark::NoSession => {
+                    style::error(t("session.none", "No session is being recorded", vec![]))
+                }
+                Mark::Limited => style::error(t(
+                    "session.mark_limited",
+                    "Not marked: one mark per second, at most 100 per session",
+                    vec![],
+                )),
             },
             None => session_line(&recording.state()),
         };
         source.send_system(&source.global, line);
     });
+    if !queued {
+        return Err(not_running());
+    }
     Ok(1)
 }
 
@@ -1319,6 +1391,7 @@ mod tests {
                 count: 2000,
                 chunk: Some(("minecraft:overworld".into(), ChunkPos::new(1, 2))),
             }],
+            plugins: Vec::new(),
             sync_loads: (0, Duration::ZERO),
         };
         let lines: Vec<String> = profile_lines(&report, Some(Path::new("profiles/p.txt")))

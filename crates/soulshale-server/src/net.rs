@@ -133,6 +133,38 @@ fn vanilla_root(pack: &VanillaPack, cache: &Path) -> Result<Option<PathBuf>, Sta
     })
 }
 
+/// The Vanilla data pack's root, prepared on a thread of its own while the plugins load (on the
+/// first start it is downloaded and unpacked).
+pub(crate) enum VanillaRoot {
+    Running(std::thread::JoinHandle<Result<Option<PathBuf>, StartError>>),
+    Ready(Result<Option<PathBuf>, StartError>),
+}
+
+impl VanillaRoot {
+    /// Starts preparing the Vanilla data pack into the cache `cache`.
+    pub(crate) fn start(pack: &VanillaPack, cache: &Path) -> VanillaRoot {
+        let (owned_pack, owned_cache) = (pack.clone(), cache.to_path_buf());
+        let job = std::thread::Builder::new()
+            .name("Vanilla data".into())
+            .spawn(move || vanilla_root(&owned_pack, &owned_cache));
+        match job {
+            Ok(job) => VanillaRoot::Running(job),
+            Err(_) => VanillaRoot::Ready(vanilla_root(pack, cache)),
+        }
+    }
+
+    fn wait(self) -> Result<Option<PathBuf>, StartError> {
+        match self {
+            VanillaRoot::Running(job) => job.join().unwrap_or_else(|_| {
+                Err(StartError::Io(
+                    "Vanilla data pack: the preparing thread panicked".into(),
+                ))
+            }),
+            VanillaRoot::Ready(root) => root,
+        }
+    }
+}
+
 /// The data packs enabled in the world `level_dir` (with `initial` for a new world), loaded,
 /// for the offline commands; `None` without the Vanilla data pack.
 pub(crate) fn load_world_packs(
@@ -157,11 +189,11 @@ pub(crate) fn prepare(
     dir: &Path,
     cache: &Path,
     level_dir: &Path,
-    pack: &VanillaPack,
+    (pack, vanilla): (&VanillaPack, VanillaRoot),
     player_store: &PlayerDataStore,
     phases: &mut crate::startup::StartupPhases,
 ) -> Result<Prepared, StartError> {
-    let vanilla = vanilla_root(pack, cache)?;
+    let vanilla = vanilla.wait()?;
     phases.lap("vanilla pack");
     let language = vanilla
         .as_deref()
@@ -247,7 +279,7 @@ pub(crate) fn prepare(
                 packs.as_ref(),
                 levels.clone(),
                 (dimension, kind),
-                world_gen.seed,
+                world_gen.seed_of(dimension),
                 is_flat,
                 spawn,
             );
@@ -348,6 +380,8 @@ pub(crate) struct NetState {
     random: u64,
     /// The Bedrock frontend (`bedrock.enabled`).
     pub(crate) bedrock: Option<(soulshale_bedrock::Frontend, Arc<soulshale_bedrock::Status>)>,
+    /// The tunnel to the relay (`tunnel.enabled`, #673).
+    pub(crate) tunnel: Option<soulshale_net::tunnel::Tunnel>,
 }
 
 impl NetState {
@@ -358,12 +392,13 @@ impl NetState {
         config: &Config,
         dir: &Path,
         configuration: ConfigurationData,
-        listen: bool,
+        (listen, inherited): (bool, Option<soulshale_net::Inherited>),
         enforces_secure_chat: bool,
         language: Arc<soulshale_protocol::text::Language>,
         tap: Arc<soulshale_protocol::tap::PacketTap>,
         io_threads: usize,
         on_idle: Option<soulshale_net::IdleHook>,
+        handed: Option<soulshale_net::handover::Package>,
     ) -> Result<NetState, StartError> {
         let p = &config.properties;
         let ip: std::net::IpAddr = if p.server_ip.is_empty() {
@@ -411,7 +446,9 @@ impl NetState {
                     .iter()
                     .map(String::as_str),
             ),
+            trusted_proxies: trusted_proxies(&config.server.proxy.trusted_proxies),
             allow_direct_connections: config.server.proxy.allow_direct_connections,
+            reasonable_player_names: security.reasonable_player_names,
             multiversion: soulshale_multiversion::Accepted::parse(
                 &config.server.multiversion.versions,
             )
@@ -423,6 +460,7 @@ impl NetState {
                 f32::from(u16::try_from(security.packet_rate_interval).unwrap_or(u16::MAX)),
             ),
             max_inbound_packets: usize::try_from(security.max_inbound_packets).unwrap_or(4096),
+            degrade_oversized_packets: security.degrade_oversized_packets,
             max_pending_connections: usize::try_from(security.max_pending_connections)
                 .unwrap_or(256),
             max_new_connections_per_ip: security.max_new_connections_per_ip,
@@ -431,6 +469,11 @@ impl NetState {
             log_ips: p.log_ips,
             resource_pack: crate::admin::resource_pack(p),
             server_links: crate::admin::server_links(p),
+            channels: if config.server.voice.enabled {
+                soulshale_net::voice::wire::channel::SERVERBOUND.to_vec()
+            } else {
+                Vec::new()
+            },
             code_of_conduct: if p.enable_code_of_conduct {
                 crate::admin::codes_of_conduct(dir).map_err(StartError::Io)?
             } else {
@@ -440,6 +483,7 @@ impl NetState {
             on_idle,
             ..NetConfig::default()
         };
+        warn_unprotected_bungee(&net);
         if net.forwarding_secret.is_some() && net.allow_direct_connections && !net.online_mode {
             log::warn!(
                 "proxy.allow-direct-connections is on while online-mode=false: players who \
@@ -453,14 +497,30 @@ impl NetState {
             enforces_secure_chat,
             ..StatusInfo::default()
         };
-        let (network, arrivals) = Network::start(net, status.clone(), configuration, None)
-            .map_err(|e| StartError::Io(format!("cannot listen on {ip}:{}: {e}", p.server_port)))?;
+        // A restart that kept the players hands over the listening socket with them.
+        let mut handed = handed;
+        let inherited = inherited.or_else(|| {
+            handed
+                .as_mut()
+                .and_then(soulshale_net::handover::Package::take_listener)
+                .map(|listener| soulshale_net::Inherited {
+                    listener,
+                    connection: None,
+                })
+        });
+        let (network, arrivals) =
+            Network::start_inherited(net, status.clone(), configuration, None, inherited).map_err(
+                |e| StartError::Io(format!("cannot listen on {ip}:{}: {e}", p.server_port)),
+            )?;
+        if let Some(handed) = handed {
+            network.adopt(handed);
+        }
         let bedrock = if config.server.bedrock.enabled {
             Some(start_bedrock(config, &network, ip, listen, language)?)
         } else {
             None
         };
-        Ok(NetState {
+        let mut state = NetState {
             network,
             arrivals,
             status,
@@ -468,11 +528,15 @@ impl NetState {
             query: Arc::default(),
             random: u64::from_le_bytes(soulshale_net::rand_bytes()) | 1,
             bedrock,
-        })
+            tunnel: None,
+        };
+        crate::tunnel::apply(&mut state, config, dir);
+        Ok(state)
     }
 
     /// Stops the Bedrock frontend and the network.
     pub(crate) fn shutdown(self) {
+        drop(self.tunnel);
         if let Some((frontend, _)) = self.bedrock {
             frontend.shutdown();
         }
@@ -516,6 +580,18 @@ impl NetState {
     pub(crate) fn set_motd(&mut self, motd: Component) {
         self.status.description = motd;
         self.network.status().update(&self.status);
+    }
+
+    /// Updates the maximum player count of the server list (a plugin's `setMaxPlayers`).
+    pub(crate) fn set_max_players(&mut self, max: usize) {
+        let max = i32::try_from(max).unwrap_or(i32::MAX);
+        if max != self.status.max_players {
+            self.status.max_players = max;
+            self.network.status().update(&self.status);
+            if let Some((_, status)) = &self.bedrock {
+                status.set_max(u32::try_from(max).unwrap_or(0));
+            }
+        }
     }
 
     /// Updates the player count of the server list.
@@ -566,6 +642,7 @@ fn start_bedrock(
         chunk_cache_sections: usize::try_from(b.chunk_cache_sections).unwrap_or(0),
         identity_file: Some("bedrock-identity.key".into()),
         language,
+        log_ips: p.log_ips,
         ..soulshale_bedrock::BedrockConfig::default()
     };
     let frontend = soulshale_bedrock::Frontend::start(
@@ -578,13 +655,52 @@ fn start_bedrock(
     Ok((frontend, status))
 }
 
+/// `proxy.trusted-proxies`: the valid entries; a warning for each invalid one.
+fn trusted_proxies(list: &[String]) -> Vec<soulshale_net::IpNet> {
+    list.iter()
+        .filter_map(|entry| {
+            let net = soulshale_net::IpNet::parse(entry);
+            if net.is_none() {
+                log::warn!(
+                    "soulshale.toml proxy.trusted-proxies: {entry:?} is not an address or \
+                     network; ignored"
+                );
+            }
+            net
+        })
+        .collect()
+}
+
+/// `BungeeCord` forwarding without a token or a trusted-proxy list takes any player's identity
+/// from whoever reaches the port: say so at every start, like Spigot and Paper.
+fn warn_unprotected_bungee(net: &NetConfig) {
+    if !net.bungee_forwarding || net.bungeeguard_tokens.is_some() || !net.trusted_proxies.is_empty()
+    {
+        return;
+    }
+    if net.forwarding_secret.is_some() {
+        log::warn!(
+            "proxy.bungeecord and proxy.velocity-secret are both on: BungeeCord forwarding data is \
+             refused unless it carries a proxy.bungeeguard-tokens token or comes from \
+             proxy.trusted-proxies"
+        );
+        return;
+    }
+    log::warn!(
+        "proxy.bungeecord is on without proxy.bungeeguard-tokens or proxy.trusted-proxies: \
+         anyone who reaches this server's port directly can join as any player, operators \
+         included. Let only the proxy reach the port (firewall), or set one of them."
+    );
+}
+
 /// Turns a joined connection into an arrival for a world.
 pub(crate) fn arrival(
     joined: Joined,
     saved: Option<soulshale_storage::player_data::PlayerData>,
     default_mode: soulshale_config::GameMode,
-    force_game_mode: bool,
+    properties: &soulshale_config::ServerProperties,
 ) -> (Arrival, Arc<dyn PacketSink>) {
+    let force_game_mode = properties.force_gamemode;
     let sink: Arc<dyn PacketSink> = Arc::new(NetSink::new(
         joined.outbound,
         joined.latency,
@@ -631,7 +747,7 @@ pub(crate) fn arrival(
         saved,
         stats: None,
         advancements: None,
-        address: joined.address.to_string(),
+        address: soulshale_net::logged_addr(joined.address, properties.log_ips).to_string(),
         inbox,
         transferred: joined.transferred,
         details: Some(joined.details),

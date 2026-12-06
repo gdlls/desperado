@@ -9,9 +9,13 @@ kept with the code:
 | [Configuration reference](configuration.md) | Every `server.properties` key and `soulshale.toml` rule with its values in each profile. Generated from `soulshale-config` by `cargo xtask config-docs` (also part of `cargo xtask egg`). |
 | [Soulshale commands](commands.md) | `/soulshale` (`/soul`): version, status, TPS, tick times, profiler, chunks, entities, memory, config reload and player debug, with their permission nodes. |
 | [Moving from Paper or Spigot](migration.md) | What the first start in a Paper, Spigot or Bukkit server folder takes over: settings, worlds and plugins. |
+| [Play with friends without port forwarding](tunnel.md) | The tunnel through a relay: `/soulshale tunnel`, the key, and pointing a server at an own relay. |
+| [Voice chat](voice.md) | The built-in proximity voice chat for the Simple Voice Chat mod: `[voice]`, who hears whom, proxies and the tunnel. |
 | [Proxy](proxy.md) | `soulshale-proxy` servers and starting them on demand when a player joins (command, Docker, HTTP). |
+| [Scheduled tasks](schedule.md) | Restarts, backups, announcements and commands at fixed times (`[schedule]`, `/soulshale schedule`), time zones and daylight saving, missed runs. |
+| [Updating without downtime](updating.md) | Restarting and updating the server while the players stay connected (`restart.keep-players`). |
 | [Worlds](worlds.md) | World formats, folder layouts, conversion and export, saving and backups. |
 | [Plugin development](plugins.md) | Writing native plugins with the Rust SDK, `plugin.toml`, threads, the API and ABI versioning. |
 | [Architecture](architecture/README.md) | Crates, principles, threads and the way of a chunk; details on the server, configuration and world access. |
 | [Development](development.md) | Setup, everyday commands, merging, Minecraft version updates, parity tests, benchmarks, Docker, releases and CI. |
-| [Benchmarks](../benchmarks/README.md) | Nightly measurements against Paper, Vanilla and Pumpkin (generated). |
+| [Benchmarks](../benchmarks/README.md) | Nightly measurements: Soulshale's `vanilla` profile against Vanilla, its `paper` profile against PaperMC (generated). |

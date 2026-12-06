@@ -150,8 +150,8 @@ pub(super) fn mace_hurt_enemy(
         }
         let living = ents.mob(nearby).is_some()
             || ents.player(nearby).is_some_and(|p| {
-                p.game_mode != soulshale_config::GameMode::Spectator
-                    && !(p.game_mode == soulshale_config::GameMode::Creative && p.survival.flying)
+                !(p.unseen()
+                    || p.game_mode == soulshale_config::GameMode::Creative && p.survival.flying)
             });
         if !living || is_allied(ents, env, attacker, nearby) {
             continue;

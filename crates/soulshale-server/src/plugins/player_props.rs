@@ -227,7 +227,7 @@ pub(super) fn player_set(
             crate::commands::kill_any(w.0.level_mut(), w.1, &dimension, id);
             return Ok(());
         }
-        player_prop::MAX_HEALTH | player_prop::XP_TOTAL => return Err(status::INVALID_ARGUMENT),
+        player_prop::MAX_HEALTH => return Err(status::INVALID_ARGUMENT),
         player_prop::WALK_SPEED => {
             // CraftBukkit's `setWalkSpeed`: the walking speed is the movement speed base too.
             let speed = float(value, -1.0..=1.0)?;
@@ -273,6 +273,8 @@ pub(super) fn player_set(
             s.xp.progress = float(value, 0.0..=1.0)?;
             s.resend_experience();
         }
+        // CraftBukkit's `setTotalExperience`: the total alone (the score on the death screen).
+        player_prop::XP_TOTAL => s.xp.total = whole(value, 0..=i32::MAX)?,
         player_prop::FLYING => {
             let flying = whole(value, 0..=1)? == 1;
             if flying && !s.abilities.mayfly {

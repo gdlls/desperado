@@ -13,7 +13,8 @@ pub(crate) fn drop_menus_on_leave(level: &mut Level, id: EntityId) {
     let Some(player) = level.entities.player_mut(id) else {
         return;
     };
-    let spectator = player.game_mode == GameMode::Spectator;
+    // A vanished player was not counted as a viewer either.
+    let spectator = player.unseen();
     let mut inv = std::mem::take(&mut player.inventory);
     let mut drops = Vec::new();
     soulshale_game::menu::container::close_on_leave(&mut inv, level, spectator, &mut drops);

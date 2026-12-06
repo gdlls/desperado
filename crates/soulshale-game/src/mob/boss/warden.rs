@@ -16,7 +16,6 @@ pub mod anger;
 
 use soulshale_base::random::RandomSource;
 use soulshale_base::{Aabb, BlockPos, Vec3};
-use soulshale_config::GameMode;
 use soulshale_data::entity::ids as entity_ids;
 use soulshale_nbt::{Compound, Tag};
 use soulshale_world::entity::{EntityId, Pose, Rotation};
@@ -236,9 +235,7 @@ fn can_target_untagged(
         border.is_none_or(|w| w.is_box_within_bounds(b.min_x, b.min_z, b.max_x, b.max_z))
     };
     if let Some(p) = ents.player(entity) {
-        return !p.survival.is_dead_or_dying()
-            && matches!(p.game_mode, GameMode::Survival | GameMode::Adventure)
-            && inside();
+        return !p.survival.is_dead_or_dying() && !p.unseen_or_creative() && inside();
     }
     !crate::mob::entity_nbt::is_invulnerable(ents, entity)
         && ents
@@ -445,7 +442,7 @@ pub fn apply_darkness_around(
     );
     let mut targets = Vec::new();
     for (id, p) in ents.players.iter() {
-        if !matches!(p.game_mode, GameMode::Survival | GameMode::Adventure) {
+        if p.unseen_or_creative() {
             continue;
         }
         let Some(e) = ents.store.get(id) else {

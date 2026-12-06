@@ -33,6 +33,8 @@ pub struct Global {
     /// The open connections by number (plugins talk to a connection in any state); set once
     /// the network runs.
     pub(crate) connections: OnceLock<soulshale_net::Connections>,
+    /// The built-in voice chat (`voice.enabled`); unset while it is off.
+    pub(crate) voice: OnceLock<crate::voice::VoiceState>,
     /// The command tree; replaced (append-only) when plugins add commands after the start.
     pub(crate) commands: std::sync::RwLock<Arc<crate::commands::CommandDispatcher>>,
     /// `online-mode`.
@@ -136,15 +138,16 @@ impl Global {
     }
 
     /// Runs `task` on another world between its ticks (cross-world command effects). Dropped
-    /// before the server runs.
+    /// before the server runs; `false` when it was dropped (also for an unknown world or a
+    /// stopped server).
     pub fn run_in_world(
         &self,
         world: WorldId,
         task: impl FnOnce(&mut ServerWorld) + Send + 'static,
-    ) {
-        if let Some(handle) = self.handle.get() {
-            handle.run_in_world(world, task);
-        }
+    ) -> bool {
+        self.handle
+            .get()
+            .is_some_and(|handle| handle.run_in_world(world, task))
     }
 
     /// The tick rate state, locked for one read or change.

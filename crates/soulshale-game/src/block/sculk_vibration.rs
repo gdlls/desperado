@@ -3,7 +3,6 @@
 //! occlusion checks of `VibrationSystem.Listener`, and the `listener` NBT.
 
 use soulshale_base::{BlockPos, ChunkPos, Vec3};
-use soulshale_config::GameMode;
 use soulshale_nbt::{Compound, List, Tag};
 use soulshale_world::entity::{EntityFlags, EntityId};
 use soulshale_worldgen::behaviour::tags;
@@ -436,7 +435,7 @@ pub fn is_valid_vibration(
         if level
             .entities
             .player(entity)
-            .is_some_and(|p| p.game_mode == GameMode::Spectator)
+            .is_some_and(crate::player::PlayerData::unseen)
         {
             return false;
         }

@@ -1050,7 +1050,7 @@ pub fn hurt_boat(
         if crate::mob::tame::leash_holder(ents, id).is_some() {
             crate::mob::tame::drop_leash(ents, env, id, true);
         }
-        crate::riding::eject_passengers(ents, env, id);
+        crate::riding::eject_passengers_of_removed(ents, env, id);
         if let Some(mut e) = ents.store.get_mut(id) {
             e.set_flags(EntityFlags::HURT_MARKED, false);
         }
@@ -1143,7 +1143,7 @@ pub fn passenger_offset(
 /// are not spectators, boats, minecarts, end crystals and the decorations.
 fn can_be_picked(ents: &Entities, id: EntityId) -> bool {
     if let Some(p) = ents.player(id) {
-        return p.game_mode != soulshale_config::GameMode::Spectator;
+        return !p.unseen();
     }
     let Some(kind) = ents.store.get(id).map(|e| e.kind()) else {
         return false;
@@ -1164,8 +1164,7 @@ pub(crate) fn blocks_boat(
     id: EntityId,
 ) -> bool {
     if let Some(p) = ents.player(id) {
-        return p.game_mode != soulshale_config::GameMode::Spectator
-            && !p.survival.is_dead_or_dying();
+        return !p.unseen() && !p.survival.is_dead_or_dying();
     }
     let Some(kind) = ents.store.get(id).map(|e| e.kind()) else {
         return false;

@@ -323,7 +323,7 @@ fn swimming_player(t: &Tick<'_, '_>) -> Option<EntityId> {
         let (Some(e), Some(pd)) = (ents.store.get(id), ents.player(id)) else {
             return;
         };
-        if pd.game_mode == soulshale_config::GameMode::Spectator || pd.survival.is_dead_or_dying() {
+        if pd.unseen() || pd.survival.is_dead_or_dying() {
             return;
         }
         let d = e.pos().distance_to_sqr(p);
@@ -588,9 +588,17 @@ pub(super) fn start(t: &mut Tick<'_, '_>, g: &mut Goal) {
         Goal::DolphinSwimToTreasure { stuck } => {
             *stuck = false;
             t.nav().stop();
-            // `findNearestMapStructure(#dolphin_located, pos, 50, false)`.
-            let found =
-                crate::level::locate::nearest_named(t.level, DOLPHIN_LOCATED, t.block_pos(), 50);
+            // `findNearestMapStructure(#dolphin_located, pos, 50, false)`; switched off
+            // (`performance.structure-searches.dolphin-treasure-search`) as if none were found.
+            let found = t
+                .level
+                .settings
+                .structure_searches
+                .dolphin_treasure
+                .then(|| {
+                    crate::level::locate::nearest_named(t.level, DOLPHIN_LOCATED, t.block_pos(), 50)
+                })
+                .flatten();
             if let Some(pos) = found {
                 st_mut(t.mob()).treasure_pos = Some(pos);
                 let id = t.id;

@@ -65,6 +65,7 @@ fn block_flags(block: BlockId) -> u32 {
         (state.has(flags::LIQUID), block_type_flag::LIQUID),
         (info.item != u16::MAX, block_type_flag::ITEM),
         (collides(info), block_type_flag::COLLISION),
+        (info.interactable, block_type_flag::INTERACTABLE),
     ]
     .into_iter()
     .filter(|&(on, _)| on)
@@ -118,6 +119,7 @@ impl DataGlobal for Services {
             .registry(registry)
             .and_then(|r| r.entries().iter().find(|e| e.id == entry))
             .map(|e| e.json.get().to_owned())
+            .or_else(|| super::builtin_entries::entry(registry, entry))
             .ok_or_else(|| Error::not_found(format!("no entry {entry} in {registry}")))
     }
 

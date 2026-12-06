@@ -175,13 +175,18 @@ pub fn link_request(nonce: [u8; LINK_NONCE]) -> Vec<u8> {
 }
 
 fn link_mac(secret: &Secret, request: &[u8], data: &[u8]) -> [u8; 32] {
+    channel_mac(secret, LINK_CHANNEL, request, data)
+}
+
+/// HMAC over `channel`, the backend's request and the answer's data.
+fn channel_mac(secret: &Secret, channel: &str, request: &[u8], data: &[u8]) -> [u8; 32] {
     let mut message = Vec::with_capacity(
-        LINK_CHANNEL
+        channel
             .len()
             .saturating_add(request.len())
             .saturating_add(data.len()),
     );
-    message.extend_from_slice(LINK_CHANNEL.as_bytes());
+    message.extend_from_slice(channel.as_bytes());
     message.extend_from_slice(request);
     message.extend_from_slice(data);
     hmac_sha256(&secret.0, &message)
@@ -210,6 +215,85 @@ pub fn link_verify(secret: &Secret, request: &[u8], answer: &[u8]) -> Option<i32
     let version = r.u8().ok()?;
     let threshold = r.varint().ok()?;
     (version == LINK_VERSION && threshold >= -1 && r.take_rest().is_empty()).then_some(threshold)
+}
+
+/// Login plugin channel on which a Soulshale proxy tells a Soulshale backend the player's
+/// standing on the proxy ([`Standing`]).
+///
+/// The backend asks with a request of [`standing_request`] (version and a fresh nonce, like
+/// the link); the proxy answers with [`standing_answer`], signed with the forwarding secret over
+/// the nonce, so only the proxy can make a player an admin or vanish it. Other proxies answer
+/// without payload.
+pub const STANDING_CHANNEL: &str = "soulshale:proxy_player";
+/// Version of the standing answer.
+pub const STANDING_VERSION: u8 = 1;
+
+/// What the proxy says about a player.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Standing {
+    /// A proxy admin: operator rights on the backend while it plays there, not saved.
+    pub admin: bool,
+    /// Vanished on every server of the proxy (only for admins).
+    pub vanished: bool,
+}
+
+impl Standing {
+    const ADMIN: u8 = 1;
+    const VANISHED: u8 = 2;
+
+    /// The flags as one byte.
+    pub fn bits(self) -> u8 {
+        (if self.admin { Self::ADMIN } else { 0 })
+            | (if self.vanished { Self::VANISHED } else { 0 })
+    }
+
+    /// The flags of [`Standing::bits`].
+    pub fn from_bits(bits: u8) -> Self {
+        Self {
+            admin: bits & Self::ADMIN != 0,
+            vanished: bits & Self::VANISHED != 0,
+        }
+    }
+}
+
+/// The backend's standing request: the version, then a fresh random nonce.
+pub fn standing_request(nonce: [u8; LINK_NONCE]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(LINK_NONCE.saturating_add(1));
+    out.push(STANDING_VERSION);
+    out.extend_from_slice(&nonce);
+    out
+}
+
+/// The proxy's answer to a standing request: signature, version and flags. `false` (nothing
+/// written) for a request of an unknown version.
+pub fn standing_answer(
+    secret: &Secret,
+    request: &[u8],
+    standing: Standing,
+    out: &mut Vec<u8>,
+) -> bool {
+    if request.len() != LINK_NONCE.saturating_add(1) || request.first() != Some(&STANDING_VERSION) {
+        return false;
+    }
+    let data = [STANDING_VERSION, standing.bits()];
+    out.extend_from_slice(&channel_mac(secret, STANDING_CHANNEL, request, &data));
+    out.extend_from_slice(&data);
+    true
+}
+
+/// Verifies the proxy's answer to `request`; the standing it signed.
+pub fn standing_verify(secret: &Secret, request: &[u8], answer: &[u8]) -> Option<Standing> {
+    let (signature, data) = answer.split_at_checked(SIGNATURE_LEN)?;
+    if !constant_time_eq(
+        signature,
+        &channel_mac(secret, STANDING_CHANNEL, request, data),
+    ) {
+        return None;
+    }
+    match data {
+        [STANDING_VERSION, bits] => Some(Standing::from_bits(*bits)),
+        _ => None,
+    }
 }
 
 #[cfg(test)]
@@ -249,5 +333,19 @@ mod tests {
             link_verify(&Secret::new(b"x").unwrap(), &request, &answer),
             None
         );
+
+        let request = standing_request([5; 16]);
+        let standing = Standing {
+            admin: true,
+            vanished: true,
+        };
+        let mut answer = Vec::new();
+        assert!(standing_answer(&secret, &request, standing, &mut answer));
+        assert_eq!(standing_verify(&secret, &request, &answer), Some(standing));
+        assert_eq!(standing_verify(&secret, &other, &answer), None);
+        // The link's answer is no standing answer (another channel in the signature).
+        let mut link = Vec::new();
+        assert!(link_answer(&secret, &link_request([5; 16]), 3, &mut link));
+        assert_eq!(standing_verify(&secret, &request, &link), None);
     }
 }

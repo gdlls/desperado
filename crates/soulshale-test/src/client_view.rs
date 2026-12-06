@@ -29,7 +29,8 @@
 //! - With `client_combat`: `motion <entity> <x> <y> <z>` (`set_entity_motion`, 4 decimals),
 //!   `hurt_animation <entity> <yaw>`, `damage_event <entity> <type> <cause> <direct> <pos>`,
 //!   `animate <entity> <action>`, `teleport <x> <y> <z> <y_rot> <x_rot> <relatives>`
-//!   (`player_position`) and `rotation <y_rot> <relative> <x_rot> <relative>`
+//!   (`player_position`, ` riding` appended while the client still rides a vehicle after
+//!   `set_passengers`: it ignores the position then) and `rotation <y_rot> <relative> <x_rot> <relative>`
 //!   (`player_rotation`); the entity is `self`, the type of another entity, or `-` for none.
 //! - With `client_effects`: `sound <name> <x> <y> <z> <source> <volume> <pitch>` (`sound`,
 //!   registered or direct, the position in eighths, without the seed) and `swing <entity>
@@ -93,6 +94,9 @@ pub struct ClientView {
     attributes: BTreeMap<String, String>,
     /// Whether the client got its join tick.
     joined: bool,
+    /// The vehicle the player's client thinks it rides (`set_passengers`, with
+    /// `client_combat`).
+    riding: Option<i32>,
 }
 
 /// The state a tick's changes are compared with.
@@ -380,11 +384,22 @@ impl ClientView {
                 let p: cb::Animate = decode(r)?;
                 events.push(format!("animate {} {}", self.who(p.entity_id), p.action));
             }
+            cb::SetPassengers::ID if self.shown.combat => {
+                let p: cb::SetPassengers = decode(r)?;
+                if self.own_id.is_some_and(|own| p.passengers.0.contains(&own)) {
+                    self.riding = Some(p.vehicle);
+                } else if self.riding == Some(p.vehicle) {
+                    self.riding = None;
+                }
+            }
             cb::PlayerPosition::ID if self.shown.combat => {
                 let p: cb::PlayerPosition = decode(r)?;
                 let c = &p.change;
+                // `handleMovePlayer`: a client that rides keeps its seat and ignores the
+                // position.
+                let ignored = if self.riding.is_some() { " riding" } else { "" };
                 events.push(format!(
-                    "teleport {} {} {} {} {} {}",
+                    "teleport {} {} {} {} {} {}{ignored}",
                     round(c.position.x),
                     round(c.position.y),
                     round(c.position.z),

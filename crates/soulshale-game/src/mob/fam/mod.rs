@@ -288,6 +288,24 @@ pub struct Interact<'a, 'e> {
     pub stack: &'a ItemStack,
 }
 
+impl Interact<'_, '_> {
+    /// Bukkit's `PlayerBucketEntityEvent` (`BUCKET_ENTITY`) before the player puts the target
+    /// into `bucket`: whether it may.
+    pub fn bucket_allowed(&self, bucket: &ItemStack) -> bool {
+        crate::gameplay_actions::allowed(
+            self.ents,
+            crate::gameplay_actions::action::BUCKET_ENTITY,
+            self.player,
+            |a| {
+                a.other_of(self.ents, Some(self.target))
+                    .item(self.stack)
+                    .other_item(bucket)
+                    .value(i64::from(self.hand == Hand::OffHand))
+            },
+        )
+    }
+}
+
 impl std::fmt::Debug for Interact<'_, '_> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Interact")

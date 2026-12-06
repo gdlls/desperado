@@ -438,11 +438,7 @@ fn can_attack(ents: &Entities, env: &Env<'_>, me: EntityId, target: EntityId) ->
         if env.difficulty == Difficulty::Peaceful {
             return false;
         }
-        return !p.survival.is_dead_or_dying()
-            && matches!(
-                p.game_mode,
-                soulshale_config::GameMode::Survival | soulshale_config::GameMode::Adventure
-            );
+        return !p.survival.is_dead_or_dying() && !p.unseen_or_creative();
     }
     ents.mob(target)
         .is_some_and(|m| m.is_alive() && crate::decoration::stand::attackable(m))
@@ -459,7 +455,7 @@ fn test_target(t: &mut Tick<'_, '_>, target: EntityId, range: f64) -> bool {
         return false;
     }
     if let Some(p) = t.ents.player(target)
-        && p.game_mode == soulshale_config::GameMode::Spectator
+        && p.unseen()
     {
         return false;
     }

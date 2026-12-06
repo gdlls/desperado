@@ -272,7 +272,7 @@ fn blocks(data: &Path, regs: &Value) -> Result<String> {
             "    BlockInfo {{ name: {name:?}, first_state: {}, state_count: {count}, default_state: {}, \
              properties: &[{}], hardness: {}, blast_resistance: {}, friction: {}, speed_factor: {}, \
              jump_factor: {}, max_horizontal_offset: {}, max_vertical_offset: {}, dynamic_shape: {}, \
-             item: {}, block_entity: {}, kind: BlockKind::{}, sound: {} }},",
+             interactable: {}, item: {}, block_entity: {}, kind: BlockKind::{}, sound: {} }},",
             num(&b["first_state"])?,
             num(&b["default_state"])?,
             join(&pidx),
@@ -284,6 +284,7 @@ fn blocks(data: &Path, regs: &Value) -> Result<String> {
             f32_of(&b["max_horizontal_offset"]),
             f32_of(&b["max_vertical_offset"]),
             b["dynamic_shape"].as_bool().unwrap_or(false),
+            b["interactable"].as_bool().unwrap_or(false),
             opt_id("item", &item_ids)?,
             opt_id("block_entity", &be_ids)?,
             camel(kind_of(b)),

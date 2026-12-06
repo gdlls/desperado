@@ -230,4 +230,10 @@ fn wolf_taming_side_effects() {
     m.tame = true;
     wolf::apply_taming_side_effects(&mut m);
     assert!((m.health - 40.0).abs() < f32::EPSILON);
+    // `setBaseValue` marks the max health for the trackers' `update_attributes` (#695).
+    assert_eq!(
+        m.effects.modifiers.take_dirty(),
+        [crate::effect::attribute::Attribute::MAX_HEALTH]
+    );
+    assert!((m.attrs.max_health - 40.0).abs() < f64::EPSILON);
 }

@@ -1,7 +1,7 @@
 //! `soulshale.commands` for plugins (ABI 2): console commands and command trees of players.
 
-use soulshale_abi::v2::commands::{CommandResult, Sender, sender};
-use soulshale_abi::v2::{Uuid, WorldHandle};
+use soulshale_abi::v2::commands::{CommandResult, Sender, ServerCommand, sender};
+use soulshale_abi::v2::{Str, Uuid, WorldHandle};
 use soulshale_plugin_host::v2::{Caller, CommandsGlobal, CommandsWrite, Error, Result};
 
 use super::{LevelView, PluginWorld, Services};
@@ -27,6 +27,28 @@ impl CommandsGlobal for Services {
             return Err(Error::not_found("the player is offline"));
         }
         crate::commands::permissions_changed(&global, player);
+        Ok(())
+    }
+
+    fn server_commands(
+        &self,
+        _caller: &Caller<'_>,
+        out: &mut dyn FnMut(&ServerCommand),
+    ) -> Result<()> {
+        let global = self.global.upgrade().ok_or_else(Error::wrong_phase)?;
+        let commands = global.commands();
+        let root = commands
+            .node(crate::commands::CommandDispatcher::ROOT)
+            .ok_or_else(Error::wrong_phase)?;
+        for node in root.children.iter().filter_map(|id| commands.node(*id)) {
+            out(&ServerCommand {
+                size: soulshale_abi::size_of::<ServerCommand>(),
+                name: Str::new(node.name()),
+                permission: Str::new(node.requirement.permission.unwrap_or("")),
+                level: u32::from(node.requirement.level),
+                alias: u32::from(node.redirect.is_some()),
+            });
+        }
         Ok(())
     }
 }

@@ -72,6 +72,8 @@ struct Snapshot {
     transmit_range: f64,
     receive_range: f64,
     spectator: bool,
+    /// A vanished player (`/soulshale vanish`) transmits only to players who see it.
+    vanish: soulshale_game::player::chunks::Vanish,
     /// The vehicles it rides, innermost first (`hasIndirectPassenger`).
     vehicles: Vec<EntityId>,
     icon: Icon,
@@ -253,6 +255,9 @@ impl Framing<'_> {
 
 /// `WaypointTransmitter.doesSourceIgnoreReceiver`.
 fn ignores(source_id: EntityId, source: &Snapshot, receiver: &Snapshot) -> bool {
+    if source.vanish.vanished && !receiver.vanish.sees {
+        return true;
+    }
     if receiver.spectator {
         return false;
     }
@@ -1051,6 +1056,7 @@ fn snapshots(entities: &Entities, global: &Global) -> Vec<(EntityId, Snapshot)> 
                 transmit_range: transmit_range(player, entity.pose() == Pose::Crouching),
                 receive_range: receive,
                 spectator: player.game_mode == GameMode::Spectator,
+                vanish: player.connection.chunks.vanish,
                 vehicles,
                 icon: Icon {
                     style: own.and_then(|i| i.style.clone()),
@@ -1140,6 +1146,7 @@ fn mob_snapshots(
                 transmit_range: range,
                 receive_range: 0.0,
                 spectator: false,
+                vanish: soulshale_game::player::chunks::Vanish::default(),
                 vehicles: Vec::new(),
                 icon: Icon {
                     style: own.and_then(|i| i.style.clone()),

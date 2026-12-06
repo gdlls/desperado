@@ -23,6 +23,10 @@ use crate::budget::Budget;
 /// A unit of work.
 pub type Job = Box<dyn FnOnce() + Send + 'static>;
 
+/// Stack size of the long-running tick threads (worlds in parallel mode): deep recursions such
+/// as nested functions or long redstone chains run there, and only touched pages take memory.
+pub const TICK_THREAD_STACK: usize = 16 << 20;
+
 /// The `scheduler` slot: runs jobs and owns the threads of the server.
 pub trait Scheduler: Send + Sync + 'static {
     /// Number of worker threads (0 when jobs run inline).
@@ -323,7 +327,10 @@ impl Scheduler for InlineScheduler {
         false
     }
     fn spawn_thread(&self, name: String, body: Job) -> io::Result<JoinHandle<()>> {
-        thread::Builder::new().name(name).spawn(body)
+        thread::Builder::new()
+            .name(name)
+            .stack_size(TICK_THREAD_STACK)
+            .spawn(body)
     }
     fn shutdown(&self) {}
 }
@@ -649,7 +656,10 @@ impl Scheduler for ComputePool {
     }
 
     fn spawn_thread(&self, name: String, body: Job) -> io::Result<JoinHandle<()>> {
-        thread::Builder::new().name(name).spawn(body)
+        thread::Builder::new()
+            .name(name)
+            .stack_size(TICK_THREAD_STACK)
+            .spawn(body)
     }
 
     fn release_memory(&self) {

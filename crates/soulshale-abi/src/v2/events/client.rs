@@ -32,6 +32,15 @@ decl! {
         }
     }
     structs {
+        /// `VOICE_CONNECTED`, `VOICE_DISCONNECTED` and `VOICE_SPEAK`. Since 2.13.
+        pub struct VoiceEvent {
+            /// Header; cancellable for `VOICE_SPEAK` only.
+            pub header: EventHeader,
+            /// The player.
+            pub player: Uuid,
+            /// `VOICE_SPEAK`: whether the player whispers (the shorter whisper distance).
+            pub whispering: Bool,
+        }
         /// `PLAYER_CLIENT_OPTIONS`. Since 2.3.
         pub struct ClientOptionsEvent {
             /// Header (not cancellable).

@@ -284,6 +284,9 @@ fn bucket(ix: &mut Interact<'_, '_>, pos: Vec3) -> Interaction {
     data.insert("age", m.age);
     data.insert("age_locked", m.age_locked);
     crate::mob::fam::set_bucket_data(&mut stack, data);
+    if !ix.bucket_allowed(&stack) {
+        return Interaction::Consume;
+    }
     play(ix, pos, "minecraft:item.bucket.fill_sulfur_cube");
     crate::mob::animal::filled_bucket(ix.ents, ix.player, &stack);
     crate::mob::animal::fill_held(ix.ents, ix.env, ix.player, ix.hand, stack);

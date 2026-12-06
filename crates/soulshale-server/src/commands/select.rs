@@ -446,29 +446,42 @@ pub(crate) fn select(
                 ..t
             })
     };
-    let players = || online_players(entities, global, here);
+    // Vanished players are out of reach of the players that do not see them (names,
+    // `@a`, `@p`, ...); the console, functions and command blocks reach everybody.
+    let known = crate::operator::vanish::known_to(global, source.receiver_uuid());
+    let shown = |t: &Target| !t.is_player() || known(t.uuid);
+    let players = || {
+        let mut online = online_players(entities, global, here);
+        online.retain(|p| known(p.uuid));
+        online
+    };
     if let Some(name) = &selector.player_name {
-        let found: Vec<Target> = players()
-            .into_iter()
-            .filter(|p| p.name.eq_ignore_ascii_case(name))
-            .take(1)
-            .collect();
-        if !found.is_empty() {
-            return found;
+        // `getPlayerByName`, made unambiguous: the exact spelling, else the only player
+        // spelt like it in another case.
+        let online = players();
+        if let Some(found) =
+            crate::access::unique_name(|| online.iter(), name, |p| p.name.as_str(), |p| p.uuid)
+        {
+            return vec![found.clone()];
         }
         // A player of this world outside the player list (a level run without a server's
         // connections, as the parity scenarios do).
-        return entities
-            .players
-            .iter()
-            .find(|(_, p)| p.profile.name.eq_ignore_ascii_case(name))
-            .and_then(|(id, _)| local(entities, here, id))
-            .into_iter()
-            .collect();
+        return crate::access::unique_name(
+            || entities.players.iter(),
+            name,
+            |(_, p)| p.profile.name.as_str(),
+            |(id, _)| entities.store.get(*id).map_or(0, |e| e.uuid()),
+        )
+        .and_then(|(id, _)| local(entities, here, id))
+        .into_iter()
+        .collect();
     }
     if let Some(uuid) = selector.uuid {
         if let Some(id) = find_uuid(entities, uuid) {
-            return local(entities, here, id).into_iter().collect();
+            return local(entities, here, id)
+                .filter(shown)
+                .into_iter()
+                .collect();
         }
         let other = env.other_levels().find_map(|(world, level)| {
             remote(&level.entities, world, find_uuid(&level.entities, uuid)?)
@@ -541,6 +554,7 @@ pub(crate) fn select(
                 continue;
             }
             if let Some(t) = local(entities, here, id)
+                && shown(&t)
                 && matches(selector, &t, &ctx)
             {
                 found.push(t);

@@ -1251,7 +1251,7 @@ pub fn can_use(t: &mut Tick<'_, '_>, g: &mut Goal) -> bool {
             ents.store.for_each_in(&area, true, |id| {
                 if let (Some(pd), Some(e)) = (ents.player(id), ents.store.get(id))
                     && !pd.survival.is_dead_or_dying()
-                    && pd.game_mode != soulshale_config::GameMode::Spectator
+                    && !pd.unseen()
                     && e.pos().distance_to_sqr(p) < 100.0
                 {
                     near = true;

@@ -113,7 +113,7 @@ const EXPECTED_WORLD_ROUND: (usize, u64, i32) = (82, 12_213_660_348_269_917_415,
 
 /// Packs wander up to 20 blocks from their start, across the 32-block tiles of this test:
 /// the mobs land in several tiles, only in ticking chunks, and the tiles together respect
-/// the mob cap up to one tick's spawns.
+/// the mob cap up to one pack per tile.
 #[test]
 fn tiled_spawns_cross_tile_borders_and_stay_in_ticking_chunks() {
     let fork: &Fork<'_> = &inline_fork;
@@ -155,4 +155,45 @@ fn a_tiled_round_that_does_not_apply_is_the_world_round() {
     let fork: &Fork<'_> = &inline_fork;
     let small = TileRun::new(2, 1_000_000, fork);
     assert_eq!(spawned(60, Some(&small)), spawned(60, None));
+}
+
+/// A player's headroom split between tiles by their share of the player's spawning chunks:
+/// the parts add up to the headroom, are whole lots of 4 but for one, and over the ticks each
+/// tile gets its proportional part.
+#[test]
+fn tiles_split_a_players_headroom_by_their_chunks() {
+    let tiles = [100u32, 70, 60, 59];
+    let all: u32 = tiles.iter().sum();
+    for headroom in [0, 1, 3, 7, 10, 70, 289, 1000] {
+        let mut got = [0i64; 4];
+        for time in 0..i64::from(all) {
+            let mut prior = 0;
+            let parts: Vec<i32> = tiles
+                .iter()
+                .map(|&n| {
+                    let p = natural::share(headroom, prior, n, all, time);
+                    prior += n;
+                    p
+                })
+                .collect();
+            assert_eq!(parts.iter().sum::<i32>(), headroom, "{headroom} at {time}");
+            assert!(
+                parts.iter().filter(|&&p| p % 4 != 0).count() <= 1,
+                "{parts:?}"
+            );
+            for (&p, g) in parts.iter().zip(&mut got) {
+                *g += i64::from(p);
+            }
+        }
+        // Over a full turn every tile got its proportional part, up to the short last lot.
+        for (&g, &n) in got.iter().zip(&tiles) {
+            let exact = i64::from(headroom) * i64::from(n);
+            assert!(
+                (g - exact).abs() <= 3 * i64::from(all),
+                "{headroom}: {g} vs {exact}"
+            );
+        }
+    }
+    assert_eq!(natural::share(5, 0, 0, 0, 3), 0);
+    assert_eq!(natural::share(-3, 0, 5, 10, 3), 0);
 }

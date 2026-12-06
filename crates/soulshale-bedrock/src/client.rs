@@ -194,7 +194,7 @@ impl Client {
                     for game in received.game {
                         let mut packets = Vec::new();
                         self.codec
-                            .decode(game, &mut packets)
+                            .decode(game, &mut packets, usize::MAX)
                             .map_err(|e| e.to_string())?;
                         for p in packets {
                             let (pid, body) = batch::split_packet(&p).map_err(|e| e.to_string())?;

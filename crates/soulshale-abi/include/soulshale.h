@@ -178,6 +178,7 @@ typedef struct SsVehicleMoveEvent SsVehicleMoveEvent;
 typedef struct SsVehicleBlockEvent SsVehicleBlockEvent;
 typedef struct SsVehicleCollisionEvent SsVehicleCollisionEvent;
 typedef struct SsChunkEvent SsChunkEvent;
+typedef struct SsChunksSavedEvent SsChunksSavedEvent;
 typedef struct SsWorldEvent SsWorldEvent;
 typedef struct SsWeatherChangeEvent SsWeatherChangeEvent;
 typedef struct SsTimeSkipEvent SsTimeSkipEvent;
@@ -191,6 +192,7 @@ typedef struct SsBorderEvent SsBorderEvent;
 typedef struct SsLightningEvent SsLightningEvent;
 typedef struct SsRaidEvent SsRaidEvent;
 typedef struct SsFormResponseEvent SsFormResponseEvent;
+typedef struct SsVoiceEvent SsVoiceEvent;
 typedef struct SsClientOptionsEvent SsClientOptionsEvent;
 typedef struct SsClientLoadedEvent SsClientLoadedEvent;
 typedef struct SsInputEvent SsInputEvent;
@@ -212,6 +214,7 @@ typedef struct SsSender SsSender;
 typedef struct SsCommandArg SsCommandArg;
 typedef struct SsCommandInvocation SsCommandInvocation;
 typedef struct SsCommandResult SsCommandResult;
+typedef struct SsServerCommand SsServerCommand;
 typedef struct SsSuggestRequest SsSuggestRequest;
 typedef struct SsTitleSpec SsTitleSpec;
 typedef struct SsSoundSpec SsSoundSpec;
@@ -224,6 +227,7 @@ typedef struct SsSignSpec SsSignSpec;
 typedef struct SsEquipmentItem SsEquipmentItem;
 typedef struct SsResourcePackSpec SsResourcePackSpec;
 typedef struct SsPlayTimes SsPlayTimes;
+typedef struct SsPlayerPosition SsPlayerPosition;
 typedef struct SsTeamInfo SsTeamInfo;
 typedef struct SsObjectiveInfo SsObjectiveInfo;
 typedef struct SsScoreInfo SsScoreInfo;
@@ -580,6 +584,9 @@ typedef struct SsItems_Uuid { const SsUuid *ptr; size_t len; } SsItems_Uuid;
 typedef struct SsItems_i32 { const int32_t *ptr; size_t len; } SsItems_i32;
 
 /** An array the caller passes. */
+typedef struct SsItems_i64 { const int64_t *ptr; size_t len; } SsItems_i64;
+
+/** An array the caller passes. */
 typedef struct SsItems_u32 { const uint32_t *ptr; size_t len; } SsItems_u32;
 
 /** A caller-owned array the callee fills. */
@@ -602,6 +609,9 @@ typedef struct SsItemsMut_u16 { uint16_t *ptr; size_t len; } SsItemsMut_u16;
 
 /** A caller-owned array the callee fills. */
 typedef struct SsItemsMut_u32 { uint32_t *ptr; size_t len; } SsItemsMut_u32;
+
+/** A caller-owned array the callee fills. */
+typedef struct SsItemsMut_u64 { uint64_t *ptr; size_t len; } SsItemsMut_u64;
 
 /** A caller-owned array the callee fills. */
 typedef struct SsItemsMut_u8 { uint8_t *ptr; size_t len; } SsItemsMut_u8;
@@ -652,6 +662,9 @@ typedef struct SsListSink_ObjectiveInfo { uint32_t size; void *state; void (*pus
 typedef struct SsListSink_PathPoint { uint32_t size; void *state; void (*push)(void *state, const SsPathPoint *item); } SsListSink_PathPoint;
 
 /** Receives a list one element after another. */
+typedef struct SsListSink_PlayerPosition { uint32_t size; void *state; void (*push)(void *state, const SsPlayerPosition *item); } SsListSink_PlayerPosition;
+
+/** Receives a list one element after another. */
 typedef struct SsListSink_PluginEntry { uint32_t size; void *state; void (*push)(void *state, const SsPluginEntry *item); } SsListSink_PluginEntry;
 
 /** Receives a list one element after another. */
@@ -662,6 +675,9 @@ typedef struct SsListSink_Recipe { uint32_t size; void *state; void (*push)(void
 
 /** Receives a list one element after another. */
 typedef struct SsListSink_ScoreInfo { uint32_t size; void *state; void (*push)(void *state, const SsScoreInfo *item); } SsListSink_ScoreInfo;
+
+/** Receives a list one element after another. */
+typedef struct SsListSink_ServerCommand { uint32_t size; void *state; void (*push)(void *state, const SsServerCommand *item); } SsListSink_ServerCommand;
 
 /** Receives a list one element after another. */
 typedef struct SsListSink_Str { uint32_t size; void *state; void (*push)(void *state, const SsStr *item); } SsListSink_Str;
@@ -1588,6 +1604,15 @@ struct SsInteractEvent {
      * The block's state (`block_state::NONE` without a block).
      */
     SsBlockState state;
+    /**
+     * Since 2.11. `USE_ON_BLOCK`: where on the block the cursor is, relative to its
+     * corner (Bukkit's `getClickedPosition`).
+     */
+    SsVec3 cursor;
+    /**
+     * Since 2.11. Whether `cursor` is set (only `USE_ON_BLOCK`).
+     */
+    SsBool has_cursor;
 };
 
 /**
@@ -1640,6 +1665,11 @@ struct SsPlayerItemEvent {
      * One of `hand` (consuming).
      */
     uint32_t hand;
+    /**
+     * Since 2.10. `PLAYER_DROP_ITEM`: the item entity, made but not yet in the world
+     * (Bukkit's `getItemDrop`); cancelled, it goes again.
+     */
+    SsUuid entity;
 };
 
 /**
@@ -1878,6 +1908,18 @@ struct SsPlayerBlockEvent {
      * The state broken, the one to be placed, the bed's.
      */
     SsBlockState state;
+    /**
+     * Since 2.10. `BLOCK_PLACE`: the block it is placed against.
+     */
+    SsBlockPos against;
+    /**
+     * Since 2.10. `BLOCK_PLACE`: the hand, one of `hand`.
+     */
+    uint32_t hand;
+    /**
+     * Since 2.10. `BLOCK_PLACE`: the item placed (before it is used up).
+     */
+    SsItemStack item;
 };
 
 /**
@@ -5355,6 +5397,26 @@ struct SsChunkEvent {
 };
 
 /**
+ * `CHUNKS_SAVED`. Since 2.12.
+ */
+struct SsChunksSavedEvent {
+    /**
+     * Header (not cancellable).
+     */
+    SsEventHeader header;
+    /**
+     * The world.
+     */
+    SsWorldHandle world;
+    /**
+     * The chunks, each packed as `x & 0xffffffff | z << 32` (Vanilla's
+     * `ChunkPos.toLong`). A capture (`chunks.capture`) taken in the handler reads
+     * them at least as new as they were saved.
+     */
+    SsItems_i64 chunks;
+};
+
+/**
  * `WORLD_SAVE`.
  */
 struct SsWorldEvent {
@@ -5699,6 +5761,24 @@ struct SsFormResponseEvent {
      * The client's answer as JSON text, as the Bedrock form protocol defines it.
      */
     SsStr data;
+};
+
+/**
+ * `VOICE_CONNECTED`, `VOICE_DISCONNECTED` and `VOICE_SPEAK`. Since 2.13.
+ */
+struct SsVoiceEvent {
+    /**
+     * Header; cancellable for `VOICE_SPEAK` only.
+     */
+    SsEventHeader header;
+    /**
+     * The player.
+     */
+    SsUuid player;
+    /**
+     * `VOICE_SPEAK`: whether the player whispers (the shorter whisper distance).
+     */
+    SsBool whispering;
 };
 
 /**
@@ -6258,6 +6338,33 @@ struct SsCommandResult {
 };
 
 /**
+ * (2.2) A top-level command of the server's own tree.
+ */
+struct SsServerCommand {
+    /**
+     * Size of this record in bytes.
+     */
+    uint32_t size;
+    /**
+     * Its name, e.g. `teleport`, `tp` or `minecraft:version`.
+     */
+    SsStr name;
+    /**
+     * The permission node a permission provider decides it by, e.g.
+     * `minecraft.command.teleport` (also for its alias `tp`); empty for none.
+     */
+    SsStr permission;
+    /**
+     * The permission level needed when no provider decides (0 = everyone .. 4 = owners).
+     */
+    uint32_t level;
+    /**
+     * Non-zero for an alias that redirects to another command.
+     */
+    SsBool alias;
+};
+
+/**
  * A request for suggestions of a custom provider.
  */
 struct SsSuggestRequest {
@@ -6451,6 +6558,12 @@ struct SsClientInfo {
      * the forwarded one).
      */
     SsStr address;
+    /**
+     * Since 2.8. The host and port the client connected to as its handshake named
+     * them (`host:port`, Paper's `getVirtualHost`), empty when unknown; present when
+     * `size` covers it.
+     */
+    SsStr virtual_host;
 };
 
 /**
@@ -6621,6 +6734,45 @@ struct SsPlayTimes {
      * offline one.
      */
     int64_t last_seen;
+};
+
+/**
+ * Since 2.9. Where an online player is (`position`, `positions`), as its world
+ * published it at the end of its last tick.
+ */
+struct SsPlayerPosition {
+    /**
+     * Size of this record in bytes.
+     */
+    uint32_t size;
+    /**
+     * The player.
+     */
+    SsUuid player;
+    /**
+     * Its world.
+     */
+    SsWorldHandle world;
+    /**
+     * Its position (feet).
+     */
+    SsVec3 pos;
+    /**
+     * Its eye position.
+     */
+    SsVec3 eye;
+    /**
+     * Yaw in degrees.
+     */
+    float yaw;
+    /**
+     * Pitch in degrees.
+     */
+    float pitch;
+    /**
+     * Bits of `position_flag`.
+     */
+    uint32_t flags;
 };
 
 /**
@@ -7085,6 +7237,11 @@ struct SsActionSpec {
      * The block the action is aimed at.
      */
     SsBlockPos pos;
+    /**
+     * Since 2.11. Text the action takes (SNBT), empty otherwise; read only when
+     * `size` covers it.
+     */
+    SsStr data;
 };
 
 /**
@@ -7390,7 +7547,10 @@ struct SsWorldCreate {
     uint32_t size;
     /**
      * Its name and folder (letters, digits, `_`, `-`, `.`); the dimension key is
-     * `minecraft:<name in lower case>`.
+     * `minecraft:<name in lower case>`. Since 2.7 also a namespaced key of another
+     * namespace (`iris:name`, a Bukkit `WorldCreator` key): the dimension key itself, a
+     * dimension of the default world (`<level>/dimensions/<namespace>/<path>/`), as
+     * Paper keeps such worlds.
      */
     SsStr name;
     /**
@@ -7411,6 +7571,21 @@ struct SsWorldCreate {
      * Flags from `world_create_flag`.
      */
     uint32_t flags;
+    /**
+     * Since 2.7. The dimension type of a new world, a data pack's key (e.g. one of a
+     * world generator plugin, which needs its own heights); empty for the type of
+     * `environment`. A world created before keeps its type.
+     */
+    SsStr dimension_type;
+    /**
+     * Since 2.9. The spawn of a new world with `world_create_flag::SPAWN` (its block
+     * is the one that contains it).
+     */
+    SsVec3 spawn;
+    /**
+     * Since 2.9. The spawn's yaw in degrees with `world_create_flag::SPAWN`.
+     */
+    float spawn_yaw;
 };
 
 /**
@@ -7453,6 +7628,10 @@ struct SsWorldInfo {
      * Height in blocks.
      */
     uint32_t height;
+    /**
+     * Since 2.7. Its dimension type key, e.g. `minecraft:overworld`.
+     */
+    SsStr dimension_type;
 };
 
 /**
@@ -8924,7 +9103,7 @@ struct SsLifecycle {
  */
 #define SS_DATA_NAME "soulshale.data"
 #define SS_DATA_MAJOR 2
-#define SS_DATA_MINOR 3
+#define SS_DATA_MINOR 5
 struct SsData {
     uint32_t size;
     uint16_t major;
@@ -8984,7 +9163,14 @@ struct SsData {
     SsStatus (*registry_entries)(SsPluginId plugin, SsStr registry, const SsListSink_Str *out);
     /**
      * The data of an entry of a data-driven registry as loaded from the data packs, as
-     * JSON; `status::NOT_FOUND` for an unknown registry or entry.
+     * JSON; `status::NOT_FOUND` for an unknown registry or entry. Since 2.5 also the
+     * static facts of entries of three built-in registries: `minecraft:game_rule`
+     * (`{"type": "bool" | "int", "default", "min", "max"}`, the bounds for numbers),
+     * `minecraft:mob_effect` (`{"category": "beneficial" | "harmful" | "neutral",
+     * "color", "instantaneous", "attribute_modifiers": [{"attribute", "id", "amount",
+     * "operation": "add_value" | "add_multiplied_base" | "add_multiplied_total"}]}`, the
+     * amounts for amplifier 0) and `minecraft:game_event` (`{"notification_radius",
+     * "vibration_frequency"}`, 0 for events without one).
      */
     SsStatus (*registry_entry)(SsPluginId plugin, SsStr registry, SsStr entry, SsStrBuf *out);
     /**
@@ -9035,13 +9221,15 @@ struct SsData {
  */
 #define SS_EVENTS_NAME "soulshale.events"
 #define SS_EVENTS_MAJOR 2
-#define SS_EVENTS_MINOR 9
+#define SS_EVENTS_MINOR 14
 struct SsEvents {
     uint32_t size;
     uint16_t major;
     uint16_t minor;
     /**
-     * Adds a handler (`load` only); writes its handle.
+     * Adds a handler; writes its handle. In `load`, and since 2.14 also while the plugin
+     * is enabled, from any thread: a dispatch that is running keeps its handlers, the
+     * next one of the kind calls the new handler too.
      */
     SsStatus (*subscribe)(SsPluginId plugin, const SsSubscribeSpec *spec, uint64_t *out);
     /**
@@ -9067,7 +9255,7 @@ struct SsEvents {
  */
 #define SS_COMMANDS_NAME "soulshale.commands"
 #define SS_COMMANDS_MAJOR 2
-#define SS_COMMANDS_MINOR 1
+#define SS_COMMANDS_MINOR 2
 struct SsCommands {
     uint32_t size;
     uint16_t major;
@@ -9110,11 +9298,17 @@ struct SsCommands {
      * a command of the calling plugin the line runs (`execute as @a run <its command>`)
      * reaches it nested, with its own context. A command run from inside a running
      * command nests at most 16 deep, then `status::ERROR`. `status::WRONG_OWNER` when the context
-     * does not own `world` (e.g. the read-only view of an event while the world ticks;
-     * `Commands::run_console` queues instead); `status::NOT_FOUND` for a player or
-     * entity sender that is not in `world`.
+     * does not own `world` (e.g. the read-only view of an event while the world ticks:
+     * queue the line for the world's owner with the same sender, never as the console);
+     * `status::NOT_FOUND` for a player or entity sender that is not in `world`.
      */
     SsStatus (*run)(SsContext *ctx, SsWorldHandle world, const SsSender *sender, SsStr line, SsCommandResult *out);
+    /**
+     * (2.2) The top-level commands of the server's command tree (Vanilla's, the
+     * server's and the plugins' added so far) in registration order, with the permission
+     * nodes they are checked by (Bukkit's `minecraft.command.<name>` for Vanilla's).
+     */
+    SsStatus (*server_commands)(SsPluginId plugin, const SsListSink_ServerCommand *out);
 };
 
 /**
@@ -9122,7 +9316,7 @@ struct SsCommands {
  */
 #define SS_PLAYERS_NAME "soulshale.players"
 #define SS_PLAYERS_MAJOR 2
-#define SS_PLAYERS_MINOR 7
+#define SS_PLAYERS_MINOR 9
 struct SsPlayers {
     uint32_t size;
     uint16_t major;
@@ -9337,6 +9531,23 @@ struct SsPlayers {
      * wandering trader, `status::DENIED` when it trades already and `force` is not set.
      */
     SsStatus (*open_merchant)(SsContext *ctx, SsUuid player, SsUuid merchant, SsBool force);
+    /**
+     * Since 2.8. The chunks the player's client has now (sent and not forgotten since),
+     * each as `x & 0xffffffff | z << 32` (Paper's `getSentChunkKeys`).
+     */
+    SsStatus (*sent_chunks)(SsContext *ctx, SsUuid player, const SsListSink_i64 *out);
+    /**
+     * Since 2.9. Where an online player is, from any thread and without waiting for its
+     * world: what the world published at the end of its last tick (at most one tick
+     * old). For threads off the tick such as a voice chat's audio or a web map's HTTP
+     * threads. `status::NOT_FOUND` for a player that is not online or not in a world
+     * yet.
+     */
+    SsStatus (*position)(SsPluginId plugin, SsUuid player, SsPlayerPosition *out);
+    /**
+     * Since 2.9. `position` of every online player that is in a world, in one call.
+     */
+    SsStatus (*positions)(SsPluginId plugin, const SsListSink_PlayerPosition *out);
 };
 
 /**
@@ -9513,7 +9724,7 @@ struct SsBossBars {
  */
 #define SS_SERVER_NAME "soulshale.server"
 #define SS_SERVER_MAJOR 2
-#define SS_SERVER_MINOR 3
+#define SS_SERVER_MINOR 4
 struct SsServer {
     uint32_t size;
     uint16_t major;
@@ -9636,6 +9847,27 @@ struct SsServer {
      * that tick's, 0 for a tick that has not run yet.
      */
     SsStatus (*tick_times)(SsPluginId plugin, const SsListSink_i64 *out);
+    /**
+     * Since 2.4. Sets how many players may be online (`max-players`, Bukkit's
+     * `setMaxPlayers`) until the server stops; the server list shows it.
+     * `status::INVALID_ARGUMENT` when negative.
+     */
+    SsStatus (*set_max_players)(SsPluginId plugin, int32_t max);
+    /**
+     * Since 2.4. Sets the seconds without players after which the server pauses
+     * (`pause-when-empty-seconds`) until it stops; 0 or less never pauses.
+     */
+    SsStatus (*set_pause_when_empty)(SsPluginId plugin, int32_t seconds);
+    /**
+     * Since 2.4. Makes `world` the world players respawn in without a bed or anchor
+     * (`Server::respawn_world`): the dimension of the respawn data, saved with it.
+     */
+    SsStatus (*set_respawn_world)(SsPluginId plugin, SsWorldHandle world);
+    /**
+     * Since 2.4. Sends every player the recipes, tags and advancements anew
+     * (Bukkit's `updateResources`).
+     */
+    SsStatus (*update_resources)(SsPluginId plugin);
 };
 
 /**
@@ -9643,7 +9875,7 @@ struct SsServer {
  */
 #define SS_ENTITIES_NAME "soulshale.entities"
 #define SS_ENTITIES_MAJOR 2
-#define SS_ENTITIES_MINOR 9
+#define SS_ENTITIES_MINOR 12
 struct SsEntities {
     uint32_t size;
     uint16_t major;
@@ -9793,6 +10025,11 @@ struct SsEntities {
      * was hurt. The causing and direct entities must be in the same world.
      */
     SsStatus (*damage)(SsContext *ctx, SsUuid entity, float amount, const SsDamageSpec *source, SsBool *out);
+    /**
+     * Since 2.11. An action that writes a text (the `entity_action`s marked "for
+     * `act_text`"); `status::INVALID_ARGUMENT` for an entity the action is not for.
+     */
+    SsStatus (*act_text)(SsContext *ctx, SsUuid entity, const SsActionSpec *spec, SsStrBuf *out);
 };
 
 /**
@@ -9906,7 +10143,7 @@ struct SsAi {
  */
 #define SS_WORLDS_NAME "soulshale.worlds"
 #define SS_WORLDS_MAJOR 2
-#define SS_WORLDS_MINOR 6
+#define SS_WORLDS_MINOR 9
 struct SsWorlds {
     uint32_t size;
     uint16_t major;
@@ -10127,6 +10364,40 @@ struct SsWorlds {
      * `status::INVALID_ARGUMENT` for a start beyond the world's 30 million blocks.
      */
     SsStatus (*locate_biome)(SsContext *ctx, SsWorldHandle world, const SsBiomeSearch *search, SsBiomeHit *out);
+    /**
+     * Since 2.8. A property of the world (`world_prop`).
+     */
+    SsStatus (*prop)(SsContext *ctx, SsWorldHandle world, uint32_t prop, SsValue *out);
+    /**
+     * Since 2.8. Sets a property of the world (`world_prop`).
+     */
+    SsStatus (*set_prop)(SsContext *ctx, SsWorldHandle world, uint32_t prop, const SsValue *value);
+    /**
+     * Since 2.8. Where lightning near `pos` strikes (`findLightningTargetAround`: a
+     * lightning rod in reach, else a living entity under the open sky in reach, else the
+     * top of the column), a `value_tag::VEC3` block position; with `rod_only` only a
+     * rod, none without one. Uses the world's random.
+     */
+    SsStatus (*lightning_target)(SsContext *ctx, SsWorldHandle world, SsBlockPos pos, SsBool rod_only, SsValue *out);
+    /**
+     * Since 2.8. The plugin data of the world or of the loaded chunk `x`, `z`
+     * (`data_scope`): uncompressed NBT with a named root compound, empty without any.
+     * `status::NOT_FOUND` for a chunk that is not loaded.
+     */
+    SsStatus (*plugin_data)(SsContext *ctx, SsWorldHandle world, uint32_t scope, int32_t x, int32_t z, const SsByteSink *out);
+    /**
+     * Since 2.8. Replaces that plugin data (an empty compound removes it); saved with the
+     * world or the chunk.
+     */
+    SsStatus (*set_plugin_data)(SsContext *ctx, SsWorldHandle world, uint32_t scope, int32_t x, int32_t z, SsBytes nbt);
+    /**
+     * Since 2.8. Where a player with the respawn point `at` (its block position, yaw and
+     * pitch; `forced` as `/spawnpoint` sets it) respawns in this world
+     * (`findRespawnAndUseSpawnBlock` without using an anchor charge): beside a usable bed
+     * or charged anchor, or on a free forced position. `status::NOT_FOUND` when the
+     * bed or anchor is gone or the forced position is blocked. Loads the chunks there.
+     */
+    SsStatus (*respawn_position)(SsContext *ctx, SsWorldHandle world, const SsLocation *at, SsBool forced, SsLocation *out);
 };
 
 /**
@@ -10136,7 +10407,7 @@ struct SsWorlds {
  */
 #define SS_BLOCKS_NAME "soulshale.blocks"
 #define SS_BLOCKS_MAJOR 2
-#define SS_BLOCKS_MINOR 5
+#define SS_BLOCKS_MINOR 6
 struct SsBlocks {
     uint32_t size;
     uint16_t major;
@@ -10287,6 +10558,15 @@ struct SsBlocks {
      * (`BlockState.isSuffocating`).
      */
     SsStatus (*is_suffocating)(SsContext *ctx, SsWorldHandle world, SsBlockPos pos, SsBool *out);
+    /**
+     * Since 2.6. A property of the block position (`block_prop`);
+     * `status::INVALID_ARGUMENT` where the block has none.
+     */
+    SsStatus (*prop)(SsContext *ctx, SsWorldHandle world, SsBlockPos pos, uint32_t prop, SsValue *out);
+    /**
+     * Since 2.6. Sets a property of the block position (`block_prop`).
+     */
+    SsStatus (*set_prop)(SsContext *ctx, SsWorldHandle world, SsBlockPos pos, uint32_t prop, const SsValue *value);
 };
 
 /**
@@ -10294,7 +10574,7 @@ struct SsBlocks {
  */
 #define SS_CHUNKS_NAME "soulshale.chunks"
 #define SS_CHUNKS_MAJOR 2
-#define SS_CHUNKS_MINOR 3
+#define SS_CHUNKS_MINOR 4
 struct SsChunks {
     uint32_t size;
     uint16_t major;
@@ -10412,6 +10692,22 @@ struct SsChunks {
      * Since 2.3. The loaded (full) chunks, packed as `Chunks::force_loaded` packs them.
      */
     SsStatus (*loaded)(SsContext *ctx, SsWorldHandle world, const SsListSink_i64 *out);
+    /**
+     * Since 2.4. `capture` of many chunks from a thread that runs no plugin callback (a
+     * map renderer's threads): one task on the world's owner captures every chunk of
+     * `chunks` (packed as `Chunks::force_loaded` packs them) between its ticks, the
+     * call waits and writes one capture handle per chunk to `out`, which has the same
+     * length. Complete each with `capture_nbt` (on any thread, in parallel) or free it
+     * with `release_capture`. At most `chunk_limits::MAX_CAPTURE_BATCH` chunks
+     * (`status::LIMIT`); `status::INVALID_ARGUMENT` for a chunk outside the world's
+     * coordinate limits or `out` of another length; `status::WRONG_OWNER` from a
+     * callback (waiting there could deadlock). Nothing is captured when it fails.
+     */
+    SsStatus (*capture_queued)(SsPluginId plugin, SsWorldHandle world, SsItems_i64 chunks, SsItemsMut_u64 out);
+    /**
+     * Since 2.4. Frees a capture without completing it; nothing for an unknown handle.
+     */
+    SsStatus (*release_capture)(SsPluginId plugin, uint64_t capture);
 };
 
 /**
@@ -10649,7 +10945,7 @@ struct SsInventories {
  */
 #define SS_RECIPES_NAME "soulshale.recipes"
 #define SS_RECIPES_MAJOR 2
-#define SS_RECIPES_MINOR 1
+#define SS_RECIPES_MINOR 2
 struct SsRecipes {
     uint32_t size;
     uint16_t major;
@@ -10689,6 +10985,20 @@ struct SsRecipes {
      * `clearRecipes`), until the server stops; recipes added after it stay.
      */
     SsStatus (*clear)(SsPluginId plugin);
+    /**
+     * Since 2.2. Crafts the items of a crafting grid (3 by 3 for 9 items, 2 by 2 for 4, row
+     * by row; empty slots as `item_stack::EMPTY`) as a crafting table would in the world
+     * (Bukkit's `craftItemResult`): nothing when no recipe matches, else first the result
+     * (`assemble`), then for each slot of the grid what stays there after the craft
+     * (`getRemainingItems`, e.g. empty buckets). `status::INVALID_ARGUMENT` for a grid of
+     * another size. The grid's stacks stay the caller's.
+     */
+    SsStatus (*craft)(SsContext *ctx, SsWorldHandle world, SsItems_ItemStack grid, const SsListSink_ItemStack *out);
+    /**
+     * Since 2.2. The id of the recipe `Recipes::craft` would use for the grid;
+     * `status::NOT_FOUND` when none matches.
+     */
+    SsStatus (*craft_recipe)(SsContext *ctx, SsWorldHandle world, SsItems_ItemStack grid, SsStrBuf *out);
 };
 
 /**
@@ -11181,6 +11491,7 @@ struct SsMaps {
 #define SS_BLOCK_TYPE_FLAG_LIQUID 256u
 #define SS_BLOCK_TYPE_FLAG_ITEM 512u
 #define SS_BLOCK_TYPE_FLAG_COLLISION 1024u
+#define SS_BLOCK_TYPE_FLAG_INTERACTABLE 2048u
 
 /**
  * Flags of `ItemTypeInfo`.
@@ -11283,6 +11594,10 @@ struct SsMaps {
 #define SS_EVENT_PLAYER_SPAWN_LOCATION 305u
 #define SS_EVENT_SERVER_COMMAND 306u
 #define SS_EVENT_UNKNOWN_COMMAND 307u
+#define SS_EVENT_PLAYER_PRE_LOGIN 308u
+#define SS_EVENT_VOICE_CONNECTED 309u
+#define SS_EVENT_VOICE_DISCONNECTED 310u
+#define SS_EVENT_VOICE_SPEAK 311u
 #define SS_EVENT_ENTITY_DAMAGE 513u
 #define SS_EVENT_ENTITY_DEATH 514u
 #define SS_EVENT_ENTITY_SPAWN 515u
@@ -11438,6 +11753,7 @@ struct SsMaps {
 #define SS_EVENT_LIGHTNING_STRIKE 1810u
 #define SS_EVENT_WORLD_PREGEN_START 1811u
 #define SS_EVENT_WORLD_PREGEN_FINISH 1812u
+#define SS_EVENT_CHUNKS_SAVED 1813u
 #define SS_EVENT_RAID_TRIGGER 2049u
 #define SS_EVENT_RAID_SPAWN_WAVE 2050u
 #define SS_EVENT_RAID_FINISH 2051u
@@ -11456,6 +11772,7 @@ struct SsMaps {
  */
 #define SS_SUBSCRIBE_FLAG_IGNORE_CANCELLED 1u
 #define SS_SUBSCRIBE_FLAG_NESTED 2u
+#define SS_SUBSCRIBE_FLAG_CONCURRENT 4u
 
 /**
  * What a player does with a bucket (`BucketEvent::action`). Since 2.3.
@@ -11703,6 +12020,26 @@ struct SsMaps {
 #define SS_GAMEPLAY_ACTION_CREEPER_IGNITE 26u
 #define SS_GAMEPLAY_ACTION_EGG_HATCH 27u
 #define SS_GAMEPLAY_ACTION_PLAYER_JUMP 28u
+#define SS_GAMEPLAY_ACTION_HANGING_PLACE 29u
+#define SS_GAMEPLAY_ACTION_HANGING_BREAK 30u
+#define SS_GAMEPLAY_ACTION_ENTITY_PLACE 31u
+#define SS_GAMEPLAY_ACTION_ARMOR_STAND_MANIPULATE 32u
+#define SS_GAMEPLAY_ACTION_BUCKET_ENTITY 33u
+#define SS_GAMEPLAY_ACTION_OPEN_SIGN 34u
+#define SS_GAMEPLAY_ACTION_LINGERING_SPLASH 35u
+#define SS_GAMEPLAY_ACTION_ATTACK_COOLDOWN_RESET 36u
+#define SS_GAMEPLAY_ACTION_ENTITY_LAND 37u
+#define SS_GAMEPLAY_ACTION_POSE_CHANGE 38u
+
+/**
+ * Since 2.10. Why a hanging entity breaks (`gameplay_action::HANGING_BREAK`),
+ * Bukkit's `HangingBreakEvent.RemoveCause`.
+ */
+#define SS_HANGING_CAUSE_DEFAULT 0u
+#define SS_HANGING_CAUSE_ENTITY 1u
+#define SS_HANGING_CAUSE_EXPLOSION 2u
+#define SS_HANGING_CAUSE_OBSTRUCTION 3u
+#define SS_HANGING_CAUSE_PHYSICS 4u
 
 /**
  * Since 2.4. Why a creeper is charged (`gameplay_action::CREEPER_POWER`).
@@ -11818,6 +12155,7 @@ struct SsMaps {
  * Flags of menu events.
  */
 #define SS_MENU_FLAG_PLUGIN 1u
+#define SS_MENU_FLAG_CLIENT 2u
 
 /**
  * Recipe books, Vanilla's `RecipeBookType` ids.
@@ -12010,6 +12348,12 @@ struct SsMaps {
 #define SS_INPUT_MODE_TOUCH 2u
 #define SS_INPUT_MODE_GAMEPAD 3u
 #define SS_INPUT_MODE_MOTION_CONTROLLER 4u
+
+/**
+ * Since 2.9. Bits of `PlayerPosition::flags`.
+ */
+#define SS_POSITION_FLAG_ALIVE 1u
+#define SS_POSITION_FLAG_SPECTATOR 2u
 
 /**
  * Since 2.4. Bits of `SignSpec::flags`.
@@ -12254,6 +12598,80 @@ struct SsMaps {
 #define SS_PROP_POSE_FIXED 191u
 #define SS_PROP_HOOK_MIN_LURE_TIME 192u
 #define SS_PROP_HOOK_MAX_LURE_TIME 193u
+#define SS_PROP_ARROWS_IN_BODY 194u
+#define SS_PROP_ARROW_REMOVE_TIME 195u
+#define SS_PROP_STINGERS_IN_BODY 196u
+#define SS_PROP_STINGER_REMOVE_TIME 197u
+#define SS_PROP_FREEZE_LOCKED 198u
+#define SS_PROP_AIR_DRAG 199u
+#define SS_PROP_BOOST_TICKS 200u
+#define SS_PROP_CURRENT_BOOST_TICKS 201u
+#define SS_PROP_DESPAWN_IN_PEACEFUL 202u
+#define SS_PROP_DESPAWNS_IN_PEACEFUL 203u
+#define SS_PROP_BURNS_IN_DAY 204u
+#define SS_PROP_MOVE_SIDEWAYS 205u
+#define SS_PROP_MOVE_UPWARDS 206u
+#define SS_PROP_MOVE_FORWARDS 207u
+#define SS_PROP_PLAYER_AFFECTS_SPAWNING 208u
+#define SS_PROP_FRICTION_STATE 209u
+#define SS_PROP_PLAYER_ENCHANTMENT_SEED 210u
+#define SS_PROP_PLAYER_SEEN_CREDITS 211u
+#define SS_PROP_PLAYER_WARDEN_LEVEL 212u
+#define SS_PROP_PLAYER_WARDEN_COOLDOWN 213u
+#define SS_PROP_PLAYER_WARDEN_SINCE_WARNING 214u
+#define SS_PROP_COMBAT_IN 215u
+#define SS_PROP_COMBAT_TAKING_DAMAGE 216u
+#define SS_PROP_COMBAT_DURATION 217u
+#define SS_PROP_COMBAT_LAST_DAMAGE_TIME 218u
+#define SS_PROP_FOX_INTERESTED 219u
+#define SS_PROP_FOX_LEAPING 220u
+#define SS_PROP_FOX_FACEPLANTED 221u
+#define SS_PROP_FOX_DEFENDING 222u
+#define SS_PROP_PANDA_UNHAPPY_TICKS 223u
+#define SS_PROP_PANDA_SNEEZE_TICKS 224u
+#define SS_PROP_PANDA_EAT_TICKS 225u
+#define SS_PROP_CAT_LYING 226u
+#define SS_PROP_CAT_HEAD_UP 227u
+#define SS_PROP_WOLF_INTERESTED 228u
+#define SS_PROP_WOLF_WET 229u
+#define SS_PROP_POLAR_BEAR_STANDING 230u
+#define SS_PROP_LLAMA_CARAVAN_HEAD 231u
+#define SS_PROP_LLAMA_CARAVAN_TAIL 232u
+#define SS_PROP_WITCH_DRINKING 233u
+#define SS_PROP_WITCH_POTION_TICKS 234u
+#define SS_PROP_WOLOLO_TARGET 235u
+#define SS_PROP_RAIDER_CELEBRATING 236u
+#define SS_PROP_RAIDER_TICKS_OUTSIDE_RAID 237u
+#define SS_PROP_CHARGING_CROSSBOW 238u
+#define SS_PROP_BEE_ROLLING 239u
+#define SS_PROP_BEE_TIME_SINCE_STING 240u
+#define SS_PROP_DOLPHIN_TREASURE 241u
+#define SS_PROP_TURTLE_GOING_HOME 242u
+#define SS_PROP_TURTLE_LAYING_EGG 243u
+#define SS_PROP_BAT_TARGET 244u
+#define SS_PROP_SNIFFER_STATE 245u
+#define SS_PROP_FROG_TONGUE_TARGET 246u
+#define SS_PROP_CREEPER_SWELL 247u
+#define SS_PROP_GUARDIAN_MOVING 248u
+#define SS_PROP_GUARDIAN_BEAM_TARGET 249u
+#define SS_PROP_WITHER_TARGET_CENTER 250u
+#define SS_PROP_WITHER_TARGET_LEFT 251u
+#define SS_PROP_WITHER_TARGET_RIGHT 252u
+#define SS_PROP_HORSE_EATING 253u
+#define SS_PROP_HORSE_REARING 254u
+#define SS_PROP_COPPER_GOLEM_STATE 255u
+#define SS_PROP_CREAKING_ACTIVE 256u
+#define SS_PROP_FISH_SCHOOL_LEADER 257u
+#define SS_PROP_FISH_SCHOOL_SIZE 258u
+#define SS_PROP_FISH_MAX_SCHOOL_SIZE 259u
+#define SS_PROP_TRIDENT_LOYALTY 260u
+#define SS_PROP_TRIDENT_GLINT 261u
+#define SS_PROP_LIGHTNING_FLASHES 262u
+#define SS_PROP_LIGHTNING_LIFE 263u
+#define SS_PROP_LIGHTNING_VISUAL_ONLY 264u
+#define SS_PROP_FIREWORK_ATTACHED 265u
+#define SS_PROP_DRAGON_DEATH_TICKS 266u
+#define SS_PROP_VEX_OWNER 267u
 
 /**
  * How `prop::ITEM_USE_END` ends an item use.
@@ -12297,6 +12715,25 @@ struct SsMaps {
 #define SS_ENTITY_ACTION_ALLAY_DUPLICATE 51u
 #define SS_ENTITY_ACTION_HANGING_REFRESH 52u
 #define SS_ENTITY_ACTION_CAN_USE_SLOT 53u
+#define SS_ENTITY_ACTION_PLAYER_ATTACK 54u
+#define SS_ENTITY_ACTION_RESET_ATTACK_STRENGTH 55u
+#define SS_ENTITY_ACTION_RESET_FLYING_TICKS 56u
+#define SS_ENTITY_ACTION_WARDEN_WARN 57u
+#define SS_ENTITY_ACTION_RIPTIDE 58u
+#define SS_ENTITY_ACTION_XP_REWARD 59u
+#define SS_ENTITY_ACTION_IN_DAYLIGHT 60u
+#define SS_ENTITY_ACTION_COMBAT_RESET 61u
+#define SS_ENTITY_ACTION_COMBAT_SET_ENTRIES 62u
+#define SS_ENTITY_ACTION_COMBAT_SIGNIFICANT_FALL 63u
+#define SS_ENTITY_ACTION_SET_POST_EFFECTS 64u
+#define SS_ENTITY_ACTION_ARMADILLO_ROLL_UP 65u
+#define SS_ENTITY_ACTION_ARMADILLO_ROLL_OUT 66u
+#define SS_ENTITY_ACTION_CREAKING_ACTIVATE 67u
+#define SS_ENTITY_ACTION_CREAKING_DEACTIVATE 68u
+#define SS_ENTITY_ACTION_COMBAT_ENTRIES 80u
+#define SS_ENTITY_ACTION_COMBAT_DEATH_MESSAGE 81u
+#define SS_ENTITY_ACTION_COMBAT_FALL_LOCATION 82u
+#define SS_ENTITY_ACTION_POST_EFFECTS 83u
 
 /**
  * Flags of `EffectSpec::flags`.
@@ -12361,6 +12798,21 @@ struct SsMaps {
 #define SS_NPC_FLAG_AI 2u
 
 /**
+ * Since 2.8. Properties of a world for `prop` and `set_prop`.
+ */
+#define SS_WORLD_PROP_VOID_DAMAGE 1u
+#define SS_WORLD_PROP_VOID_DAMAGE_AMOUNT 2u
+#define SS_WORLD_PROP_VOID_DAMAGE_OFFSET 3u
+#define SS_WORLD_PROP_BLOCK_ENTITIES 4u
+#define SS_WORLD_PROP_TICKING_BLOCK_ENTITIES 5u
+
+/**
+ * Since 2.8. Whose plugin data `plugin_data` and `set_plugin_data` mean.
+ */
+#define SS_DATA_SCOPE_WORLD 0u
+#define SS_DATA_SCOPE_CHUNK 1u
+
+/**
  * Weather.
  */
 #define SS_WEATHER_CLEAR 0u
@@ -12410,6 +12862,7 @@ struct SsMaps {
 #define SS_WORLD_CREATE_FLAG_SEED 1u
 #define SS_WORLD_CREATE_FLAG_NO_STRUCTURES 2u
 #define SS_WORLD_CREATE_FLAG_EXISTING 4u
+#define SS_WORLD_CREATE_FLAG_SPAWN 8u
 
 /**
  * Flags of `WorldInfo`.
@@ -12493,6 +12946,14 @@ struct SsMaps {
 #define SS_BLOCK_LIMITS_MAX_BOX_VOLUME 16777216u
 
 /**
+ * Since 2.6. Properties of a block position for `prop` and `set_prop`.
+ */
+#define SS_BLOCK_PROP_TEMPERATURE 1u
+#define SS_BLOCK_PROP_SIGN_EDITOR 2u
+#define SS_BLOCK_PROP_LID_OPEN 3u
+#define SS_BLOCK_PROP_CHEST_BLOCKED 4u
+
+/**
  * What `destroy` does besides removing the block. Since 2.1.
  */
 #define SS_DESTROY_FLAG_DROP_ITEMS 1u
@@ -12535,6 +12996,11 @@ struct SsMaps {
  */
 #define SS_BATCH_FLAG_LOAD 1u
 #define SS_BATCH_FLAG_UPDATE 2u
+
+/**
+ * Since 2.4. Limits of the chunks interface.
+ */
+#define SS_CHUNK_LIMITS_MAX_CAPTURE_BATCH 4096u
 
 /**
  * Options of `request`.

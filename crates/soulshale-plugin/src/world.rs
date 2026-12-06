@@ -65,6 +65,13 @@ impl World {
             } else {
                 0
             },
+            dimension_type: abi::Str::new(""),
+            spawn: abi::Vec3 {
+                x: 0.0,
+                y: 0.0,
+                z: 0.0,
+            },
+            spawn_yaw: 0.0,
         };
         raw::worlds::create(&spec).map(World)
     }
@@ -362,6 +369,50 @@ impl<'c> WorldMut<'c> {
     /// Keeps a chunk loaded or lets it go.
     pub fn set_force_loaded(&self, x: i32, z: i32, loaded: bool) -> Result<()> {
         raw::chunks::set_force_loaded(self.ctx, self.world, x, z, loaded)
+    }
+
+    /// Captures a chunk for reading on another thread ([`ChunkCapture::nbt`]): a loaded one
+    /// as it is now (a shared copy, cheap), any other as it is saved.
+    pub fn capture_chunk(&self, x: i32, z: i32) -> Result<ChunkCapture> {
+        raw::chunks::capture(self.ctx, self.world, x, z).map(ChunkCapture)
+    }
+}
+
+impl World {
+    /// [`WorldMut::capture_chunk`] of many chunks from one of the plugin's own threads (never
+    /// from a callback): one task on the world's owner captures them all between its ticks
+    /// while this call waits. At most [`abi::chunks::chunk_limits::MAX_CAPTURE_BATCH`] chunks.
+    pub fn capture_chunks(&self, chunks: &[(i32, i32)]) -> Result<Vec<ChunkCapture>> {
+        let packed: Vec<i64> = chunks
+            .iter()
+            .map(|&(x, z)| (i64::from(x) & 0xFFFF_FFFF) | (i64::from(z) << 32))
+            .collect();
+        let mut handles = vec![0u64; packed.len()];
+        raw::chunks::capture_queued(self.0, &packed, &mut handles)?;
+        Ok(handles.into_iter().map(ChunkCapture).collect())
+    }
+}
+
+/// A captured chunk ([`WorldMut::capture_chunk`], [`World::capture_chunks`]): complete it on
+/// any thread with [`ChunkCapture::nbt`]; dropped unread, it is freed.
+#[derive(Debug)]
+pub struct ChunkCapture(u64);
+
+impl ChunkCapture {
+    /// The chunk as Vanilla's chunk NBT, as a region file holds it (blocks, biomes, block
+    /// entities, heightmaps, light; a named root with an empty name, uncompressed). May wait
+    /// for storage, so call it off the tick (in parallel is fine). An error with
+    /// [`abi::status::NOT_FOUND`] for a chunk that was never generated.
+    pub fn nbt(self) -> Result<Vec<u8>> {
+        let handle = self.0;
+        std::mem::forget(self);
+        raw::chunks::capture_nbt(handle)
+    }
+}
+
+impl Drop for ChunkCapture {
+    fn drop(&mut self) {
+        let _ = raw::chunks::release_capture(self.0);
     }
 }
 

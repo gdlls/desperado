@@ -171,7 +171,8 @@ the last five. On the test server itself: `soulshale-incidents list|show <id>`, 
 ## Benchmarks
 
 `cargo xtask bench all|<scenario>...` runs the benchmark suite on the test server against
-Soulshale (soulshale@30901), Paper, Vanilla and Pumpkin (`cargo xtask bench list` shows the
+Soulshale (soulshale@30901) with the `vanilla` and the `paper` rule profile, Vanilla and Paper
+(`cargo xtask bench list` shows the
 scenarios; the test server is locked with `soulshale-bench lock` while it runs, about 3.5 h for
 `all`). Raw results stay on the test server under `/opt/soulshale/bench/suite/<time>/`
 (`<scenario>-<server>.json` plus `run.json`, the whole run).
@@ -196,15 +197,19 @@ machine's own noise.
 - `cargo xtask bench <scenarios> --publish` (clean checkout only) or, for a finished run,
   `cargo xtask bench publish <time|latest|path/to/results.json>` writes these files.
   `cargo xtask bench report` regenerates the README from them.
-- **Nightly, unattended:** a scheduled job at 03:00 CET runs `cargo xtask bench nightly`: when
-  origin/dev has code newer than the published results, it runs `bench all --publish` in the
-  worktree `target/bench/tree`, commits `benchmarks/` on the branch `bench/results-<date>` and
-  pushes it; that branch lands on dev like any other branch. When a run breaks
-  half-way, `cargo xtask bench publish <time>` publishes what it measured.
+- **Nightly, unattended:** the benchmark machine runs the whole series every night by itself
+  (`soulshale-bench-auto`, see `scripts/testserver/provision.sh`) and renders the results with
+  its own history (`bench publish`); it has no write access to the repository. A daily job
+  copies those results into `benchmarks/` of a fresh dev checkout, regenerates the READMEs with
+  that checkout's `cargo xtask bench report`, commits them on the branch
+  `bench/results-<date>` and hands it over; it lands on dev like any other branch. Changes
+  under `benchmarks/` alone start no CI run. `cargo xtask bench nightly` does the same on a
+  machine that may push. When a run breaks half-way, `cargo xtask bench publish <time>`
+  publishes what it measured.
 
 ## Docker image
 
-`Dockerfile` builds a static (musl, mimalloc) binary on an empty base for linux/amd64 and
+`Dockerfile` builds a static (musl) binary on an empty base for linux/amd64 and
 linux/arm64. `cargo xtask docker [--push]` cross-compiles both binaries here (fast, sccache) and
 builds the image on `$DOCKER_HOST`, the local engine, or else the test server over SSH (dev
 containers cannot run an engine); `--push` pushes `$SOULSHALE_IMAGE` (`<registry>/<name>`,
@@ -213,7 +218,7 @@ the short commit hash (needs `PRIVATE_DOCKER_REPO_KEY`). Plain
 `docker build .` builds the binary inside the image instead.
 
 Plugins: the static binaries cannot load libraries, so the image and the Linux release archives
-also ship `soulshale-gnu` (zigbuild `<arch>-unknown-linux-gnu.2.28`, feature `mimalloc`: the same allocator), and the
+also ship `soulshale-gnu` (zigbuild `<arch>-unknown-linux-gnu.2.28`, feature `release-allocator`: the same allocator), and the
 image the glibc files it and a Java runtime load (from `debian:bookworm-slim`, copied without
 running anything). The static binary starts it in its place only when `plugins/` holds plugins
 (`crates/soulshale/src/runtime.rs`, `plugins.runtime`).
@@ -221,9 +226,14 @@ running anything). The static binary starts it in its place only when `plugins/`
 Linux x86_64 (image and release archive) ships two builds: `soulshale` for every x86-64 CPU and
 `soulshale-x86-64-v3` (AVX2/BMI2/FMA, bit-identical, fewer instructions). The baseline binary
 starts the v3 build in its place when the CPU supports it (`crates/soulshale/src/cpu.rs`) and the
-log says which one runs (`CPU build: ...`); `SOULSHALE_CPU=baseline` keeps the baseline. The mimalloc
-builds commit arena memory only on use and return freed pages after 10 ms (`MIMALLOC_ARENA_EAGER_COMMIT=0`,
-`MIMALLOC_PURGE_DELAY=10` as built-in defaults, `crates/soulshale/src/main.rs`; the variables
+log says which one runs (`CPU build: ...`); `SOULSHALE_CPU=baseline` keeps the baseline. The static
+builds and `soulshale-gnu` bring their own allocator (`crates/soulshale/src/alloc.rs`): jemalloc
+on x86-64 (a background thread returns freed pages after 1 s, `background_thread:true,
+dirty_decay_ms:1000,muzzy_decay_ms:0` as built-in options, which `_RJEM_MALLOC_CONF` overrides;
+#591: 15-35 MiB less RSS with players than mimalloc at the same speed), mimalloc on aarch64
+(jemalloc fixes its page size at build time and would not start on 16/64 KiB page kernels).
+The mimalloc builds commit arena memory only on use and return freed pages after 10 ms
+(`MIMALLOC_ARENA_EAGER_COMMIT=0`, `MIMALLOC_PURGE_DELAY=10` as built-in defaults; the variables
 still override them), and give blocks of 128-512 KiB pages of their own, which go back to the
 system once freed, for lower RSS (#164, #313, #412).
 
@@ -372,7 +382,7 @@ written by hand. `soulshale --version` and the first log line show both and the 
 | What | Scheme | Example |
 |---|---|---|
 | Git tag, GitHub release | `v<version>+mc<minecraft>` | `v0.1.0-beta.1+mc26.3` |
-| Release archive | `soulshale-<version>-mc<minecraft>-<os>-<arch>.<tar.gz\|zip>` | `soulshale-0.1.0-beta.1-mc26.3-windows-x86_64.zip` |
+| Release archive | `soulshale-<version>-mc<minecraft>-<os>-<arch>.<tar.xz\|zip>` (`.tar.gz` up to 0.1.0-beta.11) | `soulshale-0.1.0-beta.1-mc26.3-windows-x86_64.zip` |
 | Bare server binary (without archive) | `soulshale-<version>-mc<minecraft>-<os>-<arch>[.exe]` | `soulshale-0.1.0-beta.1-mc26.3-linux-x86_64`, `soulshale-0.1.0-beta.1-mc26.3-windows-x86_64.exe` |
 | All platforms in one zip | `soulshale-<version>-mc<minecraft>-all-platforms.zip` | `soulshale-0.1.0-beta.1-mc26.3-all-platforms.zip` |
 | Docker tag, immutable | `<version>-mc<minecraft>` | `0.1.0-beta.1-mc26.3` |
@@ -397,6 +407,12 @@ To release: set the workspace version (and the `version` of every internal crate
   LICENSE, NOTICE, THIRD-PARTY-LICENSES and a README.txt (`scripts/release/package.sh`, template
   `scripts/release/README.txt`) and creates the GitHub release with SHA256SUMS and generated
   notes. Every build job stops after 45 minutes; a stuck job can be re-run alone.
+- The archives: `.tar.xz` for Linux and macOS (`xz -9e`, files in name order: its 64 MiB
+  dictionary reaches back over one binary, so the three Linux x86_64 builds, which share most of
+  their bytes, pack to about 24 MB together; 64 MiB is the most BusyBox's tar unpacks),
+  `.zip` for Windows (7-Zip Deflate at its strongest, which Windows' own extractor opens).
+- Its `size` job holds every release binary against its `[release]` entry in
+  `size-baseline.toml` and warns about more than 5 % growth (see "Binary size" under CI).
 - `scripts/release/all-platforms.sh` also packs the binaries of every platform (Windows already
   signed) into one zip, `soulshale-<version>-mc<minecraft>-all-platforms.zip`: a folder per
   platform (`windows-x86_64/`, `linux-x86_64/`, `linux-aarch64/`, `macos-aarch64/`,
@@ -444,7 +460,10 @@ image and `cargo xtask docker` generate it themselves; CI's dependency job runs 
 new dependency without an allowed, readable licence fails there.
 
 The binaries hold everything but Mojang's data: the first start downloads the pinned server jar
-into `cache/` (internet access needed once, no Java).
+into `cache/` (internet access needed once, no Java). Only the part with the data (the inner
+server jar, a third of the jar) is downloaded and unpacked while it arrives; it is checked against
+its pinned SHA-256 before the server uses it. This runs while the plugins load, and the log shows
+the download's progress.
 
 ### Signing the Windows build
 
@@ -464,7 +483,7 @@ artifact, so SHA256SUMS and the release are made from it and the notes say
 "`soulshale.exe` is code-signed (publisher: ...)".
 
 - Without the secrets (forks, or before they are set) the job only notes that, and the release
-  is published unsigned with the "code signature follows shortly" sentence, as before.
+  is published unsigned; its notes say that `soulshale.exe` is not code-signed.
 - With the secrets, any failure (login rejected, no certificate, signing or verification
   failed) fails the job and nothing is published: re-run the failed jobs of the workflow run
   (Actions, the run, "Re-run failed jobs"). A rejected login is retried with a code of a later
@@ -502,45 +521,17 @@ Setting it up, once:
 The next release tag is then signed; check the job "Sign the Windows build" and Properties >
 Digital Signatures of the downloaded `soulshale.exe`.
 
-#### Signing by hand
+#### No signing after publishing
 
-If the automatic signing cannot be used (secrets not set, SimplySign login changed), the
-release goes out unsigned and the owner signs it later on a Windows PC with
-`scripts/release/sign-windows.ps1`. The README.txt in the archives is worded for both states.
-For the tag it downloads the Windows zip archives, the bare Windows executables and SHA256SUMS
-(and checks them), signs `soulshale.exe` like the workflow does, packs the archive again with the
-same layout, puts the signed `soulshale.exe` in place of the bare executable, updates SHA256SUMS
-and replaces them on the release (`gh release upload --clobber`), then replaces the
-"signature follows shortly" sentence of the release notes with "`soulshale.exe` is code-signed
-(publisher: ...)" (`gh release edit --notes-file`). Archives already signed are skipped and the
-notes are still fixed, so it can run again; `-DryRun` does everything but the upload and the
-notes edit and prints what it would change. Linux and macOS archives and the Docker images are
-not touched, nor is the all-platforms zip (it keeps the unsigned `soulshale.exe`). The provenance attestations and `SHA256SUMS.sigstore.json` of the release then no
-longer match the replaced files: signing in the workflow keeps them valid.
-
-Once per PC: install SimplySign Desktop, the GitHub CLI (`winget install GitHub.cli`, then `gh
-auth login`) and the Windows SDK signing tools (`winget install Microsoft.WindowsSDK.10.0.26100`,
-or "Windows SDK Signing Tools for Desktop Apps" in the Visual Studio Installer). Per release:
-
-1. Wait until the release workflow of the tag has finished.
-2. Start SimplySign Desktop and log in (token code from the SimplySign mobile app).
-3. In PowerShell in a checkout of the repository (current `main`):
-
-   ```powershell
-   powershell -ExecutionPolicy Bypass -File scripts\release\sign-windows.ps1 -Tag 'v0.1.0-beta.1+mc26.3' -CertificateSubject '<name in the certificate>' -DryRun
-   powershell -ExecutionPolicy Bypass -File scripts\release\sign-windows.ps1 -Tag 'v0.1.0-beta.1+mc26.3' -CertificateSubject '<name in the certificate>'
-   ```
-
-   `-Thumbprint <sha1>` selects the certificate instead of `-CertificateSubject` when several
-   match. Every failed prerequisite (gh missing or logged out, signtool not found, SimplySign
-   Desktop not running, certificate not in the store) stops the script with the fix.
-4. Check the release: the Windows zip, the Windows `.exe` and SHA256SUMS are new, the notes say `soulshale.exe` is
-   code-signed, and `soulshale.exe` shows a valid signature under Properties > Digital
-   Signatures.
+Signing happens only in the release workflow, before the release, SHA256SUMS, the provenance
+attestations and the Sigstore signature are made; files of a published release are never
+replaced. If the automatic signing cannot be used (secrets not set, SimplySign login changed),
+fix it and release the next version signed.
 
 ## CI
 
 `.github/workflows/ci.yml` runs on every push and pull request: format, clippy (`cargo xtask lints`), cargo-deny, the
+binary size check (`cargo xtask size`, see "Binary size"), the
 doc tests with the codegen, egg and golden checks, and the tests in four jobs, all in parallel
 with Rust and toolchain caches written by `dev`. The tests are split by crate: the world
 generation goldens (`-p soulshale-worldgen`), the game and world crates (`-p soulshale-game -p
@@ -549,6 +540,21 @@ scenarios (`-p soulshale-test`, built with the world crate at opt-level 1, in th
 `SOULSHALE_SCENARIO_SHARD=<k>/3`) and all
 other crates (`--workspace` with those four excluded). A crate added to the workspace lands in
 the last job by itself.
+### Binary size
+
+The `size` job of ci.yml (`cargo xtask size`) builds the server with the `release-fast` profile
+for x86_64-unknown-linux-gnu with `release-allocator` and fails when its stripped size is more
+than 5 % above its `[release-fast]` entry in `size-baseline.toml`. The release build (fat LTO,
+one codegen unit) takes too long for every check run; the release-fast binary is larger than
+the release binary (x86_64 glibc, 0.1.0-beta.11: 57.2 MB against 49.1 MB of `soulshale-gnu`),
+but new code, data and dependencies grow both. The release workflow checks
+the real release binaries against the `[release]` entries the same way, warning only
+(`cargo xtask size --binary <file> --key <os-arch/file> --warn`). When the growth is intended,
+`cargo xtask size --update` (for a release binary with `--binary` and `--key`) records the new
+size; the changed baseline is part of the reviewed change, never edited by hand. Speed comes
+first: the release profile stays at opt-level 3 with fat LTO, never opt-level `s`/`z`,
+`panic = "abort"` or packed executables.
+
 `.github/workflows/nightly.yml` records missing bulk goldens and runs the ignored bulk tests (with
 Java 25 and a goldens cache), a
 release build and the fuzz targets (`scripts/fuzz.sh`, corpus cached between nights) once a

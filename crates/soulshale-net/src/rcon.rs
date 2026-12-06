@@ -36,6 +36,9 @@ const FAILURE_WINDOW: Duration = Duration::from_secs(60);
 /// Addresses tracked by the failed-login limit per generation; when full, the least recently
 /// failed ones are forgotten first.
 const MAX_TRACKED: usize = 4096;
+/// Failed logins of all addresses together per window, as a multiple of the per-address
+/// limit: many addresses guessing together are stopped as well.
+const GLOBAL_FAILURES_FACTOR: u32 = 16;
 
 /// Settings of the RCON listener.
 #[derive(Clone)]
@@ -68,32 +71,68 @@ impl std::fmt::Debug for RconConfig {
 /// thread (`DedicatedServer.runCommand`).
 pub type RconRunner = Arc<dyn Fn(String, Box<dyn FnOnce(String) + Send>) + Send + Sync>;
 
-/// Failed logins per address in the current window.
-struct Failures(Mutex<AddressMap<(Instant, u32)>>);
+/// Failed logins per address, and of all addresses together, in the current window.
+struct Failures {
+    per_address: Mutex<AddressMap<(Instant, u32)>>,
+    total: Mutex<(Instant, u32)>,
+}
 
 impl Default for Failures {
     fn default() -> Self {
-        Self(Mutex::new(AddressMap::new(FAILURE_WINDOW, MAX_TRACKED)))
+        Self {
+            per_address: Mutex::new(AddressMap::new(FAILURE_WINDOW, MAX_TRACKED)),
+            total: Mutex::new((Instant::now(), 0)),
+        }
     }
 }
 
 impl Failures {
+    fn global_max(max: u32) -> u32 {
+        max.saturating_mul(GLOBAL_FAILURES_FACTOR).max(64)
+    }
+
     fn blocked(&self, ip: IpAddr, max: u32) -> bool {
-        let mut map = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        {
+            let total = self.total.lock().unwrap_or_else(PoisonError::into_inner);
+            if total.0.elapsed() < FAILURE_WINDOW && total.1 >= Self::global_max(max) {
+                return true;
+            }
+        }
+        let mut map = self
+            .per_address
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
         map.get(ip, Instant::now())
             .is_some_and(|(since, n)| since.elapsed() < FAILURE_WINDOW && *n >= max)
     }
 
-    /// Counts a failed login; `true` when the address is now blocked.
+    /// Counts a failed login; `true` when the address (or every address) is now blocked.
     fn fail(&self, ip: IpAddr, max: u32) -> bool {
-        let mut map = self.0.lock().unwrap_or_else(PoisonError::into_inner);
         let now = Instant::now();
+        let all = {
+            let mut total = self.total.lock().unwrap_or_else(PoisonError::into_inner);
+            if now.saturating_duration_since(total.0) >= FAILURE_WINDOW {
+                *total = (now, 0);
+            }
+            total.1 = total.1.saturating_add(1);
+            if total.1 == Self::global_max(max) {
+                log::warn!(
+                    "RCON: {} failed logins within a minute; refusing logins until it ends",
+                    total.1
+                );
+            }
+            total.1 >= Self::global_max(max)
+        };
+        let mut map = self
+            .per_address
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
         let entry = map.entry(ip, now, || (now, 0));
         if now.saturating_duration_since(entry.0) >= FAILURE_WINDOW {
             *entry = (now, 0);
         }
         entry.1 = entry.1.saturating_add(1);
-        entry.1 >= max
+        entry.1 >= max || all
     }
 }
 
@@ -124,12 +163,8 @@ struct Listener {
 }
 
 impl Listener {
-    fn show(&self, addr: SocketAddr) -> String {
-        if self.config.log_ips {
-            addr.to_string()
-        } else {
-            "<ip address withheld>".to_owned()
-        }
+    fn show(&self, addr: SocketAddr) -> crate::LoggedAddr<SocketAddr> {
+        crate::logged_addr(addr, self.config.log_ips)
     }
 }
 
@@ -247,10 +282,7 @@ async fn client(mut socket: TcpStream, addr: SocketAddr, shared: &Listener) -> s
         let len = if authed {
             read.await?
         } else {
-            let left = LOGIN_TIMEOUT.saturating_sub(started.elapsed());
-            tokio::time::timeout(left, read)
-                .await
-                .map_err(|_| std::io::Error::from(std::io::ErrorKind::TimedOut))??
+            before_login(started, read).await?
         };
         let request = buf
             .get(..len)
@@ -286,15 +318,31 @@ async fn client(mut socket: TcpStream, addr: SocketAddr, shared: &Listener) -> s
                         .failures
                         .fail(addr.ip(), shared.config.max_failed_logins)
                     {
-                        socket.write_all(&out).await?;
+                        before_login(started, socket.write_all(&out)).await?;
                         return Ok(());
                     }
                 }
             }
             kind => encode_response(&mut out, request.id, &format!("Unknown request {kind:x}")),
         }
-        socket.write_all(&out).await?;
+        if authed {
+            socket.write_all(&out).await?;
+        } else {
+            // A client that never reads cannot hold its slot in an untimed write.
+            before_login(started, socket.write_all(&out)).await?;
+        }
     }
+}
+
+/// Runs one step of an unauthenticated connection within [`LOGIN_TIMEOUT`] of its start.
+async fn before_login<T>(
+    started: Instant,
+    step: impl std::future::Future<Output = std::io::Result<T>>,
+) -> std::io::Result<T> {
+    let left = LOGIN_TIMEOUT.saturating_sub(started.elapsed());
+    tokio::time::timeout(left, step)
+        .await
+        .map_err(|_| std::io::Error::from(std::io::ErrorKind::TimedOut))?
 }
 
 #[cfg(test)]

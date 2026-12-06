@@ -1333,6 +1333,49 @@ fn fill_four_columns(values: &mut [f32; 4], steps: [f32; 4], columns: [&mut [f32
             *values = std::mem::transmute::<std::arch::x86_64::__m128, [f32; 4]>(value);
         }
     }
+    #[cfg(target_arch = "aarch64")]
+    {
+        use std::arch::aarch64::{
+            vaddq_f32, vld1q_f32, vreinterpretq_f32_f64, vreinterpretq_f64_f32, vst1q_f32,
+            vzip1q_f32, vzip1q_f64, vzip2q_f32, vzip2q_f64,
+        };
+        // SAFETY: NEON is part of every aarch64 target; every store writes rows `row..row + 4`
+        // of a column, and `row + 4 <= rows`, the length of each.
+        unsafe {
+            let step = vld1q_f32(steps.as_ptr());
+            let mut value = vld1q_f32(values.as_ptr());
+            while row + 4 <= rows {
+                // Four rows of the four lanes, then transposed into four rows of each column.
+                let r0 = value;
+                let r1 = vaddq_f32(r0, step);
+                let r2 = vaddq_f32(r1, step);
+                let r3 = vaddq_f32(r2, step);
+                value = vaddq_f32(r3, step);
+                let t0 = vreinterpretq_f64_f32(vzip1q_f32(r0, r1));
+                let t1 = vreinterpretq_f64_f32(vzip1q_f32(r2, r3));
+                let t2 = vreinterpretq_f64_f32(vzip2q_f32(r0, r1));
+                let t3 = vreinterpretq_f64_f32(vzip2q_f32(r2, r3));
+                vst1q_f32(
+                    a.as_mut_ptr().add(row),
+                    vreinterpretq_f32_f64(vzip1q_f64(t0, t1)),
+                );
+                vst1q_f32(
+                    b.as_mut_ptr().add(row),
+                    vreinterpretq_f32_f64(vzip2q_f64(t0, t1)),
+                );
+                vst1q_f32(
+                    c.as_mut_ptr().add(row),
+                    vreinterpretq_f32_f64(vzip1q_f64(t2, t3)),
+                );
+                vst1q_f32(
+                    d.as_mut_ptr().add(row),
+                    vreinterpretq_f32_f64(vzip2q_f64(t2, t3)),
+                );
+                row += 4;
+            }
+            vst1q_f32(values.as_mut_ptr(), value);
+        }
+    }
     for row in row..rows {
         a[row] = values[0];
         b[row] = values[1];

@@ -423,7 +423,7 @@ pub fn tick_at_check_interval(
     let fluid = level.block(block).fluid_state();
     if env.facts.is_lava(fluid) {
         let source = DamageSource::of(env.types.lava);
-        super::hurt(level, ents, env, cx, id, &source);
+        super::hurt(level, ents, env, cx, id, &source, 0.0);
         if cx.discarded.contains(&id) {
             return;
         }
@@ -461,7 +461,7 @@ pub fn destroy_if_in_fire(
 ) {
     if in_fire(level, aabb) {
         let source = DamageSource::of(env.types.in_fire);
-        super::hurt(level, ents, env, cx, id, &source);
+        super::hurt(level, ents, env, cx, id, &source, 0.0);
     }
 }
 

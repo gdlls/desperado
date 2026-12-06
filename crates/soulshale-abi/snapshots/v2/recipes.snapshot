@@ -1,4 +1,4 @@
-abi 2.1
+abi 2.2
 const recipe_type::UNKNOWN: u32 = 0
 const recipe_type::SHAPED: u32 = 1
 const recipe_type::SHAPELESS: u32 = 2
@@ -42,7 +42,7 @@ struct Recipe size=136 align=8
   cooking_time: i32 @108
   show_notification: Bool @112
   trim_pattern: Str @120
-struct Recipes size=64 align=8
+struct Recipes size=80 align=8
   list(plugin:PluginId)->Each<Str> [global] @8
   info(plugin:PluginId,key:Str)->Each<Recipe> [global] @16
   add(plugin:PluginId,recipe:In<Recipe>)->Bool [global] @24
@@ -50,3 +50,5 @@ struct Recipes size=64 align=8
   discover(ctx:Ctx,player:Uuid,key:Str,discovered:Bool)->Bool [write(player)] @40
   discovered(ctx:Ctx,player:Uuid)->Each<Str> [read(player)] @48
   clear(plugin:PluginId) [global] @56
+  craft(ctx:Ctx,world:WorldHandle,grid:Items<ItemStack>)->Each<ItemStack> [read(world)] @64
+  craft_recipe(ctx:Ctx,world:WorldHandle,grid:Items<ItemStack>)->Str [read(world)] @72

@@ -916,7 +916,7 @@ fn player_within(h: &Hurt<'_, '_>, at: Vec3, range: f64) -> bool {
     h.ents.store.for_each_in(&area, true, |id| {
         if let (Some(p), Some(e)) = (h.ents.player(id), h.ents.store.get(id))
             && !p.survival.is_dead_or_dying()
-            && p.game_mode != soulshale_config::GameMode::Spectator
+            && !p.unseen()
             && e.pos().distance_to_sqr(at) < range * range
         {
             found = true;

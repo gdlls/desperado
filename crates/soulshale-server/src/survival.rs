@@ -132,6 +132,8 @@ pub(crate) struct WorldSurvival {
     /// The world's biomes for `isRainingAt`, shared with the level.
     climate: Option<Arc<Climate>>,
     pub(crate) min_y: i32,
+    /// Paper's void damage of the world (a copy of the level's, set with it).
+    pub(crate) void_damage: soulshale_game::level::VoidDamage,
     /// `logicalHeight` of the dimension type.
     logical_height: i32,
     /// Tracking range of players in blocks.
@@ -172,12 +174,17 @@ enum Reach {
         pos: Vec3,
         chunk: ChunkPos,
         own_row: Option<u32>,
+        /// `entity` is a vanished player: only receivers that see vanished players.
+        hidden: bool,
     },
     /// The players within `range` of `pos` but `except`.
     Nearby {
         pos: Vec3,
         range: f64,
         except: Option<EntityId>,
+        /// `except` is a vanished player (what it causes): only receivers that see vanished
+        /// players.
+        hidden: bool,
     },
     /// The player in `row`.
     Row(u32),
@@ -190,6 +197,8 @@ struct Receiver {
     view: soulshale_world::tracking::Viewer,
     /// Its position; `None` if it has no entity.
     pos: Option<Vec3>,
+    /// It sees vanished players.
+    sees: bool,
 }
 
 /// The packets of one delivery, queued per receiver as one batch: each packet is framed
@@ -395,6 +404,15 @@ pub(crate) fn game_time_sync(level: &LevelState) -> SetTime {
     }
 }
 
+/// The entities between the steps of a player's tick (`env.lend` is set while players tick).
+#[allow(clippy::expect_used, reason = "`env.lend` is set while players tick")]
+fn lent<R>(env: &mut Env<'_>, f: impl FnOnce(&mut Entities, &mut Env<'_>) -> R) -> R {
+    let lend = env.lend.take().expect("the players' world is lent");
+    let r = f(lend.entities(), env);
+    env.lend = Some(lend);
+    r
+}
+
 impl WorldSurvival {
     pub(crate) fn new(
         dimension: &str,
@@ -419,6 +437,7 @@ impl WorldSurvival {
             weather_out: Vec::new(),
             climate: climate.map(Arc::new),
             min_y,
+            void_damage: soulshale_game::level::VoidDamage::default(),
             logical_height,
             player_range: player_range.max(0),
             grid: FxHashMap::default(),
@@ -529,6 +548,7 @@ impl WorldSurvival {
             dimension,
             raining_at,
             border: None,
+            void_damage: self.void_damage,
             enter_gateway,
             random,
             out: &mut self.effects,
@@ -730,17 +750,7 @@ impl WorldSurvival {
                 env.border = Some(&world.border);
                 env.inside_ahead = &ahead;
                 env.lend = Some(&mut lend);
-                // The entities between the steps of a player's tick.
-                #[allow(clippy::expect_used, reason = "`env.lend` is set while players tick")]
-                fn lent<R>(
-                    env: &mut Env<'_>,
-                    f: impl FnOnce(&mut Entities, &mut Env<'_>) -> R,
-                ) -> R {
-                    let lend = env.lend.take().expect("the players' world is lent");
-                    let r = f(lend.entities(), env);
-                    env.lend = Some(lend);
-                    r
-                }
+                let mut solids = Vec::new();
                 for &id in &ids {
                     // The base tick with the effects.
                     let base = player::with_player(&mut env, id, |entity, data, env| {
@@ -761,10 +771,15 @@ impl WorldSurvival {
                             // `updatingUsingItem`, then `aiStep` and the rest of the tick.
                             lent(&mut env, |entities, env| {
                                 soulshale_game::player::using::tick(entities, env, id);
+                                player::client_travel::server_step_solids(
+                                    entities,
+                                    id,
+                                    &mut solids,
+                                );
                             });
                             let Some(result) =
                                 player::with_player(&mut env, id, |entity, data, env| {
-                                    player::do_tick_ai(entity, data, env, result)
+                                    player::do_tick_ai(entity, data, env, result, &solids)
                                 })
                             else {
                                 continue;
@@ -784,7 +799,7 @@ impl WorldSurvival {
                             });
                             let Some(result) =
                                 player::with_player(&mut env, id, |entity, data, env| {
-                                    player::do_tick_end(entity, data, env, result)
+                                    tick_end(entity, data, env, result)
                                 })
                             else {
                                 continue;
@@ -905,6 +920,7 @@ impl WorldSurvival {
         let mut cx = soulshale_game::mob::MobContext::default();
         let mut ents = std::mem::take(&mut level.entities);
         let r = {
+            let level: &soulshale_game::level::Level = level;
             let blocks = WorldBlocks(&level.chunks);
             let raining = |_| false;
             let mut no_gateway = |_| false;
@@ -913,7 +929,14 @@ impl WorldSurvival {
             let teams = |holder: &str| crate::scoreboard::entity_team(global, holder);
             let mut env = Env {
                 hooks: &hooks,
-                hook_world: soulshale_game::hooks::HookWorld::NONE,
+                // The entities are lent to `f`: plugins read only the level's blocks here
+                // (a command's dismount: the exit event and the teleport).
+                hook_world: soulshale_game::hooks::HookWorld {
+                    level: Some(level),
+                    entities: None,
+                    player: None,
+                    attributes: None,
+                },
                 display_name: &names,
                 entity_team: &teams,
                 types: &state.damage_types,
@@ -928,6 +951,7 @@ impl WorldSurvival {
                 dimension,
                 raining_at: &raining,
                 border: None,
+                void_damage: level.settings.void_damage,
                 enter_gateway: &mut no_gateway,
                 random: &mut random,
                 out: &mut out,
@@ -1024,6 +1048,7 @@ impl WorldSurvival {
             dimension,
             raining_at: &raining,
             border: None,
+            void_damage: soulshale_game::level::VoidDamage::default(),
             enter_gateway: &mut no_gateway,
             random,
             out: &mut out,
@@ -1066,6 +1091,28 @@ pub(crate) type PendingGameEvent = (
 );
 
 /// The [`Effect::GameEvent`]s of `effects`, for the world to post.
+/// `player::do_tick_end` with Bukkit's `EntityPoseChangeEvent` when the player's pose changed.
+fn tick_end(
+    entity: &mut soulshale_world::entity::EntityMut<'_>,
+    data: &mut soulshale_game::player::PlayerData,
+    env: &mut Env<'_>,
+    result: TickResult,
+) -> TickResult {
+    let before = entity.as_ref().pose();
+    let result = player::do_tick_end(entity, data, env, result);
+    let pose = entity.as_ref().pose();
+    if pose != before {
+        let uuid = entity.as_ref().uuid();
+        soulshale_game::gameplay_actions::player_pose_changed(
+            env.hooks,
+            env.hook_world,
+            uuid,
+            pose,
+        );
+    }
+    result
+}
+
 fn collect_game_events(effects: &[Effect], out: &mut Vec<PendingGameEvent>) {
     for effect in effects {
         if let Effect::GameEvent {

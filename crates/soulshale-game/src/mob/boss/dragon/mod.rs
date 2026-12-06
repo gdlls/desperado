@@ -14,7 +14,7 @@ pub mod live;
 pub mod path;
 pub mod phase;
 #[cfg(test)]
-mod sim_tests;
+pub(crate) mod sim_tests;
 
 use soulshale_base::random::RandomSource;
 use soulshale_base::{Aabb, BlockPos, Vec3};
@@ -602,12 +602,7 @@ fn living_target(ents: &Entities, id: EntityId) -> bool {
     if let Some(m) = ents.mob(id) {
         return m.is_alive();
     }
-    ents.player(id).is_some_and(|p| {
-        !matches!(
-            p.game_mode,
-            soulshale_config::GameMode::Creative | soulshale_config::GameMode::Spectator
-        )
-    })
+    ents.player(id).is_some_and(|p| !p.unseen_or_creative())
 }
 
 /// `knockBack(entities)` of a wing.
@@ -628,7 +623,6 @@ fn knock_back(t: &mut Tick<'_, '_>, area: Aabb) {
         if !living_target(t.ents, id) {
             continue;
         }
-        let is_player = t.ents.player(id).is_some();
         let Some(mut e) = t.ents.store.get_mut(id) else {
             continue;
         };
@@ -637,14 +631,10 @@ fn knock_back(t: &mut Tick<'_, '_>, area: Aabb) {
         let dd = (xd * xd + zd * zd).max(0.1);
         let v = e.as_ref().velocity() + Vec3::new(xd / dd * 4.0, f64::from(0.2_f32), zd / dd * 4.0);
         e.set_velocity(v);
-        e.set_flags(
-            if is_player {
-                EntityFlags::HURT_MARKED
-            } else {
-                EntityFlags::HAS_IMPULSE
-            },
-            true,
-        );
+        // `Entity.push` only sets `needsSync`: the tracker sends the motion to the viewers,
+        // never to a pushed player itself. A player only feels the push when the hit below
+        // marks it hurt, so a perched dragon does not shove players off the fountain (#697).
+        e.set_flags(EntityFlags::HAS_IMPULSE, true);
         // `getLastHurtByMobTimestamp() < entity.tickCount - 2`.
         let recently = t.ents.mob(id).is_some_and(|m| {
             m.last_hurt_by_mob.is_some() && m.last_hurt_by_mob_time >= m.tick_count - 2

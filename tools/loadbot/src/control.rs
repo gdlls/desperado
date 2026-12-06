@@ -4,10 +4,11 @@
 use soulshale_protocol::codec::write_str;
 use soulshale_protocol::ids;
 use soulshale_protocol::packets::play::serverbound::{
-    ContainerClick, ContainerClose, ContainerInput, DigAction, Hand, HashedStack,
-    PlayerActionPacket, SetCarriedItem, UseItemOn,
+    Attack, ContainerClick, ContainerClose, ContainerInput, DigAction, Hand, HashedStack, Input,
+    Interact, MoveFlags, MovePlayerPosRot, PlayerAction, PlayerActionPacket, PlayerCommand,
+    PlayerInput, Punch, SetCarriedItem, UseItem, UseItemOn,
 };
-use soulshale_protocol::types::BlockPos;
+use soulshale_protocol::types::{BlockPos, LpVec3, Vec3};
 
 use crate::bot::{BotResult, Conn, body, chat_body, next};
 
@@ -35,10 +36,14 @@ pub(crate) fn log_text(bot: &str, kind: &str, json: &str, name: Option<&str>) {
 }
 
 /// Sends one `say` text: a block action (`!dig`, `!use`, `!slot`), a click into the menu
-/// `screen` opened last (`!click <slot> [button]`, `!close`), a command or chat.
+/// `screen` opened last (`!click <slot> [button]`, `!close`), a player action (see
+/// [`player_action`]), a command or chat.
 pub(crate) fn say(conn: &mut Conn, text: &str, sequence: &mut i32, screen: i32) -> BotResult<()> {
     let words: Vec<&str> = text.split_whitespace().collect();
     let num = |i: usize| words.get(i).and_then(|w| w.parse::<i32>().ok());
+    if player_action(conn, &words, sequence)? {
+        return Ok(());
+    }
     let pos = || {
         Some(BlockPos {
             x: num(1)?,
@@ -104,4 +109,101 @@ pub(crate) fn say(conn: &mut Conn, text: &str, sequence: &mut i32, screen: i32) 
         },
     }
     Ok(())
+}
+
+/// The player actions of `say`: `!useitem` (a click into the air), `!swing` (punch), `!drop [all]`,
+/// `!swap` (hands), `!release` (stop using an item), `!finish x y z` (stop digging),
+/// `!attack <entity id>`, `!interact <entity id>`, `!sneak`/`!unsneak`, `!sprint`/`!unsprint`
+/// and `!move x y z [yaw pitch]` (one position update). `false` for other texts.
+fn player_action(conn: &mut Conn, words: &[&str], sequence: &mut i32) -> BotResult<bool> {
+    let num = |i: usize| words.get(i).and_then(|w| w.parse::<i32>().ok());
+    let real = |i: usize| words.get(i).and_then(|w| w.parse::<f64>().ok());
+    let dig = |conn: &mut Conn, action, pos, sequence: &mut i32| {
+        conn.queue(&PlayerActionPacket {
+            action,
+            pos,
+            direction: 1,
+            sequence: next(sequence),
+        })
+    };
+    let origin = BlockPos { x: 0, y: 0, z: 0 };
+    let input = |shift| Input {
+        shift,
+        ..Input::default()
+    };
+    let command = |action| PlayerCommand {
+        entity_id: 0,
+        action,
+        data: 0,
+    };
+    match words.first().copied() {
+        Some("!useitem") => conn.queue(&UseItem {
+            hand: Hand::MainHand,
+            sequence: next(sequence),
+            y_rot: 0.0,
+            x_rot: 0.0,
+        })?,
+        Some("!swing") => conn.queue(&Punch)?,
+        Some("!drop") if words.get(1) == Some(&"all") => {
+            dig(conn, DigAction::DropAllItems, origin, sequence)?;
+        }
+        Some("!drop") => dig(conn, DigAction::DropItem, origin, sequence)?,
+        Some("!swap") => dig(conn, DigAction::SwapItemWithOffhand, origin, sequence)?,
+        Some("!release") => dig(conn, DigAction::ReleaseUseItem, origin, sequence)?,
+        Some("!finish") => {
+            if let (Some(x), Some(y), Some(z)) = (num(1), num(2), num(3)) {
+                dig(
+                    conn,
+                    DigAction::StopDestroyBlock,
+                    BlockPos { x, y, z },
+                    sequence,
+                )?;
+            }
+        }
+        Some("!attack") => {
+            if let Some(entity_id) = num(1) {
+                conn.queue(&Attack { entity_id })?;
+            }
+        }
+        Some("!interact") => {
+            if let Some(entity_id) = num(1) {
+                conn.queue(&Interact {
+                    entity_id,
+                    hand: Hand::MainHand,
+                    location: LpVec3(Vec3 {
+                        x: 0.0,
+                        y: 0.5,
+                        z: 0.0,
+                    }),
+                    using_secondary_action: false,
+                })?;
+            }
+        }
+        Some("!sneak") => conn.queue(&PlayerInput(input(true)))?,
+        Some("!unsneak") => conn.queue(&PlayerInput(input(false)))?,
+        Some("!sprint") => conn.queue(&command(PlayerAction::StartSprinting))?,
+        Some("!unsprint") => conn.queue(&command(PlayerAction::StopSprinting))?,
+        Some("!move") => {
+            if let (Some(x), Some(y), Some(z)) = (real(1), real(2), real(3)) {
+                #[allow(
+                    clippy::cast_possible_truncation,
+                    reason = "angles are f32 on the wire"
+                )]
+                let (y_rot, x_rot) = (real(4).unwrap_or(0.0) as f32, real(5).unwrap_or(0.0) as f32);
+                conn.queue(&MovePlayerPosRot {
+                    x,
+                    y,
+                    z,
+                    y_rot,
+                    x_rot,
+                    flags: MoveFlags {
+                        on_ground: true,
+                        horizontal_collision: false,
+                    },
+                })?;
+            }
+        }
+        _ => return Ok(false),
+    }
+    Ok(true)
 }

@@ -62,7 +62,12 @@ pub fn can_glide(entity: &EntityRef<'_>, player: &PlayerData) -> bool {
 }
 
 /// `player_command` `START_FALL_FLYING`: `tryToStartFallFlying`, else `stopFallFlying`.
-pub fn start_fall_flying(ents: &mut Entities, player: EntityId) {
+/// `level`: the level whose blocks plugins read in the event (its entities are `ents`).
+pub fn start_fall_flying(
+    ents: &mut Entities,
+    level: Option<&crate::level::Level>,
+    player: EntityId,
+) {
     // Bukkit's `EntityToggleGlideEvent` before the glide starts or a glide stops.
     if ents
         .hooks_for(soulshale_abi::v2::events::event::ENTITY_TOGGLE)
@@ -76,7 +81,12 @@ pub fn start_fall_flying(ents: &mut Entities, player: EntityId) {
         if (start || flying)
             && !crate::gameplay_events::toggle_of(
                 ents,
-                crate::hooks::HookWorld::entities(ents),
+                crate::hooks::HookWorld {
+                    level,
+                    entities: Some(ents),
+                    player: None,
+                    attributes: None,
+                },
                 player,
                 crate::gameplay_events::toggle_kind::GLIDE,
                 start,

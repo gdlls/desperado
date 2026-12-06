@@ -108,6 +108,13 @@ decl! {
             /// Motion controller (VR).
             MOTION_CONTROLLER = 4,
         }
+        /// Since 2.9. Bits of [`PlayerPosition::flags`].
+        pub mod position_flag: u32 {
+            /// The player is alive.
+            ALIVE = 1,
+            /// The player is in spectator mode.
+            SPECTATOR = 2,
+        }
         /// Since 2.4. Bits of [`SignSpec::flags`].
         pub mod sign_flag: u32 {
             /// The text glows (`has_glowing_text`).
@@ -223,6 +230,10 @@ decl! {
             /// Its address (`ip:port`, an IPv6 address in brackets; behind a forwarding proxy
             /// the forwarded one).
             pub address: Str,
+            /// Since 2.8. The host and port the client connected to as its handshake named
+            /// them (`host:port`, Paper's `getVirtualHost`), empty when unknown; present when
+            /// `size` covers it.
+            pub virtual_host: Str,
         }
         /// A player's movement state as the server holds it (`state`). Fields marked
         /// "detailed" are only filled with [`player_flag::DETAILED`].
@@ -312,14 +323,34 @@ decl! {
             /// offline one.
             pub last_seen: i64,
         }
+        /// Since 2.9. Where an online player is (`position`, `positions`), as its world
+        /// published it at the end of its last tick.
+        pub struct PlayerPosition {
+            /// Size of this record in bytes.
+            pub size: u32,
+            /// The player.
+            pub player: Uuid,
+            /// Its world.
+            pub world: WorldHandle,
+            /// Its position (feet).
+            pub pos: Vec3,
+            /// Its eye position.
+            pub eye: Vec3,
+            /// Yaw in degrees.
+            pub yaw: f32,
+            /// Pitch in degrees.
+            pub pitch: f32,
+            /// Bits of [`position_flag`].
+            pub flags: u32,
+        }
     }
 }
 
-output_by_pointer!(PlayerInfo, PlayerState, PlayTimes);
+output_by_pointer!(PlayerInfo, PlayerState, PlayTimes, PlayerPosition);
 
 interface! {
     /// Online players.
-    pub interface Players = "soulshale.players" (2, 7), export soulshale_players {
+    pub interface Players = "soulshale.players" (2, 9), export soulshale_players {
         /// The online players.
         fn online(plugin: PluginId) -> Each<Uuid> [global];
         /// The UUID of an online player by name (case-insensitive); [`status::NOT_FOUND`] for
@@ -450,6 +481,17 @@ interface! {
         /// player or entity, [`status::INVALID_ARGUMENT`] for an entity that is no villager or
         /// wandering trader, [`status::DENIED`] when it trades already and `force` is not set.
         fn open_merchant(ctx: Ctx, player: Uuid, merchant: Uuid, force: Bool) [write(player)];
+        /// Since 2.8. The chunks the player's client has now (sent and not forgotten since),
+        /// each as `x & 0xffffffff | z << 32` (Paper's `getSentChunkKeys`).
+        fn sent_chunks(ctx: Ctx, player: Uuid) -> Each<i64> [read(player)];
+        /// Since 2.9. Where an online player is, from any thread and without waiting for its
+        /// world: what the world published at the end of its last tick (at most one tick
+        /// old). For threads off the tick such as a voice chat's audio or a web map's HTTP
+        /// threads. [`status::NOT_FOUND`] for a player that is not online or not in a world
+        /// yet.
+        fn position(plugin: PluginId, player: Uuid) -> PlayerPosition [global];
+        /// Since 2.9. `position` of every online player that is in a world, in one call.
+        fn positions(plugin: PluginId) -> Each<PlayerPosition> [global];
     }
 }
 

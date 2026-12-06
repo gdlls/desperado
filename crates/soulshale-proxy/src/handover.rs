@@ -252,6 +252,15 @@ impl Inherited {
             // SAFETY: the predecessor passed this descriptor to this process for this purpose
             // only (it named it once in ENV, checked above); nothing else here owns it.
             let owned = unsafe { OwnedFd::from_raw_fd(fd) };
+            // Inherited without close-on-exec: set it again, so the servers this process starts
+            // inherit neither the listening socket nor the console inputs of other servers.
+            // SAFETY: fcntl on a descriptor this process owns (above).
+            if unsafe { libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC) } == -1 {
+                log::warn!(
+                    "Cannot mark an inherited descriptor close-on-exec: {}",
+                    std::io::Error::last_os_error()
+                );
+            }
             match kind {
                 "listen" => inherited.listener = Some(owned.into()),
                 "channel" => inherited.channel = Some(owned.into()),

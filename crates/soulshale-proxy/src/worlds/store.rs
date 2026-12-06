@@ -77,6 +77,48 @@ pub(crate) fn load(path: &Path) -> Result<(Vec<World>, Changes), String> {
     Ok((worlds.iter().filter_map(world).collect(), changes))
 }
 
+/// The UUID of the player known here by `name` (a world owner or a bound invite), if exactly
+/// one is.
+pub(crate) fn known_id(worlds: &[World], name: &str) -> Option<Uuid> {
+    let pairs = worlds.iter().flat_map(|w| {
+        std::iter::once((w.owner_name.as_str(), Some(w.owner)))
+            .chain(w.invited.iter().map(|f| (f.name.as_str(), f.uuid)))
+    });
+    let mut found = None;
+    for (n, id) in pairs {
+        if let Some(id) = id
+            && n.eq_ignore_ascii_case(name)
+        {
+            if found.is_some_and(|f| f != id) {
+                return None;
+            }
+            found = Some(id);
+        }
+    }
+    found
+}
+
+/// Binds invites by name only (older files, players not seen yet) to the UUID of the player
+/// known by that name; how many.
+pub(crate) fn bind_names(worlds: &mut [World]) -> usize {
+    let mut bound = Vec::new();
+    for (i, w) in worlds.iter().enumerate() {
+        for (j, f) in w.invited.iter().enumerate() {
+            if f.uuid.is_none()
+                && let Some(id) = known_id(worlds, &f.name)
+            {
+                bound.push((i, j, id));
+            }
+        }
+    }
+    for (i, j, id) in &bound {
+        if let Some(f) = worlds.get_mut(*i).and_then(|w| w.invited.get_mut(*j)) {
+            f.uuid = Some(*id);
+        }
+    }
+    bound.len()
+}
+
 fn world(v: &Value) -> Option<World> {
     let text = |k: &str| {
         v.get(k)
@@ -112,8 +154,8 @@ fn world(v: &Value) -> Option<World> {
     })
 }
 
-/// Writes the file.
-pub(crate) fn save(path: &Path, worlds: &[World], changes: &Changes) -> Result<(), String> {
+/// The file's contents.
+pub(crate) fn render(worlds: &[World], changes: &Changes) -> String {
     let list: Vec<Value> = worlds
         .iter()
         .map(|w| {
@@ -136,7 +178,11 @@ pub(crate) fn save(path: &Path, worlds: &[World], changes: &Changes) -> Result<(
         .filter(|(_, t)| !t.is_empty())
         .map(|(id, t)| (id.simple(), json!(t)))
         .collect();
-    let text = json!({ "version": 1, "worlds": list, "changes": changes }).to_string();
+    json!({ "version": 1, "worlds": list, "changes": changes }).to_string()
+}
+
+/// Writes the file (temporary file and rename).
+pub(crate) fn write(path: &Path, text: &str) -> Result<(), String> {
     let tmp = PathBuf::from(format!("{}.tmp", path.display()));
     std::fs::write(&tmp, text)
         .and_then(|()| std::fs::rename(&tmp, path))
@@ -173,7 +219,7 @@ mod tests {
             ],
         }];
         let changes = Changes::from([(Uuid(7), vec![10, 20])]);
-        super::save(&path, &worlds, &changes).unwrap();
+        super::write(&path, &super::render(&worlds, &changes)).unwrap();
         assert_eq!(super::load(&path).unwrap(), (worlds, changes));
         std::fs::remove_dir_all(&dir).unwrap();
     }

@@ -20,6 +20,7 @@ impl Server {
         if self.plugin_reload.is_some() {
             return Err("a reload is running already".into());
         }
+        self.hosted_jars_pinned()?;
         let global = Arc::clone(&self.global);
         let id = global
             .plugins
@@ -31,6 +32,19 @@ impl Server {
             .restart(&id, &mut lent::LentWorlds::new(self))?;
         self.plugin_reload = Some(Pending { reply, log });
         Ok(())
+    }
+
+    /// `plugins.bukkit.pins` before hosted plugins load from disk: refused when a jar in
+    /// `plugins/` is not pinned (the log names it), as at the start.
+    pub(crate) fn hosted_jars_pinned(&self) -> Result<(), String> {
+        if crate::plugins::bukkit_jars_allowed(
+            self.global.plugins.dir(),
+            &self.config.server.bukkit,
+        ) {
+            Ok(())
+        } else {
+            Err("a plugin jar is not in plugins.bukkit.pins (see the server log)".into())
+        }
     }
 
     /// Per tick after the plugins' global tasks: ends a reload whose loading is done, then

@@ -115,10 +115,11 @@ pub fn hurt(
     cx: &mut MobContext,
     id: EntityId,
     source: &crate::survival::damage::DamageSource,
+    amount: f32,
 ) -> bool {
     match ents.special(id) {
         Some(SpecialData::EndCrystal(_)) => {
-            dragon::crystal::hurt_crystal(ents, env, cx, id, source)
+            dragon::crystal::hurt_crystal(ents, env, cx, id, source, amount)
         }
         _ => false,
     }

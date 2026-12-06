@@ -203,7 +203,7 @@
 //! Session replays (`cargo xtask parity replay`, #152) run on a copy of a recorded world:
 //!
 //! - `world.snapshot`: a folder with the `region/` and `poi/` files (Anvil) of an overworld
-//!   instead of flat layers. Its chunks load from there; missing chunks are generated from the
+//!   instead of flat layers (a relative path is in `scenarios/`). Its chunks load from there; missing chunks are generated from the
 //!   seed by the normal overworld generator without structures on both sides. The snapshot's
 //!   entities are not loaded, and entities that chunk generation spawns are removed before
 //!   frame 0: their randoms and network ids cannot match between the two servers. With
@@ -876,7 +876,12 @@ impl Scenario {
                 snapshot: world
                     .and_then(|w| w.get("snapshot"))
                     .and_then(Value::as_str)
-                    .map(std::path::PathBuf::from),
+                    .map(|path| {
+                        // A relative path is in this crate's `scenarios/` (repository scenarios).
+                        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                            .join("scenarios")
+                            .join(path)
+                    }),
                 snapshot_entities: world
                     .and_then(|w| w.get("entities"))
                     .and_then(Value::as_bool)

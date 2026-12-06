@@ -28,7 +28,9 @@ fn reason_message(ban: &Ban) -> Component {
 
 /// `InetAddresses.isInetAddress`.
 fn is_ip(text: &str) -> bool {
-    text.parse::<std::net::IpAddr>().is_ok()
+    crate::access::canonical_ip(text)
+        .parse::<std::net::IpAddr>()
+        .is_ok()
 }
 
 /// The disconnect reason of a banned player (`ip` = `None`) or address, if banned
@@ -114,25 +116,25 @@ pub(crate) fn run(
                 .args
                 .string("target")
                 .ok_or_else(|| missing("target"))?;
+            let online = global.players.snapshot();
             let ip = if is_ip(target) {
-                target.clone()
+                crate::access::canonical_ip(target)
             } else {
-                global
-                    .players
-                    .snapshot()
-                    .into_iter()
-                    .find(|p| p.name.eq_ignore_ascii_case(target))
-                    .map(|p| p.ip)
-                    .ok_or_else(|| CommandError::new("commands.banip.invalid", vec![]))?
+                crate::access::unique_name(
+                    || online.iter(),
+                    target,
+                    |p| p.name.as_str(),
+                    |p| p.uuid.0,
+                )
+                .map(|p| crate::access::canonical_ip(&p.ip))
+                .ok_or_else(|| CommandError::new("commands.banip.invalid", vec![]))?
             };
             if access.is_ip_banned(&ip) {
                 return Err(CommandError::new("commands.banip.failed", vec![]));
             }
-            let players: Vec<_> = global
-                .players
-                .snapshot()
+            let players: Vec<_> = online
                 .into_iter()
-                .filter(|p| p.ip == ip)
+                .filter(|p| crate::access::canonical_ip(&p.ip) == ip)
                 .collect();
             let ban = Ban::now(source.text_name(), reason(env, source, parsed)?);
             let message = reason_message(&ban);

@@ -30,7 +30,8 @@ pub fn is_stared_at_by(t: &Tick<'_, '_>, player: EntityId) -> bool {
         return false;
     };
     let rot = e.rot();
-    let eye = e.pos().y + f64::from(e.kind().info().eye_height);
+    // `getEyeY` of the player's pose (sneaking, swimming, …).
+    let eye = e.pos().y + crate::player::player_eye_height(t.ents, player);
     // `getViewVector`.
     let view = super::super::view_vector(rot.x_rot, rot.y_rot).normalize();
     let p = t.pos();
@@ -360,4 +361,73 @@ pub fn enderman_take_block(t: &mut Tick<'_, '_>) {
     super::super::living::post_game_event(t, destroy, block_center(pos), Some(state));
     classic::enderman_mut(t.mob()).carried = Some(state.block().default_state());
     t.core_mut().mark_data_dirty();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::super::{Environment, Kind, MobData};
+    use super::classic;
+    use soulshale_base::{BlockPos, Vec3};
+    use soulshale_world::entity::Rotation;
+
+    /// A player stares at the eyes (the geometry of the parity scenario
+    /// `mob_enderman_stare_teleport`): the first ticks only mark it stared at; the screaming
+    /// face comes with the target after the aggro time (#699).
+    #[test]
+    fn a_stare_is_creepy_only_with_the_target() {
+        let mut w = crate::mob::boss::dragon::sim_tests::World::new();
+        let player = crate::block::spawner_tests::add_player(
+            &mut w.level,
+            Vec3::new(9.1, -60.0, 11.0),
+            soulshale_config::GameMode::Survival,
+        );
+        w.level
+            .entities
+            .store
+            .get_mut(player)
+            .unwrap()
+            .set_rot(Rotation {
+                y_rot: 170.272,
+                x_rot: -14.676,
+                y_head_rot: 170.272,
+            });
+        let ids = std::sync::Arc::clone(w.level.network_ids_arc());
+        let id = crate::mob::spawn(
+            &mut w.level.entities,
+            &ids,
+            7,
+            Vec3::new(8.5, -60.0, 7.5),
+            Rotation::default(),
+            MobData::new(Kind::Enderman, 7),
+        );
+        let (mut stared, mut targeted) = (false, false);
+        for _ in 0..40 {
+            w.tick_mob(id);
+            let m = w.level.entities.mob(id).unwrap();
+            let e = classic::enderman(m);
+            if m.target.is_some() {
+                assert!(e.creepy);
+                targeted = true;
+                break;
+            }
+            assert!(!e.creepy, "creepy before it has a target");
+            stared |= e.stared_at;
+        }
+        assert!(stared && targeted, "stared {stared}, targeted {targeted}");
+    }
+
+    /// `Enderman.getWalkTargetValue`: 0 even in full sky light, where other monsters' is below
+    /// 0, so endermen spawn on the End's surface (#696).
+    #[test]
+    fn walk_target_value_ignores_light() {
+        let level = crate::level::tests::flat_level();
+        let env = Environment::default();
+        let pos = BlockPos::new(8, -60, 8);
+        assert_eq!(level.light(pos).0, 15);
+        assert_eq!(
+            crate::mob::kinds::walk_target_value(Kind::Enderman, &level, &env, pos),
+            0.0
+        );
+        assert!(crate::mob::kinds::walk_target_value(Kind::Zombie, &level, &env, pos) < 0.0);
+    }
 }

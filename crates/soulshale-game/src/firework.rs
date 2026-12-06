@@ -202,6 +202,22 @@ pub fn attach(ents: &mut Entities, rocket: EntityId, to: EntityId) -> bool {
     true
 }
 
+/// Paper's `setAttachedTo(null)`: the rocket flies on its own.
+pub fn detach(ents: &mut Entities, rocket: EntityId) -> bool {
+    let Some(d) = ents
+        .missile_mut(rocket)
+        .filter(|d| d.kind == MissileKind::FireworkRocket)
+    else {
+        return false;
+    };
+    d.target = None;
+    d.ints[ATTACHED] = 0;
+    if let Some(mut e) = ents.store.get_mut(rocket) {
+        e.mark_data_dirty();
+    }
+    true
+}
+
 /// `isFallFlying` (shared flag 7).
 pub fn is_fall_flying(ents: &Entities, id: EntityId) -> bool {
     ents.store

@@ -109,6 +109,9 @@ fn decoration_image(java: i32) -> Option<(u8, u32)> {
     Some((image, 0xFFFF_FFFF))
 }
 
+/// Shortest time between two whole-map answers to `map_info_request` for one map.
+const MAP_REQUEST_INTERVAL: std::time::Duration = std::time::Duration::from_secs(1);
+
 /// The last known state of one Java map.
 #[derive(Debug, Clone)]
 pub(super) struct MapCache {
@@ -117,6 +120,8 @@ pub(super) struct MapCache {
     scale: u8,
     locked: bool,
     decorations: Vec<MapDecoration>,
+    /// When a `map_info_request` was last answered with the whole map.
+    requested: Option<std::time::Instant>,
 }
 
 impl Default for MapCache {
@@ -126,6 +131,7 @@ impl Default for MapCache {
             scale: 0,
             locked: false,
             decorations: Vec::new(),
+            requested: None,
         }
     }
 }
@@ -287,10 +293,17 @@ impl Session {
     }
 
     /// `map_info_request`: the client shows a map it has no data for; the whole map from the
-    /// session's copy.
+    /// session's copy, at most once a second per map (Java's updates keep it current).
     pub(super) fn map_info_request(&mut self, body: &[u8]) -> crate::io::Result<()> {
         let map_id = bp::read_map_info_request(body)?;
-        if let Ok(map_id) = i32::try_from(map_id) {
+        let now = std::time::Instant::now();
+        if let Ok(map_id) = i32::try_from(map_id)
+            && let Some(map) = self.maps.get_mut(&map_id)
+            && map
+                .requested
+                .is_none_or(|t| now.saturating_duration_since(t) >= MAP_REQUEST_INTERVAL)
+        {
+            map.requested = Some(now);
             self.send_map(map_id, true, Some((0, 0, 128, 128)));
         }
         Ok(())

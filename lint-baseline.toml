@@ -4,12 +4,12 @@
 
 # Source files longer than 1500 lines: they may not grow.
 [lines]
-"crates/soulshale-game/src/survival/player.rs" = 4631
-"crates/soulshale-server/src/mobs.rs" = 2293
-"crates/soulshale-server/src/server.rs" = 3082
-"crates/soulshale-server/src/world.rs" = 1881
-"crates/soulshale-world/src/chunks/mod.rs" = 4036
-"crates/soulshale-worldgen/src/generator.rs" = 1597
+"crates/soulshale-game/src/survival/player.rs" = 4499
+"crates/soulshale-server/src/mobs.rs" = 2240
+"crates/soulshale-server/src/server.rs" = 2907
+"crates/soulshale-server/src/world.rs" = 1858
+"crates/soulshale-world/src/chunks/mod.rs" = 4018
+"crates/soulshale-worldgen/src/generator.rs" = 1536
 
 [lints."crates/soulshale-base/src/aabb.rs"]
 "clippy::needless_bitwise_bool" = 1
@@ -349,8 +349,7 @@
 "clippy::single_match_else" = 1
 
 [lints."crates/soulshale-config/src/catalogue.rs"]
-"clippy::assert_is_empty" = 1
-"clippy::doc_markdown" = 5
+"clippy::doc_markdown" = 4
 
 [lints."crates/soulshale-config/src/lib.rs"]
 "clippy::needless_pass_by_value" = 1
@@ -1441,9 +1440,6 @@
 [lints."crates/soulshale-game/src/mob/living/fluids.rs"]
 "clippy::items_after_statements" = 2
 
-[lints."crates/soulshale-game/src/mob/living/pushing.rs"]
-"clippy::too_many_lines" = 1
-
 [lints."crates/soulshale-game/src/mob/living/sounds.rs"]
 "clippy::items_after_statements" = 1
 
@@ -1567,7 +1563,6 @@
 "clippy::wildcard_imports" = 1
 
 [lints."crates/soulshale-game/src/player/movement.rs"]
-"clippy::assert_is_empty" = 1
 "clippy::float_cmp" = 1
 "clippy::similar_names" = 1
 "clippy::single_match_else" = 1
@@ -1645,10 +1640,7 @@
 "clippy::assert_is_empty" = 1
 
 [lints."crates/soulshale-game/src/riding.rs"]
-"clippy::cast_sign_loss" = 1
-"clippy::float_cmp" = 5
-"clippy::items_after_statements" = 2
-"clippy::many_single_char_names" = 2
+"clippy::float_cmp" = 3
 
 [lints."crates/soulshale-game/src/scoreboard.rs"]
 "clippy::needless_for_each" = 2
@@ -1680,8 +1672,7 @@
 
 [lints."crates/soulshale-game/src/survival/player.rs"]
 "clippy::doc_markdown" = 1
-"clippy::float_cmp" = 7
-"clippy::many_single_char_names" = 1
+"clippy::float_cmp" = 6
 "clippy::option_option" = 1
 "clippy::return_self_not_must_use" = 1
 "clippy::similar_names" = 2
@@ -1889,8 +1880,8 @@
 
 [lints."crates/soulshale-plugin-host/src/generator.rs"]
 "clippy::borrow_as_ptr" = 4
-"clippy::cast_possible_truncation" = 23
-"clippy::cast_possible_wrap" = 5
+"clippy::cast_possible_truncation" = 19
+"clippy::cast_possible_wrap" = 3
 "clippy::many_single_char_names" = 1
 
 [lints."crates/soulshale-plugin-host/src/lib.rs"]
@@ -2260,9 +2251,6 @@
 "clippy::assigning_clones" = 1
 "clippy::too_many_lines" = 1
 
-[lints."crates/soulshale-server/src/plugins/bukkit_setup.rs"]
-"clippy::format_collect" = 1
-
 [lints."crates/soulshale-server/src/plugins/chunk_batch.rs"]
 "clippy::cast_possible_wrap" = 3
 "clippy::many_single_char_names" = 1
@@ -2271,7 +2259,6 @@
 "clippy::unnecessary_wraps" = 2
 
 [lints."crates/soulshale-server/src/plugins/entity_props.rs"]
-"clippy::float_cmp" = 1
 "clippy::match_same_arms" = 2
 
 [lints."crates/soulshale-server/src/plugins/npcs.rs"]
@@ -2293,14 +2280,11 @@
 [lints."crates/soulshale-server/src/replay_guard.rs"]
 "clippy::unused_self" = 1
 
-[lints."crates/soulshale-server/src/scoreboard.rs"]
-"clippy::semicolon_if_nothing_returned" = 1
-
 [lints."crates/soulshale-server/src/server.rs"]
 "clippy::cast_possible_truncation" = 2
 "clippy::cast_precision_loss" = 1
 "clippy::redundant_closure_for_method_calls" = 1
-"clippy::single_match_else" = 2
+"clippy::single_match_else" = 1
 "clippy::too_many_lines" = 1
 
 [lints."crates/soulshale-server/src/server/lent.rs"]
@@ -2332,7 +2316,6 @@
 [lints."crates/soulshale-server/src/survival.rs"]
 "clippy::default_trait_access" = 1
 "clippy::doc_markdown" = 1
-"clippy::items_after_statements" = 1
 "clippy::unused_self" = 1
 
 [lints."crates/soulshale-server/src/test_bot.rs"]
@@ -2373,7 +2356,6 @@
 
 [lints."crates/soulshale-server/src/world_setup.rs"]
 "clippy::assigning_clones" = 1
-"clippy::items_after_statements" = 1
 "clippy::map_unwrap_or" = 1
 "clippy::needless_pass_by_value" = 1
 
@@ -2395,9 +2377,6 @@
 "clippy::float_cmp" = 1
 "clippy::many_single_char_names" = 1
 "clippy::too_many_lines" = 1
-
-[lints."crates/soulshale-storage/src/backup.rs"]
-"clippy::case_sensitive_file_extension_comparisons" = 4
 
 [lints."crates/soulshale-storage/src/chunk_nbt.rs"]
 "clippy::cast_possible_truncation" = 12
@@ -2443,7 +2422,6 @@
 "clippy::cast_possible_wrap" = 2
 "clippy::cast_precision_loss" = 2
 "clippy::default_trait_access" = 1
-"clippy::format_push_string" = 1
 "clippy::redundant_closure_for_method_calls" = 2
 
 [lints."crates/soulshale-storage/src/format/tests.rs"]
@@ -2476,7 +2454,7 @@
 "clippy::too_many_lines" = 1
 
 [lints."crates/soulshale-storage/src/region.rs"]
-"clippy::cast_possible_truncation" = 11
+"clippy::cast_possible_truncation" = 10
 "clippy::cast_possible_wrap" = 2
 "clippy::cast_sign_loss" = 2
 
@@ -2991,9 +2969,9 @@
 "clippy::manual_midpoint" = 1
 
 [lints."crates/soulshale-worldgen/src/generator.rs"]
-"clippy::cast_possible_truncation" = 10
-"clippy::cast_possible_wrap" = 9
-"clippy::cast_sign_loss" = 20
+"clippy::cast_possible_truncation" = 7
+"clippy::cast_possible_wrap" = 6
+"clippy::cast_sign_loss" = 15
 "clippy::items_after_statements" = 2
 "clippy::unused_self" = 1
 
@@ -3397,7 +3375,6 @@
 "clippy::cast_precision_loss" = 3
 "clippy::cast_sign_loss" = 5
 "clippy::doc_markdown" = 1
-"clippy::items_after_statements" = 1
 "clippy::many_single_char_names" = 1
 "clippy::semicolon_if_nothing_returned" = 2
 "clippy::too_many_lines" = 1

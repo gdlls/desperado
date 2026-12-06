@@ -254,6 +254,13 @@ impl<C: Copy> Dispatcher<C> {
         self.nodes.get(id.0)
     }
 
+    /// Replaces a node's requirement; nothing for an unknown node.
+    pub fn set_requirement(&mut self, id: NodeId, requirement: Requirement) {
+        if let Some(node) = self.nodes.get_mut(id.0) {
+            node.requirement = requirement;
+        }
+    }
+
     /// The child of `parent` with this name.
     pub fn child(&self, parent: NodeId, name: &str) -> Option<NodeId> {
         self.node(parent)?

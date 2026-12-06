@@ -119,10 +119,12 @@ age_days() { # from the start time in the name
     t=$(date -u -d "${n:0:10} ${n:11:2}:${n:14:2}:${n:17:2}" +%s 2> /dev/null) || { echo 0; return; }
     echo $((($(date +%s) - t) / 86400))
 }
-# Finished, unprotected recordings of one server, newest first.
+# Finished, unprotected recordings of one server, newest first: recordings/<start>/ and, of a
+# server with several worlds (each recording into a folder of its own), recordings/<world>/<start>/.
 recordings_of() {
     local d
-    for d in $(ls -1d "$1"/recordings/*/ 2> /dev/null | sort -r); do
+    for d in $(ls -1d "$1"/recordings/*/ "$1"/recordings/*/*/ 2> /dev/null | awk -F/ '{print $(NF-1) "\t" $0}' \
+        | sort -r | cut -f2); do
         d=${d%/}
         [[ ${d##*/} =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}_[0-9]{2}-[0-9]{2}-[0-9]{2}$ ]] || continue
         running "$d" && continue

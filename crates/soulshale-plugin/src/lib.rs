@@ -91,7 +91,7 @@ pub use soulshale_abi::v2::{Aabb, BlockBox, BlockPos, Location, Uuid, Vec3, Worl
 pub use soulshale_protocol as protocol;
 pub use text::Text;
 pub use value::Value;
-pub use world::{BlockState, World, WorldMut};
+pub use world::{BlockState, ChunkCapture, World, WorldMut};
 
 /// The usual imports of a plugin.
 pub mod prelude {

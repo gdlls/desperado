@@ -6,6 +6,7 @@
 //! instead: one wake-up and one write per tick, not one per packet.
 
 use crate::compression::{self, AutoLevel};
+use crate::oversized::{self, Oversized};
 use crate::sent_log::SentLog;
 use crate::urgent::Urgent;
 use soulshale_multiversion::ClientboundHalf;
@@ -48,6 +49,19 @@ pub(crate) enum Out {
     Wake,
     /// Flush and close the connection.
     Close,
+    /// Continue the encryption of a connection another process wrote to
+    /// ([`soulshale_protocol::cipher::Cfb8::state`]).
+    Resume(Box<[u8; 32]>),
+    /// Write what is queued, then give the socket and the cipher state back instead of
+    /// closing (a handover to a new server process).
+    Detach(tokio::sync::oneshot::Sender<Detached>),
+}
+
+/// A TCP writer's socket and cipher state after [`Out::Detach`].
+#[derive(Debug)]
+pub(crate) struct Detached {
+    pub(crate) socket: tokio::net::tcp::OwnedWriteHalf,
+    pub(crate) cipher: Option<[u8; 32]>,
 }
 
 /// What a queued message costs besides its payload: the message in the channel's block, the
@@ -61,8 +75,8 @@ impl Out {
     /// it costs to hold it.
     fn queued(&self) -> usize {
         let payload = match self {
-            Out::Body(body) | Out::Untapped(body) => body.len(),
-            Out::Shared(packet) => packet.len(),
+            Out::Body(body) | Out::Untapped(body) => charge(body.len()),
+            Out::Shared(packet) => charge(packet.len()),
             Out::Batch(frames, ..) => frames.len(),
             _ => 0,
         };
@@ -99,6 +113,15 @@ pub(crate) struct Flushes {
     /// Set by the first flush: from then on the writer waits for flushes.
     deferred: AtomicBool,
     notify: Notify,
+}
+
+/// Most bytes one packet counts against the outbound limit: a single large packet (a big
+/// inventory) is not a client that reads too slowly; many of them still are.
+const MAX_CHARGE: usize = 2 << 20;
+
+/// The bytes a packet of `len` bytes counts against the outbound limit.
+fn charge(len: usize) -> usize {
+    len.min(MAX_CHARGE)
 }
 
 /// [`Outbound::threshold`] value for compression off.
@@ -264,6 +287,15 @@ impl Outbound {
             self.threshold.store(t, Ordering::Relaxed);
         }
         self.push(msg, 0)
+    }
+
+    /// Asks the writer to write what is queued, then give its socket and cipher state back
+    /// ([`Out::Detach`]); `None` once the connection is closed.
+    pub(crate) fn detach(&self) -> Option<tokio::sync::oneshot::Receiver<Detached>> {
+        let (to, from) = tokio::sync::oneshot::channel();
+        let queued = self.push(Out::Detach(to), 0);
+        self.flushes.notify.notify_one();
+        queued.then_some(from)
     }
 
     /// Flushes what is queued and closes the connection.
@@ -544,6 +576,41 @@ struct Wire {
     auto: Option<AutoLevel>,
     buf: Vec<u8>,
     adapter: Option<Box<ClientboundHalf>>,
+    /// The connection is in the play state.
+    play: bool,
+    /// [`crate::NetConfig::degrade_oversized_packets`].
+    degrade: bool,
+}
+
+/// Writes `body`, or handles it as [`oversized`] when it cannot be framed. Returns false when
+/// the connection is to close.
+fn write_body(
+    encoder: &mut FrameEncoder,
+    buf: &mut Vec<u8>,
+    body: &[u8],
+    play: bool,
+    degrade: bool,
+) -> bool {
+    if encoder.body(body, buf).is_ok() {
+        return true;
+    }
+    match oversized::decide(body, play, degrade) {
+        Oversized::Skip => true,
+        Oversized::Close => false,
+        Oversized::Split(parts) => {
+            for part in &parts {
+                if encoder.body(part, buf).is_err() {
+                    log::warn!("Left out a slot of {} bytes: too large to send", part.len());
+                }
+            }
+            true
+        }
+    }
+}
+
+/// Whether the connection stays open after a translated packet of `body` could not be framed.
+fn translated_oversized(body: &[u8], play: bool, degrade: bool) -> bool {
+    !matches!(oversized::decide(body, play, degrade), Oversized::Close)
 }
 
 /// Logs a packet the multi-version layer could not translate for the client (it is dropped).
@@ -570,12 +637,18 @@ impl Wire {
             auto,
             buf,
             adapter,
+            play,
+            degrade,
         } = self;
+        let (play, degrade) = (*play, *degrade);
         match msg {
             Out::Body(body) | Out::Untapped(body) => match adapter.as_mut() {
                 Some(a) => {
                     let mut open = match a.translate(&body) {
-                        Ok(Some(t)) => encoder.body(t, buf).is_ok(),
+                        Ok(Some(t)) => {
+                            encoder.body(t, buf).is_ok()
+                                || translated_oversized(&body, play, degrade)
+                        }
                         Ok(None) => true,
                         Err(e) => {
                             untranslatable(a.version(), &body, &e);
@@ -583,20 +656,23 @@ impl Wire {
                         }
                     };
                     while let Some(t) = a.pending() {
-                        open &= encoder.body(t, buf).is_ok();
+                        open &= encoder.body(t, buf).is_ok() || degrade;
                     }
                     open
                 }
-                None => encoder.body(&body, buf).is_ok(),
+                None => write_body(encoder, buf, &body, play, degrade),
             },
             Out::Shared(p) => match adapter.as_mut() {
                 Some(a) => {
                     let mut open = match a.translate_shared(&p) {
-                        Some(t) => encoder.body(t, buf).is_ok(),
+                        Some(t) => {
+                            encoder.body(t, buf).is_ok()
+                                || translated_oversized(p.body(), play, degrade)
+                        }
                         None => true,
                     };
                     while let Some(t) = a.pending() {
-                        open &= encoder.body(t, buf).is_ok();
+                        open &= encoder.body(t, buf).is_ok() || degrade;
                     }
                     open
                 }
@@ -640,7 +716,7 @@ impl Wire {
                             encoder.frame(frame, buf);
                             true
                         }
-                        _ => encoder.body(p.body(), buf).is_ok(),
+                        _ => write_body(encoder, buf, p.body(), play, degrade),
                     }
                 }
             },
@@ -667,12 +743,16 @@ impl Wire {
                 encoder.enable_encryption(&secret);
                 true
             }
+            Out::Resume(state) => {
+                encoder.resume_encryption(&state);
+                true
+            }
             Out::Adapter(a) => {
                 *adapter = Some(a);
                 true
             }
             Out::State(_) | Out::Player(..) | Out::Wake => true,
-            Out::Close => false,
+            Out::Close | Out::Detach(_) => false,
         }
     }
 }
@@ -699,6 +779,8 @@ pub(crate) struct Hold {
     pub(crate) slot: Arc<crate::limits::Slot>,
     /// [`crate::NetConfig::write_timeout`].
     pub(crate) write_timeout: Duration,
+    /// [`crate::NetConfig::degrade_oversized_packets`].
+    pub(crate) degrade: bool,
 }
 
 /// How long the read side of a player's connection the server ended stays open, and how many
@@ -725,21 +807,63 @@ pub(crate) async fn drain(mut read: tokio::net::tcp::OwnedReadHalf) {
     .await;
 }
 
-/// Writes all of `data`, giving up once the socket takes no byte for `timeout`: a client that
-/// stops reading cannot keep its socket and queue open forever.
+/// Once the connection is closed, its writer gets this long to write what is still queued
+/// (the disconnect packet last); then it drops the socket. A client that reads at a trickle
+/// cannot keep a closed connection's writer, socket and slot.
+const CLOSE_GRACE: Duration = Duration::from_secs(5);
+/// Bytes a client has to take per write timeout while the writer waits on it: reading a byte
+/// now and then does not keep a connection open.
+const MIN_WINDOW_BYTES: usize = 16 * 1024;
+
+/// When a writer has to be done once its connection is closed ([`CLOSE_GRACE`]).
+struct Closing {
+    closed: Arc<AtomicBool>,
+    deadline: Option<std::time::Instant>,
+}
+
+impl Closing {
+    /// The time left before the writer gives up: `None` while the connection is open.
+    fn left(&mut self) -> Option<Duration> {
+        if self.deadline.is_none() && self.closed.load(Ordering::Relaxed) {
+            self.deadline = std::time::Instant::now().checked_add(CLOSE_GRACE);
+        }
+        self.deadline
+            .map(|d| d.saturating_duration_since(std::time::Instant::now()))
+    }
+}
+
+/// Writes all of `data`, giving up once the socket takes no byte for `timeout`, less than
+/// [`MIN_WINDOW_BYTES`] in a `timeout`, or the connection was closed [`CLOSE_GRACE`] ago: a
+/// client that stops reading cannot keep its socket and queue open.
 async fn write_bounded<W: tokio::io::AsyncWrite + Unpin>(
     socket: &mut W,
     mut data: &[u8],
     timeout: Duration,
+    closing: &mut Closing,
 ) -> std::io::Result<()> {
+    let mut window = std::time::Instant::now();
+    let mut window_bytes = 0usize;
     while !data.is_empty() {
-        let n = tokio::time::timeout(timeout, socket.write(data))
+        let wait = match closing.left() {
+            Some(left) if left.is_zero() => return Err(std::io::ErrorKind::TimedOut.into()),
+            Some(left) => left.min(timeout),
+            None => timeout,
+        };
+        let n = tokio::time::timeout(wait, socket.write(data))
             .await
             .map_err(|_| std::io::Error::from(std::io::ErrorKind::TimedOut))??;
         if n == 0 {
             return Err(std::io::ErrorKind::WriteZero.into());
         }
         data = data.get(n..).unwrap_or_default();
+        window_bytes = window_bytes.saturating_add(n);
+        if window.elapsed() >= timeout {
+            if window_bytes < MIN_WINDOW_BYTES {
+                return Err(std::io::ErrorKind::TimedOut.into());
+            }
+            window = std::time::Instant::now();
+            window_bytes = 0;
+        }
     }
     Ok(())
 }
@@ -765,12 +889,19 @@ pub(crate) async fn tcp_writer(
         auto: levels.auto.then(|| AutoLevel::new(levels.base)),
         buf: Vec::with_capacity(8192),
         adapter: None,
+        play: false,
+        degrade: hold.degrade,
     };
     let congested = Arc::clone(&rx.congested);
+    let mut closing = Closing {
+        closed: Arc::clone(&rx.closed),
+        deadline: None,
+    };
     let mut tap = OutTap::new(tap, peer);
     let mut open = true;
     // A full buffer was written with messages left in the queue.
     let mut more = false;
+    let mut detach = None;
     // The buffers hold memory from a write since the last release.
     let mut holds = true;
     while open {
@@ -804,11 +935,20 @@ pub(crate) async fn tcp_writer(
             let (early, msg) = ordered(&mut tap, &rx.urgent, msg, &mut wire.codec);
             let consumed = early
                 .iter()
-                .map(|body| body.len().saturating_add(ENTRY_COST))
+                // The bodies ride along with the `Wake` entry that was queued for them, so
+                // they carry no `ENTRY_COST` of their own.
+                .map(|body| charge(body.len()))
                 .fold(consumed, usize::saturating_add);
             for msg in early.into_iter().map(Out::Untapped).chain(msg) {
                 record(&sent, ms, &msg);
+                if let Out::Detach(to) = msg {
+                    detach = Some(to);
+                    open = false;
+                    break;
+                }
                 let closing = matches!(msg, Out::Close);
+                // The packet tap takes the state messages and keeps the state.
+                wire.play = tap.state == State::Play;
                 open = wire.write(msg);
                 if !open {
                     if !closing {
@@ -844,13 +984,14 @@ pub(crate) async fn tcp_writer(
                     &mut socket,
                     wire.buf.get(done..).unwrap_or_default(),
                     hold.write_timeout,
+                    &mut closing,
                 )
                 .await;
                 congested.store(false, Ordering::Relaxed);
                 if let Err(e) = written {
                     rx.fail(if e.kind() == std::io::ErrorKind::TimedOut {
                         format!(
-                            "the client took no data for {} s (write timeout)",
+                            "the client took too little data for {} s (write timeout)",
                             hold.write_timeout.as_secs()
                         )
                     } else {
@@ -870,7 +1011,16 @@ pub(crate) async fn tcp_writer(
         }
         wire.encoder.trim(IDLE_BUFFER_MAX);
     }
-    let _ = tokio::time::timeout(hold.write_timeout, socket.shutdown()).await;
+    // A failed write leaves the stream in an unknown state: it ends instead.
+    if let Some(to) = detach.filter(|_| rx.cause.get().is_none()) {
+        let cipher = wire.encoder.cipher_state();
+        let _ = to.send(Detached { socket, cipher });
+        return;
+    }
+    let shutdown = closing
+        .left()
+        .map_or(hold.write_timeout, |left| left.min(hold.write_timeout));
+    let _ = tokio::time::timeout(shutdown, socket.shutdown()).await;
     // The socket closes here; then the connection's slot is free.
     drop(socket);
     drop(hold);
@@ -892,7 +1042,8 @@ pub(crate) async fn virtual_writer(
         queued.fetch_sub(msg.queued(), Ordering::Relaxed);
         let (early, msg) = ordered(&mut tap, &rx.urgent, msg, &mut codec);
         let early = early.into_iter().map(|body| {
-            queued.fetch_sub(body.len().saturating_add(ENTRY_COST), Ordering::Relaxed);
+            // As in the TCP writer: the bodies ride along with the `Wake` entry.
+            queued.fetch_sub(charge(body.len()), Ordering::Relaxed);
             Out::Untapped(body)
         });
         for msg in early.chain(msg) {
@@ -961,10 +1112,11 @@ pub(crate) async fn virtual_writer(
                 }
                 Out::Compression(_)
                 | Out::Encryption(_)
+                | Out::Resume(_)
                 | Out::State(_)
                 | Out::Player(..)
                 | Out::Wake => continue,
-                Out::Close => break 'messages,
+                Out::Close | Out::Detach(_) => break 'messages,
             };
             if let Some(body) = body
                 && tx.send(body).await.is_err()
@@ -1009,7 +1161,22 @@ mod tests {
         rt.block_on(async {
             let timeout = Duration::from_millis(50);
             let (mut stalled, _peer) = tokio::io::duplex(64);
-            let r = write_bounded(&mut stalled, &[0; 4096], timeout).await;
+            let mut open_conn = Closing {
+                closed: Arc::new(AtomicBool::new(false)),
+                deadline: None,
+            };
+            let r = write_bounded(&mut stalled, &[0; 4096], timeout, &mut open_conn).await;
+            assert_eq!(r.map_err(|e| e.kind()), Err(std::io::ErrorKind::TimedOut));
+            // A closed connection past its grace gives up even though the peer reads.
+            let (mut reading, mut drain) = tokio::io::duplex(64);
+            tokio::spawn(async move {
+                let _ = tokio::io::copy(&mut drain, &mut tokio::io::sink()).await;
+            });
+            let mut closed = Closing {
+                closed: Arc::new(AtomicBool::new(true)),
+                deadline: Some(std::time::Instant::now()),
+            };
+            let r = write_bounded(&mut reading, &[0; 4096], timeout, &mut closed).await;
             assert_eq!(r.map_err(|e| e.kind()), Err(std::io::ErrorKind::TimedOut));
             let (mut open, mut reader) = tokio::io::duplex(64);
             let read = tokio::spawn(async move {
@@ -1017,7 +1184,16 @@ mod tests {
                 let _ = tokio::io::AsyncReadExt::read_to_end(&mut reader, &mut all).await;
                 all.len()
             });
-            assert!(write_bounded(&mut open, &[0; 4096], timeout).await.is_ok());
+            assert!(
+                write_bounded(
+                    &mut open,
+                    &[0; 4096],
+                    Duration::from_secs(5),
+                    &mut open_conn
+                )
+                .await
+                .is_ok()
+            );
             drop(open);
             assert_eq!(read.await.ok(), Some(4096));
         });

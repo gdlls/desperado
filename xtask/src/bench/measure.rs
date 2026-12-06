@@ -244,9 +244,7 @@ fn weak(
     reset(ctx, target.name(), limits)?;
     let (_, profile) = target_of(server)?;
     let result = (|| {
-        let mut args = vec!["start", target.name()];
-        args.extend(profile);
-        let started = bench_json(&ctx.host, &args)?;
+        let started = start(&ctx.host, target, profile)?;
         if let Some(v) = started["version"].as_str() {
             ctx.versions.insert(server.to_owned(), v.to_owned());
         }
@@ -294,6 +292,44 @@ pub(super) fn reset(ctx: &mut Ctx, name: &str, limits: &str) -> Result<()> {
     Ok(())
 }
 
+/// `soulshale-bench start`; for Soulshale also checks that the server runs the rule profile
+/// asked for: a run in another profile measures another configuration under this one's name
+/// (#656: `soulshale-paper` rows that ran the `vanilla` profile).
+fn start(host: &str, target: Target, profile: Option<&str>) -> Result<Value> {
+    let mut args = vec!["start", target.name()];
+    args.extend(profile);
+    let started = bench_json(host, &args)?;
+    if let (Target::Soulshale, Some(want)) = (target, profile) {
+        let used = used_profile(host)?;
+        if used != want {
+            return Err(format!(
+                "soulshale was asked for the {want} profile but runs the {used} profile"
+            ));
+        }
+    }
+    Ok(started)
+}
+
+/// The rule profile the running soulshale@30901 logged at this start ("Using profile <name>",
+/// written before the port opens; a few retries in case the log line is still on its way).
+fn used_profile(host: &str) -> Result<String> {
+    const UNIT: &str = "soulshale@30901";
+    let script = format!(
+        "journalctl -o cat _SYSTEMD_INVOCATION_ID=$(systemctl show -p InvocationID --value {UNIT}) \
+         | grep -o -m1 'Using profile [a-z]*' || true"
+    );
+    for _ in 0..10 {
+        let out = loadtest::command_output(Command::new("ssh").args([host, &script]))?;
+        if let Some(name) = out.trim().strip_prefix("Using profile ") {
+            return Ok(name.to_owned());
+        }
+        std::thread::sleep(Duration::from_millis(500));
+    }
+    Err(format!(
+        "{UNIT} logged no \"Using profile\" line at this start: cannot check its rule profile"
+    ))
+}
+
 /// Fresh world, then start; records the version. With a proxy target the backend is
 /// Soulshale on 30901.
 pub(super) fn fresh_start(
@@ -310,9 +346,7 @@ pub(super) fn fresh_start(
     }
     let limits = ctx.profile.clone();
     reset(ctx, target.name(), &limits)?;
-    let mut args = vec!["start", target.name()];
-    args.extend(profile);
-    let started = bench_json(&ctx.host, &args)?;
+    let started = start(&ctx.host, target, profile)?;
     if let Some(v) = started["version"].as_str() {
         ctx.versions.insert(server.to_owned(), v.to_owned());
     }
@@ -331,9 +365,7 @@ fn startup(ctx: &mut Ctx, server: &str, target: Target, profile: Option<&str>) -
     let cold = fresh_start(ctx, server, target, profile)?;
     std::thread::sleep(Duration::from_secs(20));
     bench_cmd(&ctx.host, &["stop", target.name()])?;
-    let mut args = vec!["start", target.name()];
-    args.extend(profile);
-    let warm = bench_json(&ctx.host, &args)?;
+    let warm = start(&ctx.host, target, profile)?;
     std::thread::sleep(Duration::from_secs(30));
     let idle = bench_json(&ctx.host, &["idle", target.name(), "30"])?;
     Ok(json!({

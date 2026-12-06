@@ -85,13 +85,20 @@ pub fn heal_entity(
 impl Tick<'_, '_> {
     /// Bukkit's `EntityChangeBlockEvent` of the ticking entity about to set `pos` to
     /// `state`: whether it may.
-    pub fn may_change_block(&self, pos: BlockPos, state: BlockState) -> bool {
-        crate::hook_events::change_block_of(self.level, self.ents, self.id, pos, state)
+    pub fn may_change_block(&mut self, pos: BlockPos, state: BlockState) -> bool {
+        let may = crate::hook_events::change_block_of(self.level, self.ents, self.id, pos, state);
+        if may
+            && self.level.block_log_on()
+            && let Some(kind) = self.ents.store.get(self.id).map(|e| e.kind())
+        {
+            self.cx.block_causes.push((pos, kind));
+        }
+        may
     }
 
     /// The default state of the block `name` when the ticking entity may set `pos` to it
     /// ([`Self::may_change_block`]).
-    pub fn may_place(&self, pos: BlockPos, name: &str) -> Option<BlockState> {
+    pub fn may_place(&mut self, pos: BlockPos, name: &str) -> Option<BlockState> {
         soulshale_data::block::BlockId::by_name(name)
             .map(soulshale_data::block::BlockId::default_state)
             .filter(|&s| self.may_change_block(pos, s))

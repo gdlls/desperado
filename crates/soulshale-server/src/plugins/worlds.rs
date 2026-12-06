@@ -2,6 +2,7 @@
 //! their time, weather and game rules (as `/time`, `/weather` and `/gamerule` change them),
 //! spawn, border, explosions, ray traces and the physics queries of the movement checks.
 
+use std::path::Path;
 use std::sync::Arc;
 
 use soulshale_abi::v2::worlds::{
@@ -11,7 +12,7 @@ use soulshale_abi::v2::worlds::{
     move_flag, query_limits, raytrace_flag, weather, world_create_flag, world_flag,
 };
 use soulshale_abi::v2::{
-    Aabb, BlockPos as AbiPos, Key, Location, Str, Uuid, Vec3, WorldHandle, status,
+    Aabb, BlockPos as AbiPos, Key, Location, Str, Uuid, Value, Vec3, WorldHandle, status,
 };
 use soulshale_game::survival::rules::{Rule, RuleType};
 use soulshale_plugin_host::WorldCreator;
@@ -47,12 +48,26 @@ fn valid_pos(v: Vec3) -> bool {
 
 /// The world a plugin's record describes, checked.
 fn creator(spec: &WorldCreate) -> Result<(WorldCreator<'_>, bool)> {
-    if (spec.size as usize) < size_of::<WorldCreate>() || spec.environment > environment::THE_END {
+    if (spec.size as usize) < std::mem::offset_of!(WorldCreate, dimension_type)
+        || spec.environment > environment::THE_END
+    {
         return Err(Error::invalid("invalid world record"));
     }
-    // SAFETY: the plugin's strings are valid for the call.
-    let (name, generator) = unsafe { (str_of(spec.name), str_of(spec.generator)) };
-    let (Some(name), Some(generator)) = (name, generator) else {
+    // SAFETY: the plugin's strings are valid for the call; the dimension type only when the
+    // record (since 2.7) has it.
+    let (name, generator, dimension_type) = unsafe {
+        (
+            str_of(spec.name),
+            str_of(spec.generator),
+            if (spec.size as usize) < std::mem::offset_of!(WorldCreate, spawn) {
+                Some("")
+            } else {
+                str_of(spec.dimension_type)
+            },
+        )
+    };
+    let (Some(name), Some(generator), Some(dimension_type)) = (name, generator, dimension_type)
+    else {
         return Err(Error::invalid("a world name is not UTF-8"));
     };
     let creator = WorldCreator {
@@ -61,6 +76,11 @@ fn creator(spec: &WorldCreate) -> Result<(WorldCreator<'_>, bool)> {
         generator,
         seed: (spec.flags & world_create_flag::SEED != 0).then_some(spec.seed),
         structures: spec.flags & world_create_flag::NO_STRUCTURES == 0,
+        dimension_type,
+        // since 2.9
+        spawn: (spec.size as usize >= size_of::<WorldCreate>()
+            && spec.flags & world_create_flag::SPAWN != 0)
+            .then_some(([spec.spawn.x, spec.spawn.y, spec.spawn.z], spec.spawn_yaw)),
     };
     Ok((creator, spec.flags & world_create_flag::EXISTING == 0))
 }
@@ -142,6 +162,10 @@ impl WorldsGlobal for Services {
             flags |= world_flag::EXTRA;
         }
         let (min_y, height) = bounds(&global, kind);
+        let key_dir = folder
+            .and_then(|_| dims.name(id))
+            .and_then(|key| crate::worlds::plugin_key_dir(Path::new(&self.level_name), key))
+            .map(|dir| dir.to_string_lossy().into_owned());
         out(&WorldInfo {
             size: soulshale_plugin_host::v2::table_size::<WorldInfo>(),
             world,
@@ -149,9 +173,10 @@ impl WorldsGlobal for Services {
             flags,
             seed: dims.seed(id).unwrap_or(0),
             dimension: Str::new(dims.name(id).unwrap_or_default()),
-            folder: Str::new(folder.unwrap_or(&self.level_name)),
+            folder: Str::new(key_dir.as_deref().or(folder).unwrap_or(&self.level_name)),
             min_y,
             height,
+            dimension_type: Str::new(kind),
         });
         Ok(())
     }
@@ -527,6 +552,14 @@ impl WorldsRead for PluginWorld<'_> {
     fn locate_biome(&self, _world: WorldHandle, search: &BiomeSearch) -> Result<BiomeHit> {
         world_extras::locate_biome(self, search)
     }
+
+    fn prop(&self, _world: WorldHandle, prop: u32) -> Result<Value> {
+        super::world_props::get(self, prop)
+    }
+
+    fn plugin_data(&self, _world: WorldHandle, scope: u32, x: i32, z: i32) -> Result<Vec<u8>> {
+        super::world_props::plugin_data(self.0.level(), Some(self.1), scope, x, z)
+    }
 }
 
 impl WorldsRead for LevelView<'_> {
@@ -596,9 +629,52 @@ impl WorldsRead for LevelView<'_> {
     fn locate_biome(&self, _world: WorldHandle, _search: &BiomeSearch) -> Result<BiomeHit> {
         Err(Error::wrong_owner())
     }
+
+    fn prop(&self, _world: WorldHandle, prop: u32) -> Result<Value> {
+        super::world_props::get(self, prop)
+    }
+
+    /// The world's data is kept beside the level, which a view while the world ticks does not
+    /// reach; a chunk's is there.
+    fn plugin_data(&self, _world: WorldHandle, scope: u32, x: i32, z: i32) -> Result<Vec<u8>> {
+        super::world_props::plugin_data(self.level()?, None, scope, x, z)
+    }
 }
 
 impl WorldsWrite for PluginWorld<'_> {
+    fn set_prop(&mut self, _world: WorldHandle, prop: u32, value: &Value) -> Result<()> {
+        super::world_props::set(self, prop, value)
+    }
+
+    fn lightning_target(
+        &mut self,
+        _world: WorldHandle,
+        pos: AbiPos,
+        rod_only: bool,
+    ) -> Result<Value> {
+        Ok(super::world_props::lightning_target(self, pos, rod_only))
+    }
+
+    fn set_plugin_data(
+        &mut self,
+        _world: WorldHandle,
+        scope: u32,
+        x: i32,
+        z: i32,
+        nbt: &[u8],
+    ) -> Result<()> {
+        super::world_props::set_plugin_data(self, scope, x, z, nbt)
+    }
+
+    fn respawn_position(
+        &mut self,
+        world: WorldHandle,
+        at: &Location,
+        forced: bool,
+    ) -> Result<Location> {
+        super::world_props::respawn_position(self, world, at, forced)
+    }
+
     fn set_spawn(&mut self, _world: WorldHandle, to: &Location) -> Result<()> {
         if !valid_pos(to.pos) || !to.yaw.is_finite() || !to.pitch.is_finite() {
             return Err(Error::invalid(

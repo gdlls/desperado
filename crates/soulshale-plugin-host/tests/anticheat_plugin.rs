@@ -431,6 +431,7 @@ mod v2_fakes {
                 version: abi::Str::new(soulshale_protocol::VERSION_ID),
                 brand: abi::Str::new("vanilla"),
                 address: abi::Str::new(""),
+                virtual_host: abi::Str::new(""),
             });
             Ok(())
         }
@@ -605,6 +606,20 @@ mod v2_fakes {
         ) -> soulshale_plugin_host::v2::Result<soulshale_abi::v2::players::PlayTimes> {
             Err(soulshale_plugin_host::v2::Error::unsupported())
         }
+        fn position(
+            &self,
+            _: &soulshale_plugin_host::v2::Caller<'_>,
+            _: soulshale_abi::Uuid,
+        ) -> soulshale_plugin_host::v2::Result<soulshale_abi::v2::players::PlayerPosition> {
+            Err(soulshale_plugin_host::v2::Error::unsupported())
+        }
+        fn positions(
+            &self,
+            _: &soulshale_plugin_host::v2::Caller<'_>,
+            _: &mut dyn FnMut(&soulshale_abi::v2::players::PlayerPosition),
+        ) -> soulshale_plugin_host::v2::Result<()> {
+            Err(soulshale_plugin_host::v2::Error::unsupported())
+        }
     }
     soulshale_plugin_host::unsupported!(
         soulshale_abi::soulshale_scheduler,
@@ -621,6 +636,23 @@ mod v2_fakes {
         FakeServer
     );
     impl v2::ServerGlobal for FakeServer {
+        fn set_max_players(&self, _: &v2::Caller<'_>, _: i32) -> v2::Result<()> {
+            Err(v2::Error::unsupported())
+        }
+        fn set_pause_when_empty(&self, _: &v2::Caller<'_>, _: i32) -> v2::Result<()> {
+            Err(v2::Error::unsupported())
+        }
+        fn set_respawn_world(
+            &self,
+            _: &v2::Caller<'_>,
+            _: soulshale_abi::v2::WorldHandle,
+        ) -> v2::Result<()> {
+            Err(v2::Error::unsupported())
+        }
+        fn update_resources(&self, _: &v2::Caller<'_>) -> v2::Result<()> {
+            Err(v2::Error::unsupported())
+        }
+
         fn broadcast(&self, _: &v2::Caller<'_>, _: Text<'_>) -> v2::Result<()> {
             Ok(())
         }
@@ -980,6 +1012,10 @@ mod v2_fakes {
     );
     impl v2::InventoriesWrite for FakeWorld {}
     impl v2::PlayersRead for FakeWorld {
+        fn sent_chunks(&self, _: Uuid, _: &mut dyn FnMut(&i64)) -> v2::Result<()> {
+            Err(v2::Error::unsupported())
+        }
+
         fn cooldown(&self, _: Uuid, _: &str) -> v2::Result<i32> {
             Err(v2::Error::unsupported())
         }
@@ -1076,6 +1112,24 @@ mod v2_world_fakes {
     use super::FakeWorld;
 
     impl v2::WorldsRead for FakeWorld {
+        fn prop(
+            &self,
+            _: soulshale_abi::v2::WorldHandle,
+            _: u32,
+        ) -> v2::Result<soulshale_abi::v2::Value> {
+            Err(v2::Error::unsupported())
+        }
+
+        fn plugin_data(
+            &self,
+            _: soulshale_abi::v2::WorldHandle,
+            _: u32,
+            _: i32,
+            _: i32,
+        ) -> v2::Result<Vec<u8>> {
+            Err(v2::Error::unsupported())
+        }
+
         fn game_time(&self, _: WorldHandle) -> Result<i64> {
             Ok(0)
         }

@@ -524,7 +524,7 @@ fn entity_data(entity: &EntityRef<'_>, entities: &Entities, all: bool) -> Option
             data_id::ITEM_ENTITY_ITEM,
             serializer::ITEM_STACK,
             |o| {
-                data.stack.encode(o);
+                entities.item_obfuscation.apply(&data.stack).encode(o);
             },
         );
     }
@@ -843,9 +843,13 @@ fn equipment(entity: &EntityRef<'_>, entities: &Entities) -> Option<SetEquipment
         });
     }
     let player = entities.player(entity.id())?;
+    let hide = entities.item_obfuscation;
     let slots: Vec<(u8, ItemStack)> = EQUIPMENT_SLOTS
         .iter()
-        .map(|&slot| (slot.ordinal(), player.inventory.equipment(slot).clone()))
+        .map(|&slot| {
+            let stack = hide.apply(player.inventory.equipment(slot)).into_owned();
+            (slot.ordinal(), stack)
+        })
         .filter(|(_, stack)| !stack.is_empty())
         .collect();
     (!slots.is_empty()).then(|| SetEquipment {

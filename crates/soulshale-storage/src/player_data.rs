@@ -266,7 +266,7 @@ impl PlayerDataStore {
             writer.flush();
         }
         let path = self.json_path(kind, uuid);
-        let bytes = match std::fs::read(&path) {
+        let bytes = match files::read_limited(&path, files::MAX_FILE) {
             Ok(bytes) => bytes,
             Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
             Err(e) => return Err(e),
@@ -316,11 +316,12 @@ impl PlayerDataStore {
         let mut data = match files::read_gzip_nbt_or_old(&path) {
             Ok(root) => root.map(PlayerData::from_nbt).unwrap_or_default(),
             Err(e) => {
+                // A change must not replace a file that could not be read with empty data.
                 log::error!(
-                    "Player data {} is damaged, writing it anew: {e}",
+                    "Player data {} cannot be read, the change is not saved: {e}",
                     path.display()
                 );
-                PlayerData::default()
+                return;
             }
         };
         change(&mut data);
@@ -361,8 +362,16 @@ impl PlayerData {
         };
         let pos_list = list(&mut root, "Pos");
         let mut pos = [0.0; 3];
-        for (slot, tag) in pos.iter_mut().zip(&pos_list) {
-            *slot = number(Some(tag)).filter(|v| v.is_finite()).unwrap_or(0.0);
+        // `Entity.load` clamps the position to the world's limits.
+        for ((slot, tag), limit) in
+            pos.iter_mut()
+                .zip(&pos_list)
+                .zip([3.000_051_2E7, 2.0E7, 3.000_051_2E7])
+        {
+            *slot = number(Some(tag))
+                .filter(|v| v.is_finite())
+                .unwrap_or(0.0)
+                .clamp(-limit, limit);
         }
         let rot_list = list(&mut root, "Rotation");
         let mut rotation = [0.0f32; 2];

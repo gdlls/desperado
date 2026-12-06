@@ -16,10 +16,10 @@ use soulshale_world::entity::EntityId;
 use soulshale_world::tracking::{EntityTracker, TrackerInput, TrackerOutput, Viewer};
 
 use crate::blocks::LevelEffects;
+use crate::chunk_packets::ChunkPackets;
 use crate::compute::Compute;
 use crate::global::Global;
 use crate::players::{FanOut, WorldBlocks, WorldPlayers};
-use crate::world_setup::ChunkPackets;
 use crate::world_updates::WorldUpdates;
 use tickets::{place_player_tickets, release_center};
 
@@ -54,6 +54,7 @@ const BETWEEN_TICKS_MARGIN: Duration = Duration::from_millis(2);
 
 mod initial_spawn;
 mod portal_command;
+mod profile;
 mod raids;
 mod tickets;
 mod tracker_overload;
@@ -247,7 +248,7 @@ impl ServerWorld {
                     .drain(..)
                     .map(|(event, pos, affected)| (id, event, pos, affected)),
             );
-            actions.extend(p.survival.world_actions.drain(..).map(|a| (id, a)));
+            actions.extend(p.take_world_actions().map(|a| (id, a)));
         }
         // The players' contact with blocks: trampled farmland, redstone ore stepped on.
         for (id, action) in actions {
@@ -389,8 +390,7 @@ impl ServerWorld {
         self.mobs.fresh_custom_spawners();
     }
 
-    /// The game state of this world, mutably (block changes go through
-    /// [`Level::set_block`]).
+    /// The game state of this world, mutably (block changes go through [`Level::set_block`]).
     pub fn level_mut(&mut self) -> &mut Level {
         &mut self.level
     }
@@ -913,16 +913,8 @@ impl ServerWorld {
             .then(|| self.player_positions());
         self.profiling = ctx.global.diagnostics.profiler.is_active();
         self.mobs.profiling = self.profiling;
-        if self.profiling {
-            let loads = self.level.chunks.sync_loads();
-            self.profile
-                .get_or_insert_with(|| {
-                    Box::new(crate::profiler::WorldProfile::new((
-                        loads.count,
-                        loads.waited,
-                    )))
-                })
-                .begin_tick();
+        if self.profiling || self.level.timings.is_some() {
+            self.begin_profile_tick();
         }
         let started = Instant::now();
         if self.players.recording.wants_start(&self.level.entities) {
@@ -968,6 +960,7 @@ impl ServerWorld {
             lap!(self, Plugins);
         }
         lap!(self, NetworkIn);
+        crate::plugins::chunks::report_saved(self, ctx.global);
         plugins.run_world_tasks(&mut crate::plugins::PluginWorld(self, ctx.global), ctx.tick);
         lap!(self, Plugins);
         self.survival
@@ -1076,11 +1069,11 @@ impl ServerWorld {
             let spawn_point = (self.dimension == "minecraft:overworld")
                 .then(|| soulshale_base::BlockPos::containing(spawn.x, spawn.y, spawn.z));
             // `performance.region-threading`: spawning and random ticks run per tile on the
-            // compute pool; off, both keep Vanilla's serial order.
+            // compute pool; off, or with one phase thread, both keep Vanilla's serial order.
             let compute = ctx.compute;
             let fork = move |n: usize, job: &(dyn Fn(usize) + Sync)| compute.for_each(n, job);
             let region = &self.rules.region_threading;
-            let tiles = region.enabled.then(|| TileRun {
+            let tiles = (region.enabled && compute.phase_threads() > 1).then(|| TileRun {
                 size: i32::from(region.tile_size),
                 min_chunks: soulshale_game::level::tiles::MIN_CHUNKS,
                 fork: &fork,
@@ -1096,7 +1089,7 @@ impl ServerWorld {
                 .spawn(level, ctx.global, spawn_point, tiles.as_ref(), &phases);
             lap!(self, Spawning);
             match &tiles {
-                Some(run) => level.tick_chunks_tiled(&mut self.scratch, run, &phases),
+                Some(run) => level.tick_chunks_tiled(&mut self.scratch, run),
                 None => level.tick_chunks(&mut self.scratch, &phases),
             }
             lap!(self, RandomTicks);
@@ -1183,9 +1176,9 @@ impl ServerWorld {
         // still pending for this tick's tracking and become visible from the next one.
         WorldPlayers::send_chunks(
             &mut self.level.entities,
-            &self
-                .packets
-                .source(&self.level.chunks, &self.level.block_entities),
+            &mut self.packets,
+            (&self.level.chunks, &self.level.block_entities),
+            ctx.compute,
         );
         lap!(self, ChunkSending);
         let mut portals = std::mem::take(&mut self.portal_requests);
@@ -1219,7 +1212,7 @@ impl ServerWorld {
             &self.dimension,
         );
         // Where the players are, for the projectiles of the other worlds' next tick.
-        soulshale_game::presence::publish(&self.level.entities, ctx.tick);
+        soulshale_game::presence::publish(&self.level.entities, self.id.0, ctx.tick);
         self.mobs.tick_player_items(
             &mut self.level,
             &mut self.survival,
@@ -1252,10 +1245,10 @@ impl ServerWorld {
         );
         self.effects.flush(&self.level.entities);
         crate::scoreboard::flush(ctx.global);
-        // Joins whose spawn chunks became full in this tick are placed now, not at the start of
-        // the next one (Vanilla places them between ticks).
+        // Joins whose spawn chunks became full this tick are placed now (Vanilla: between ticks).
         self.expire_prepared_spawns(ctx.tick);
         self.place_ready_spawns(ctx.global);
+        crate::blocklog::tick_world(self, ctx.global);
         // One write per connection and tick.
         for (_, player) in self.level.entities.players.iter() {
             player.connection.sink.flush();
@@ -1269,7 +1262,7 @@ impl ServerWorld {
             self.rule_simulation_distance,
             overload::Limited {
                 paths: self.rules.mobs.path_nodes_per_tick > 0,
-                loads: self.rules.chunks.max_load_rate.get().is_some(),
+                loads: true,
             },
         ) {
             self.apply_relief(&change, ctx.global);
@@ -1294,22 +1287,6 @@ impl ServerWorld {
         self.between_until = Duration::from_nanos(left)
             .checked_sub(BETWEEN_TICKS_MARGIN)
             .map(|rest| Instant::now() + rest);
-    }
-
-    /// Takes what this world measured for the last profile (`/soulshale profile`), with its
-    /// dimension name.
-    pub(crate) fn take_profile(&mut self) -> Option<(String, crate::profiler::WorldProfile)> {
-        let mut profile = *self.profile.take()?;
-        if let Some(entities) = self.mobs.take_entity_profile() {
-            profile.entities = entities;
-        }
-        let loads = self.level.chunks.sync_loads();
-        let (count, waited) = profile.sync_loads_at_start;
-        profile.sync_loads = (
-            loads.count.saturating_sub(count),
-            loads.waited.saturating_sub(waited),
-        );
-        Some((self.dimension.clone(), profile))
     }
 
     /// The night skip of `ServerLevel.tick`: enough players slept long enough. They wake,
@@ -1609,9 +1586,9 @@ impl ServerWorld {
         }
     }
 
-    /// Frees what this world can build again (`performance.memory.release-when-empty`).
-    pub(crate) fn release_memory(&mut self) {
-        self.level.chunks.release_memory();
+    /// Frees what this world can build again (`release-when-empty`), the generator unless kept.
+    pub(crate) fn release_memory(&mut self, keep_generator: bool) {
+        self.level.chunks.release_memory(keep_generator);
         self.packets.release_memory();
         let entities = &mut self.level.entities;
         entities.store.shrink_to_fit();
@@ -1625,7 +1602,7 @@ impl ServerWorld {
         entities.stuck_arrows.shrink_to_fit();
         self.tracker.release_memory();
         self.entity_updates.release_memory();
-        self.memory_released = true;
+        self.memory_released = !keep_generator;
     }
 
     /// Runs `then` once the running save round of this world is committed.

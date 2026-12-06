@@ -562,6 +562,13 @@ impl Registries for InstalledRegistries {
             .and_then(|i| i.info.tags.get(registry))
             .is_some_and(|t| t.contains(tag))
     }
+
+    fn has_entry(&self, registry: &str, name: &str) -> bool {
+        INSTALLED
+            .get()
+            .and_then(|i| i.ids.get(registry))
+            .is_some_and(|ids| ids.contains_key(name))
+    }
 }
 
 impl crate::components_nbt::RegistryNames for InstalledRegistries {

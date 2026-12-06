@@ -700,7 +700,7 @@ impl Raids {
         difficulty: Difficulty,
     ) -> Option<(i32, bool)> {
         let p = ents.player(player)?;
-        if p.game_mode == soulshale_config::GameMode::Spectator || !raids_rule || !can_start {
+        if p.unseen() || !raids_rule || !can_start {
             return None;
         }
         let posses = ents.poi.in_range(

@@ -591,15 +591,15 @@ fn output(
             for drop in drops.iter().filter(|d| !d.is_empty()) {
                 for player in &players {
                     let stack = drop.clone();
-                    let added = match player.entity {
-                        Some(id) => {
-                            let Some(p) = env.level.entities.player_mut(id) else {
+                    let added = match env.target_level(player) {
+                        Some((level, id)) => {
+                            let Some(p) = level.entities.player_mut(id) else {
                                 continue;
                             };
                             let infinite = p.game_mode == soulshale_config::GameMode::Creative;
                             let mut s = stack;
                             let added = p.inventory.add(None, &mut s, infinite);
-                            send_inventory(&mut env.level.entities, id);
+                            send_inventory(&mut level.entities, id);
                             added
                         }
                         None => {

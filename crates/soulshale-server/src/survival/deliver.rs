@@ -16,6 +16,7 @@ use soulshale_game::player::PacketSink;
 use soulshale_game::survival::Effect;
 use soulshale_game::survival::rules::Rule;
 use soulshale_protocol::tap::BatchMark;
+use soulshale_world::entity::EntityId;
 use std::sync::Arc;
 
 impl WorldSurvival {
@@ -38,6 +39,7 @@ impl WorldSurvival {
                     sent_radius: 0,
                 },
                 pos,
+                sees: player.connection.chunks.vanish.sees,
             });
         }
         self.grid.retain(|_, list| !list.is_empty());
@@ -107,6 +109,7 @@ impl WorldSurvival {
                         pos,
                         chunk: chunk_of(pos),
                         own_row,
+                        hidden: hidden_player(entities, Some(*entity)),
                     };
                     (reach, packet)
                 }
@@ -120,6 +123,7 @@ impl WorldSurvival {
                         pos: *pos,
                         range: *range,
                         except: *except,
+                        hidden: hidden_player(entities, *except),
                     };
                     (reach, packet)
                 }
@@ -209,6 +213,7 @@ impl WorldSurvival {
                         pos,
                         chunk,
                         own_row,
+                        hidden,
                     } => {
                         near_rows(grid, receivers.len(), pos, player_range, &mut near);
                         for &row in &near {
@@ -218,11 +223,12 @@ impl WorldSurvival {
                             let Some(&Receiver {
                                 view,
                                 pos: Some(at),
+                                sees,
                             }) = receivers.get(row as usize)
                             else {
                                 continue;
                             };
-                            if view.entity == entity {
+                            if view.entity == entity || hidden && !sees {
                                 continue;
                             }
                             let d = at - pos;
@@ -236,7 +242,12 @@ impl WorldSurvival {
                             add(row, frame);
                         }
                     }
-                    Reach::Nearby { pos, range, except } => {
+                    Reach::Nearby {
+                        pos,
+                        range,
+                        except,
+                        hidden,
+                    } => {
                         near_rows(grid, receivers.len(), pos, range, &mut near);
                         for &row in &near {
                             if !rows.contains(&(row as usize)) {
@@ -245,11 +256,12 @@ impl WorldSurvival {
                             let Some(&Receiver {
                                 view,
                                 pos: Some(at),
+                                sees,
                             }) = receivers.get(row as usize)
                             else {
                                 continue;
                             };
-                            if Some(view.entity) == except {
+                            if Some(view.entity) == except || hidden && !sees {
                                 continue;
                             }
                             let d = at - pos;
@@ -295,17 +307,19 @@ impl WorldSurvival {
                     let pos = source.pos();
                     let chunk = chunk_of(pos);
                     let range = f64::from(self.player_range);
+                    let hidden = hidden_player(entities, Some(*entity));
                     near_rows(&self.grid, self.receivers.len(), pos, range, &mut receivers);
                     out.packet(packet);
                     for &row in &receivers {
                         let Some(&Receiver {
                             view,
                             pos: Some(at),
+                            sees,
                         }) = self.receivers.get(row as usize)
                         else {
                             continue;
                         };
-                        if view.entity == *entity {
+                        if view.entity == *entity || hidden && !sees {
                             continue;
                         }
                         let d = at - pos;
@@ -331,15 +345,17 @@ impl WorldSurvival {
                         &mut receivers,
                     );
                     out.packet(packet);
+                    let hidden = hidden_player(entities, *except);
                     for &row in &receivers {
                         let Some(&Receiver {
                             view,
                             pos: Some(at),
+                            sees,
                         }) = self.receivers.get(row as usize)
                         else {
                             continue;
                         };
-                        if Some(view.entity) == *except {
+                        if Some(view.entity) == *except || hidden && !sees {
                             continue;
                         }
                         let d = at - *pos;
@@ -423,6 +439,14 @@ fn near_rows(
     }
 }
 
+/// Whether `entity` is a vanished player: what it causes reaches only the players that see
+/// vanished players.
+fn hidden_player(entities: &Entities, entity: Option<EntityId>) -> bool {
+    entity
+        .and_then(|e| entities.player(e))
+        .is_some_and(soulshale_game::player::PlayerData::vanished)
+}
+
 /// Effects of a command, delivered by looking at all players of the world.
 /// `random` is the level random.
 pub(super) fn deliver_simple(
@@ -444,7 +468,11 @@ pub(super) fn deliver_simple(
                     continue;
                 };
                 let chunk = chunk_of(source.pos());
+                let hidden = hidden_player(entities, Some(*entity));
                 for (id, p) in entities.players.iter() {
+                    if id != *entity && hidden && !p.connection.chunks.vanish.sees {
+                        continue;
+                    }
                     let sees = soulshale_world::tracking::Viewer {
                         entity: id,
                         view_center: p.chunk_view.center,
@@ -463,8 +491,9 @@ pub(super) fn deliver_simple(
                 except,
                 packet,
             } => {
+                let hidden = hidden_player(entities, *except);
                 for (id, p) in entities.players.iter() {
-                    if Some(id) == *except {
+                    if Some(id) == *except || hidden && !p.connection.chunks.vanish.sees {
                         continue;
                     }
                     if let Some(e) = entities.store.get(id) {

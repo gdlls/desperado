@@ -107,7 +107,7 @@ impl Data {
             rotation: rotation_by_id(data.rotation),
             ignore_entities: data.ignore_entities,
             status: Status::by_id(data.status),
-            error_message: data.error_message,
+            error_message: data.error_message.and_then(|m| m.component()),
         }
     }
 

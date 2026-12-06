@@ -5,9 +5,9 @@
 use std::sync::Arc;
 
 use soulshale_abi::v2::players::{
-    BlockChange, ClientInfo, EquipmentItem, ParticleSpec, PlayTimes, PlayerInfo, PlayerState,
-    ResourcePackSpec, SignSpec, SoundSpec, TitleSpec, client_edition, client_flag, input_key,
-    player_flag, sound_source,
+    BlockChange, ClientInfo, EquipmentItem, ParticleSpec, PlayTimes, PlayerInfo, PlayerPosition,
+    PlayerState, ResourcePackSpec, SignSpec, SoundSpec, TitleSpec, client_edition, client_flag,
+    input_key, player_flag, position_flag, sound_source,
 };
 use soulshale_abi::v2::{
     Aabb, BlockPos as AbiPos, ItemStack as Handle, Location, Str, Uuid as AbiUuid, Vec3 as AbiVec3,
@@ -72,7 +72,57 @@ fn source(source: u32) -> Result<u8> {
         .ok_or_else(|| Error::invalid("unknown sound source"))
 }
 
+/// A player's position record from what its world published; `None` before it is in a world.
+fn position_of(
+    global: &Global,
+    player: Uuid,
+    world: crate::world::WorldId,
+    presence: &soulshale_game::presence::Presence,
+) -> Option<PlayerPosition> {
+    let p = presence.latest()?;
+    let v = |v: Vec3| AbiVec3 {
+        x: v.x,
+        y: v.y,
+        z: v.z,
+    };
+    Some(PlayerPosition {
+        size: soulshale_abi::size_of::<PlayerPosition>(),
+        player: AbiUuid::from_u128(player.0),
+        world: super::owners::handle_of(global, u32::from(world.0))?,
+        pos: v(p.pos),
+        eye: v(p.eye),
+        yaw: p.rot.0,
+        pitch: p.rot.1,
+        flags: if p.alive { position_flag::ALIVE } else { 0 }
+            | if p.spectator {
+                position_flag::SPECTATOR
+            } else {
+                0
+            },
+    })
+}
+
 impl PlayersGlobal for Services {
+    fn position(&self, _caller: &Caller<'_>, player: AbiUuid) -> Result<PlayerPosition> {
+        let global = self.live()?;
+        let uuid = Uuid(player.to_u128());
+        global
+            .players
+            .presence(uuid)
+            .and_then(|(world, presence)| position_of(&global, uuid, world, &presence))
+            .ok_or_else(|| Error::not_found("the player is not online in a world"))
+    }
+
+    fn positions(&self, _caller: &Caller<'_>, out: &mut dyn FnMut(&PlayerPosition)) -> Result<()> {
+        let global = self.live()?;
+        for (uuid, world, presence) in global.players.presences() {
+            if let Some(p) = position_of(&global, uuid, world, &presence) {
+                out(&p);
+            }
+        }
+        Ok(())
+    }
+
     fn online(&self, _caller: &Caller<'_>, out: &mut dyn FnMut(&AbiUuid)) -> Result<()> {
         for p in self.live()?.players.snapshot() {
             out(&AbiUuid::from_u128(p.uuid.0));
@@ -144,6 +194,7 @@ impl PlayersGlobal for Services {
             version: Str::new(""),
             brand: Str::new(""),
             address: Str::new(""),
+            virtual_host: Str::new(""),
         };
         if protocol != own {
             info.flags |= client_flag::TRANSLATED;
@@ -166,6 +217,13 @@ impl PlayersGlobal for Services {
         info.version = Str::new(&version);
         info.brand = Str::new(&brand);
         info.address = Str::new(&entry.ip);
+        let host = entry
+            .details
+            .as_ref()
+            .and_then(|d| d.virtual_host())
+            .unwrap_or_default()
+            .to_owned();
+        info.virtual_host = Str::new(&host);
         out(&info);
         Ok(())
     }
@@ -564,22 +622,29 @@ pub(super) fn state(w: &impl ReadWorld, player: AbiUuid) -> Result<PlayerState> 
         state.fall_distance = p.survival.fall_distance;
         state.attack_strength =
             soulshale_game::mob::attack::attack_strength_scale(entities, id, 0.5);
-        let keys = p.connection.vehicle.input;
-        for (on, bit) in [
-            (keys.forward, input_key::FORWARD),
-            (keys.backward, input_key::BACKWARD),
-            (keys.left, input_key::LEFT),
-            (keys.right, input_key::RIGHT),
-            (keys.jump, input_key::JUMP),
-            (keys.shift, input_key::SHIFT),
-            (keys.sprint, input_key::SPRINT),
-        ] {
-            if on {
-                state.input |= bit;
-            }
-        }
+        state.input = input_bits(p.connection.vehicle.input);
+    } else if let Some(lent) = w.lent_attributes(player.to_u128()) {
+        // The acting player, its data out of the level while its packets are handled: its
+        // keys come with the hook (anti-cheats read them in its move events).
+        state.input = input_bits(lent.input);
     }
     Ok(state)
+}
+
+/// A player's movement keys as `input_key` bits.
+fn input_bits(keys: soulshale_protocol::packets::play::serverbound::Input) -> u32 {
+    [
+        (keys.forward, input_key::FORWARD),
+        (keys.backward, input_key::BACKWARD),
+        (keys.left, input_key::LEFT),
+        (keys.right, input_key::RIGHT),
+        (keys.jump, input_key::JUMP),
+        (keys.shift, input_key::SHIFT),
+        (keys.sprint, input_key::SPRINT),
+    ]
+    .into_iter()
+    .filter(|&(on, _)| on)
+    .fold(0, |bits, (_, bit)| bits | bit)
 }
 
 /// A statistic of a player by its criterion name (`minecraft.mined:minecraft.stone`).
@@ -731,6 +796,19 @@ pub(super) fn advancement_done(
     Ok(p.advancements.is_done(index))
 }
 
+/// The chunks a player of this world has on its client, as `x & 0xffffffff | z << 32` keys.
+fn sent_chunks(w: &impl ReadWorld, player: u128, out: &mut dyn FnMut(&i64)) -> Result<()> {
+    let entities = w.entities()?;
+    let p = entities
+        .player_by_uuid(player)
+        .and_then(|id| entities.player(id))
+        .ok_or_else(|| Error::not_found("no such player in this world"))?;
+    p.connection.chunks.for_each_sent(|pos| {
+        out(&(i64::from(pos.x) & 0xffff_ffff | i64::from(pos.z) << 32));
+    });
+    Ok(())
+}
+
 macro_rules! players_read {
     ($ty:ty) => {
         impl PlayersRead for $ty {
@@ -748,6 +826,10 @@ macro_rules! players_read {
 
             fn cooldown(&self, player: AbiUuid, group: &str) -> Result<i32> {
                 super::player_views::cooldown(self, player.to_u128(), group)
+            }
+
+            fn sent_chunks(&self, player: AbiUuid, out: &mut dyn FnMut(&i64)) -> Result<()> {
+                sent_chunks(self, player.to_u128(), out)
             }
         }
     };
@@ -807,7 +889,8 @@ impl PlayersWrite for PluginWorld<'_> {
             .and_then(|id| entities.player(id))
             .map(|p| p.profile.name.clone())
             .ok_or_else(|| Error::not_found("no such player in this world"))?;
-        crate::chat::plugin_chat(self.1, &name, uuid, text);
+        let global = self.1;
+        crate::chat::plugin_chat(global, self, &name, uuid, text);
         Ok(())
     }
 

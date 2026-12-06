@@ -602,7 +602,9 @@ impl EventKind for InventoryDrag {
     type Event<'a> = DragEvent<'a>;
 }
 
-///  A player's menu closed (`MenuEvent`).
+///  A player's menu closed (`MenuEvent`). Since 2.11
+///  also when the player closes its own inventory (container 0,
+///  `minecraft:inventory`, flag `CLIENT`).
 #[derive(Debug)]
 pub enum InventoryClose {}
 
@@ -1130,6 +1132,18 @@ pub enum WorldPregenFinish {}
 impl EventKind for WorldPregenFinish {
     const KIND: u32 = abi::events::event::WORLD_PREGEN_FINISH;
     type Event<'a> = PregenEvent<'a>;
+}
+
+///  Since 2.12. Chunks of a world were handed to storage with changed blocks
+///  (`ChunksSavedEvent`): autosave, `/save-all`,
+///  unloading; batched, once per tick for the chunks since the last. For maps and
+///  indexes that follow the world's changes. Runs on the world's owner.
+#[derive(Debug)]
+pub enum ChunksSaved {}
+
+impl EventKind for ChunksSaved {
+    const KIND: u32 = abi::events::event::CHUNKS_SAVED;
+    type Event<'a> = ChunksSavedEvent<'a>;
 }
 
 ///  Since 2.7. A raid is about to start (`RaidEvent`); cancellable.

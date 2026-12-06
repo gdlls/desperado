@@ -128,6 +128,8 @@ pub struct Budget {
     release_round: AtomicU64,
     /// Wake threads that sleep until work comes, so they reach their idle point.
     idle_wakers: Mutex<Vec<Box<dyn Fn() + Send + Sync>>>,
+    /// Idle releases keep what is slow to build or read again ([`Budget::keep_rebuildable`]).
+    keep_rebuildable: AtomicBool,
 }
 
 thread_local! {
@@ -163,7 +165,21 @@ impl Budget {
             thread_release: OnceLock::new(),
             release_round: AtomicU64::new(0),
             idle_wakers: Mutex::new(Vec::new()),
+            keep_rebuildable: AtomicBool::new(false),
         }
+    }
+
+    /// Weak hardware: the releases of an empty server keep what is slow to build or read again
+    /// there: the world generators (seconds of a slow core at the next join) and the program's
+    /// pages (read back at random from slow storage such as SD cards; the system still
+    /// reclaims them when it needs the memory).
+    pub fn keep_rebuildable(&self) {
+        self.keep_rebuildable.store(true, Ordering::Relaxed);
+    }
+
+    /// Whether [`Budget::keep_rebuildable`] is on.
+    pub fn keeps_rebuildable(&self) -> bool {
+        self.keep_rebuildable.load(Ordering::Relaxed)
     }
 
     /// The limits.
@@ -262,7 +278,9 @@ impl Budget {
     /// again when they are used, so this is not for a busy server.
     pub fn release_idle_memory(&self) {
         self.release_memory();
-        page_out_program();
+        if !self.keeps_rebuildable() {
+            page_out_program();
+        }
     }
 
     /// A tick starts.

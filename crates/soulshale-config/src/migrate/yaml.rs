@@ -230,3 +230,224 @@ impl Yaml {
         }
     }
 }
+
+/// What makes a Bukkit, Spigot or Paper file no valid YAML (#721): its line (from 1) and the
+/// problem.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct YamlError {
+    /// The line, from 1.
+    pub line: usize,
+    /// What is wrong.
+    pub problem: &'static str,
+}
+
+impl std::fmt::Display for YamlError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "line {}: {}", self.line, self.problem)
+    }
+}
+
+/// Where a line is in the document, for [`yaml_error`].
+#[derive(Default)]
+struct Check {
+    /// Lines deeper than this column are not checked (block scalars, quoted values over
+    /// several lines, anchors and tags).
+    skip_deeper: Option<usize>,
+    /// A plain value of a node at this column may go on on deeper lines.
+    scalar_of: Option<usize>,
+    /// A key at this column has no value on its line: a deeper line starts it.
+    block_of: Option<usize>,
+    /// A flow list or map is open: the line it opened on and its depth.
+    flow: Option<(usize, i32)>,
+}
+
+/// The first error of `text` that makes it no valid YAML, as far as the block style Bukkit,
+/// Spigot and Paper write goes: a tab in the indentation, a `key: value` inside the plain value
+/// of the line above, a line that is neither `key: value`, `- item` nor the value of the key
+/// above, and a flow list or map (`[`, `{`) that is not closed. What it does not follow
+/// (block scalars, quoted values over several lines, anchors, tags, explicit keys) is skipped,
+/// so `None` means "no error found".
+pub fn yaml_error(text: &str) -> Option<YamlError> {
+    let mut check = Check::default();
+    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
+    for (n, raw) in text.lines().enumerate() {
+        let line = n + 1;
+        if let Some((_, depth)) = &mut check.flow {
+            *depth += flow_depth(raw);
+            if *depth <= 0 {
+                check.flow = None;
+            }
+            continue;
+        }
+        let raw = raw.trim_end();
+        let spaces = raw.len() - raw.trim_start_matches(' ').len();
+        let content = raw.trim_start_matches([' ', '\t']);
+        if content.is_empty() || check.skip_deeper.is_some_and(|k| spaces > k) {
+            continue;
+        }
+        check.skip_deeper = None;
+        if content.starts_with('#')
+            || content.starts_with('%')
+            || content == "---"
+            || content == "..."
+        {
+            continue;
+        }
+        let problem = |problem| Some(YamlError { line, problem });
+        if raw.len() - content.len() != spaces {
+            return problem("a tab in the indentation (YAML indents with spaces only)");
+        }
+        if let Some(k) = check.scalar_of
+            && spaces > k
+        {
+            let plain = content.find(" #").map_or(content, |at| &content[..at]);
+            if key_value(plain).is_some() {
+                return problem(
+                    "a `key: value` inside the value of the line above (mapping values are not \
+                     allowed here)",
+                );
+            }
+            continue;
+        }
+        check.scalar_of = None;
+        let opened = check.block_of.take().is_some_and(|k| spaces > k);
+        if let Err(p) = check.node(content, spaces, opened, line) {
+            return problem(p);
+        }
+    }
+    check.flow.map(|(line, _)| YamlError {
+        line,
+        problem: "a flow list or map (`[` or `{`) that is never closed",
+    })
+}
+
+impl Check {
+    /// Checks the node `content` of a line indented by `spaces`; `opened`: it is the value of
+    /// the key above.
+    fn node(
+        &mut self,
+        content: &str,
+        spaces: usize,
+        opened: bool,
+        line: usize,
+    ) -> Result<(), &'static str> {
+        let mut rest = content;
+        let mut column = spaces;
+        let mut item = false;
+        while rest == "-" || rest.starts_with("- ") {
+            item = true;
+            let after = rest[1..].trim_start_matches(' ');
+            column += rest.len() - after.len();
+            rest = after;
+        }
+        if rest.is_empty() || rest.starts_with('#') {
+            self.block_of = Some(spaces);
+            return Ok(());
+        }
+        if rest.starts_with(['?', '&', '*', '!', '|', '>']) {
+            self.skip_deeper = Some(spaces);
+            return Ok(());
+        }
+        if !rest.starts_with(['[', '{'])
+            && let Some(value) = key_value(rest)
+        {
+            let value = value.trim();
+            if value.is_empty() || value.starts_with('#') {
+                self.block_of = Some(column);
+                return Ok(());
+            }
+            return self.value(value, column, line);
+        }
+        if !item && !opened && !rest.starts_with(['[', '{']) {
+            return Err(
+                "neither `key: value`, `- item` nor the value of the key above (could \
+                        not find the expected ':')",
+            );
+        }
+        // A scalar of its own: an item's, or the value of the key above (which goes on below it).
+        let parent = if item {
+            spaces
+        } else {
+            spaces.saturating_sub(1)
+        };
+        self.value(rest, parent, line)
+    }
+
+    /// The value `value` of a node at `column`.
+    fn value(&mut self, value: &str, column: usize, line: usize) -> Result<(), &'static str> {
+        if value.starts_with(['|', '>', '&', '*', '!']) {
+            self.skip_deeper = Some(column);
+        } else if let Some(quote) = value.chars().next().filter(|c| *c == '"' || *c == '\'') {
+            if closing_quote(&value[1..], quote).is_none() {
+                self.skip_deeper = Some(column);
+            }
+        } else if value.starts_with(['[', '{']) {
+            let depth = flow_depth(value);
+            if depth < 0 {
+                return Err("a `]` or `}` without its `[` or `{`");
+            }
+            if depth > 0 {
+                self.flow = Some((line, depth));
+            }
+        } else {
+            self.scalar_of = Some(column);
+        }
+        Ok(())
+    }
+}
+
+/// The value after the `key:` of `text` (a plain or quoted key); `None` when it is no key.
+fn key_value(text: &str) -> Option<&str> {
+    if let Some(quote) = text.chars().next().filter(|c| *c == '"' || *c == '\'') {
+        let end = closing_quote(&text[1..], quote)? + 1;
+        let rest = text[end + 1..].trim_start_matches(' ').strip_prefix(':')?;
+        return (rest.is_empty() || rest.starts_with([' ', '\t'])).then_some(rest);
+    }
+    if let Some(at) = text.find(": ").or_else(|| text.find(":\t")) {
+        return Some(&text[at + 1..]);
+    }
+    text.ends_with(':').then_some("")
+}
+
+/// Where the quote `quote` that closes a quoted scalar is in `text` (after the opening one).
+fn closing_quote(text: &str, quote: char) -> Option<usize> {
+    let mut chars = text.char_indices().peekable();
+    while let Some((at, c)) = chars.next() {
+        if quote == '"' && c == '\\' {
+            chars.next();
+        } else if c == quote {
+            if quote == '\'' && chars.peek().is_some_and(|(_, c)| *c == '\'') {
+                chars.next();
+            } else {
+                return Some(at);
+            }
+        }
+    }
+    None
+}
+
+/// How many flow lists and maps `text` opens (negative: closes), outside quotes and comments.
+fn flow_depth(text: &str) -> i32 {
+    let mut depth = 0;
+    let mut quote = None;
+    let mut chars = text.chars().peekable();
+    let mut after_space = true;
+    while let Some(c) = chars.next() {
+        match (quote, c) {
+            (Some('"'), '\\') => {
+                chars.next();
+            }
+            (Some('\''), '\'') if chars.peek() == Some(&'\'') => {
+                chars.next();
+            }
+            (Some(q), c) if c == q => quote = None,
+            (None, '"' | '\'') => quote = Some(c),
+            (None, '#') if after_space => break,
+            (None, '[' | '{') => depth += 1,
+            (None, ']' | '}') => depth -= 1,
+            _ => {}
+        }
+        after_space = c == ' ' || c == '\t';
+    }
+    depth
+}

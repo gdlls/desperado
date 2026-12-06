@@ -15,10 +15,18 @@ use soulshale_base::Vec3;
 pub struct RemotePlayer {
     /// `getEyePosition()`.
     pub eye: Vec3,
+    /// `position()` (feet).
+    pub pos: Vec3,
+    /// `getYRot()` and `getXRot()` in degrees.
+    pub rot: (f32, f32),
     /// `isAlive()`.
     pub alive: bool,
     /// `isSpectator()`.
     pub spectator: bool,
+    /// The world the player is in (the server's world number).
+    pub world: u16,
+    /// Whether the player is vanished and sees vanished players (`/soulshale vanish`).
+    pub vanish: crate::player::chunks::Vanish,
 }
 
 /// What a player's world last published of it ([`Presence::publish`]).
@@ -43,6 +51,11 @@ impl Presence {
             s.tick = tick;
         }
         s.now = Some(player);
+    }
+
+    /// The player as its world published it last.
+    pub fn latest(&self) -> Option<RemotePlayer> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner).now
     }
 
     /// The player as published before server tick `tick`.
@@ -88,20 +101,25 @@ impl Elsewhere {
     }
 }
 
-/// Publishes where every player of the world is at the end of server tick `tick`.
-pub fn publish(entities: &crate::entities::Entities, tick: u64) {
+/// Publishes where every player of world `world` is at the end of server tick `tick`.
+pub fn publish(entities: &crate::entities::Entities, world: u16, tick: u64) {
     for (id, p) in entities.players.iter() {
         let Some(e) = entities.store.get(id) else {
             continue;
         };
         let pos = e.pos();
+        let rot = e.rot();
         let eye = crate::player::player_eye_height(entities, id);
         p.connection.presence.publish(
             tick,
             RemotePlayer {
                 eye: Vec3::new(pos.x, pos.y + eye, pos.z),
+                pos,
+                rot: (rot.y_rot, rot.x_rot),
                 alive: !p.survival.is_dead_or_dying(),
                 spectator: p.game_mode == soulshale_config::GameMode::Spectator,
+                world,
+                vanish: p.connection.chunks.vanish,
             },
         );
     }
@@ -118,13 +136,18 @@ mod tests {
         let p = Presence::default();
         let at = |x: f64| RemotePlayer {
             eye: Vec3::new(x, 0.0, 0.0),
+            pos: Vec3::new(x, 0.0, 0.0),
+            rot: (0.0, 0.0),
             alive: true,
             spectator: false,
+            world: 0,
+            vanish: crate::player::chunks::Vanish::default(),
         };
         p.publish(4, at(4.0));
         assert_eq!(p.read(5), Some(at(4.0)));
         p.publish(5, at(5.0));
         assert_eq!(p.read(5), Some(at(4.0)));
         assert_eq!(p.read(6), Some(at(5.0)));
+        assert_eq!(p.latest(), Some(at(5.0)));
     }
 }

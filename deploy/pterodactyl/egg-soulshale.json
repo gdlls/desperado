@@ -684,7 +684,7 @@
     },
     {
       "name": "Performance: Budget › Memory",
-      "description": "Memory in MiB the server should stay far below; caches are sized from it. 0 = detect: the cgroup memory limit (`memory.max`), none without a container. Range: 0 to 16777216. Empty: the profile's value (paper profile: 0). soulshale.toml: performance.budget.memory.",
+      "description": "Memory in MiB the server should stay far below; caches are sized from it. 0 = detect: the cgroup memory limit (`memory.max`); without one none, on weak hardware the free physical memory (`performance.hardware`). Range: 0 to 16777216. Empty: the profile's value (paper profile: 0). soulshale.toml: performance.budget.memory.",
       "env_variable": "SOULSHALE_PERFORMANCE__BUDGET__MEMORY",
       "default_value": "",
       "user_viewable": true,
@@ -713,6 +713,16 @@
       "field_type": "text"
     },
     {
+      "name": "Performance: Hardware › Fixed Savings",
+      "description": "Fixed savings for small machines (a Raspberry Pi, a small hosting plan), whatever the load and the hardware class: caps the defaults the operator did not set to view distance 8, simulation distance 6, `performance.chunks.max-jobs` 16, `packet-recompression` 0, `performance.mobs.path-nodes-per-tick` 20000, `storage.autosave.tick-budget` 250, `pregen.max-chunks-in-flight` 16 and the activation ranges to three quarters. Lower tick times and memory, but chunks and mobs no longer use spare capacity. `false` changes nothing. default: the profile's value (paper profile: false). soulshale.toml: performance.hardware.fixed-savings.",
+      "env_variable": "SOULSHALE_PERFORMANCE__HARDWARE__FIXED_SAVINGS",
+      "default_value": "default",
+      "user_viewable": true,
+      "user_editable": true,
+      "rules": "nullable|string|in:default,true,false",
+      "field_type": "text"
+    },
+    {
       "name": "Performance: Memory › Release When Empty",
       "description": "Seconds without players after which the server frees what it can build again: the tables of the world generators, structure templates and caches (the first time 2 seconds after the start if nobody joined). What a join needs (the advancements, the spawn world's generator) is built again in the background right after the start's release and when a client pings the server list (then kept for 5 minutes after the last ping); the rest when a player logs in (new chunks then start a moment later, chunks from disk do not wait). In-game behaviour does not change; disabled keeps everything in memory. Range: 1 to 86400. Also accepts disabled. Empty: the profile's value (paper profile: 60). soulshale.toml: performance.memory.release-when-empty.",
       "env_variable": "SOULSHALE_PERFORMANCE__MEMORY__RELEASE_WHEN_EMPTY",
@@ -720,6 +730,26 @@
       "user_viewable": true,
       "user_editable": true,
       "rules": "nullable|string|regex:/^(?!disabled[0-9])(disabled)?[0-9]*$/",
+      "field_type": "text"
+    },
+    {
+      "name": "Performance: Sleep › After",
+      "description": "Seconds without players after which the server sleeps (default 30 minutes); disabled never. Only a server that is paused (`pause-when-empty-seconds` of `server.properties` above 0) sleeps, at the earliest when it pauses, so no game time is lost: a paused server runs no ticks either. It stays awake while RCON, Query or the Bedrock frontend are on, and while plugins are loaded unless `with-plugins` is set. The startup log says whether and when it sleeps. Range: 1 to 86400. Also accepts disabled. Empty: the profile's value (paper profile: 1800). soulshale.toml: performance.sleep.after.",
+      "env_variable": "SOULSHALE_PERFORMANCE__SLEEP__AFTER",
+      "default_value": "",
+      "user_viewable": true,
+      "user_editable": true,
+      "rules": "nullable|string|regex:/^(?!disabled[0-9])(disabled)?[0-9]*$/",
+      "field_type": "text"
+    },
+    {
+      "name": "Performance: Sleep › With Plugins",
+      "description": "Sleeps with plugins loaded too: for them a sleep is a stop and the wake a start (they are disabled and enabled again, as in a restart). Plugins that must run while nobody is online (web maps, chat bridges, timed tasks) stop meanwhile. default: the profile's value (paper profile: false). soulshale.toml: performance.sleep.with-plugins.",
+      "env_variable": "SOULSHALE_PERFORMANCE__SLEEP__WITH_PLUGINS",
+      "default_value": "default",
+      "user_viewable": true,
+      "user_editable": true,
+      "rules": "nullable|string|in:default,true,false",
       "field_type": "text"
     },
     {
@@ -750,6 +780,46 @@
       "user_viewable": true,
       "user_editable": true,
       "rules": "nullable|string|in:default,vanilla,alternate-current",
+      "field_type": "text"
+    },
+    {
+      "name": "Performance: Structure Searches › Treasure Maps",
+      "description": "Exploration maps of loot tables and cartographers search their structure; `false` skips the search and the maps stay as when no structure is found. Applies to every world. default: the profile's value (paper profile: true). soulshale.toml: performance.structure-searches.treasure-maps.",
+      "env_variable": "SOULSHALE_PERFORMANCE__STRUCTURE_SEARCHES__TREASURE_MAPS",
+      "default_value": "default",
+      "user_viewable": true,
+      "user_editable": true,
+      "rules": "nullable|string|in:default,true,false",
+      "field_type": "text"
+    },
+    {
+      "name": "Performance: Structure Searches › Trade Maps Find Discovered",
+      "description": "Cartographer maps may lead to structures other maps already lead to, so the search ends at the nearest one instead of searching on (Paper's `find-already-discovered.villager-trade`). Applies to every world. default: the profile's value (paper profile: false). soulshale.toml: performance.structure-searches.trade-maps-find-discovered.",
+      "env_variable": "SOULSHALE_PERFORMANCE__STRUCTURE_SEARCHES__TRADE_MAPS_FIND_DISCOVERED",
+      "default_value": "default",
+      "user_viewable": true,
+      "user_editable": true,
+      "rules": "nullable|string|in:default,true,false",
+      "field_type": "text"
+    },
+    {
+      "name": "Performance: Structure Searches › Loot Maps Find Discovered",
+      "description": "The same for maps of loot tables; \"vanilla\" follows the table's `skip_existing_chunks` (Paper's `find-already-discovered.loot-tables`). Applies to every world. Also accepts vanilla. default: the profile's value (paper profile: vanilla). soulshale.toml: performance.structure-searches.loot-maps-find-discovered.",
+      "env_variable": "SOULSHALE_PERFORMANCE__STRUCTURE_SEARCHES__LOOT_MAPS_FIND_DISCOVERED",
+      "default_value": "default",
+      "user_viewable": true,
+      "user_editable": true,
+      "rules": "nullable|string|in:default,true,false",
+      "field_type": "text"
+    },
+    {
+      "name": "Performance: Structure Searches › Dolphin Treasure Search",
+      "description": "Dolphins fed with fish search the nearest treasure structure; `false` skips it. Applies to every world. default: the profile's value (paper profile: true). soulshale.toml: performance.structure-searches.dolphin-treasure-search.",
+      "env_variable": "SOULSHALE_PERFORMANCE__STRUCTURE_SEARCHES__DOLPHIN_TREASURE_SEARCH",
+      "default_value": "default",
+      "user_viewable": true,
+      "user_editable": true,
+      "rules": "nullable|string|in:default,true,false",
       "field_type": "text"
     },
     {
@@ -903,6 +973,16 @@
       "field_type": "text"
     },
     {
+      "name": "Performance: Chunks › Trim Block Entities",
+      "description": "A chunk whose block entities hold more than 1 MiB of data (signs, shelves or pots with oversized items) goes out without the largest of it, so that the chunk packet stays small enough to send. `false` sends it whole like Vanilla, whose clients cannot read a packet that large and disconnect. Applies to every world. default: the profile's value (paper profile: true). soulshale.toml: performance.chunks.trim-block-entities.",
+      "env_variable": "SOULSHALE_PERFORMANCE__CHUNKS__TRIM_BLOCK_ENTITIES",
+      "default_value": "default",
+      "user_viewable": true,
+      "user_editable": true,
+      "rules": "nullable|string|in:default,true,false",
+      "field_type": "text"
+    },
+    {
       "name": "Performance: Chunks › Min Chunks Per Tick",
       "description": "Chunks per tick a player gets at least while chunks are ready for it, whatever its client asks for. The Vanilla client counts the time its chunks spend on the network as its own work, so behind a slow link it asks for only about a seventh of what the link carries and the view fills that much slower. The server still sends no faster than the connection drains. A slow client gets up to this many chunks per tick to process, as from Vanilla before its first answer. `0` (the `vanilla` and `technical` profiles) sends only what the client asks for. Applies to every world. Range: 0 to 64. Empty: the profile's value (paper profile: 9). soulshale.toml: performance.chunks.min-chunks-per-tick.",
       "env_variable": "SOULSHALE_PERFORMANCE__CHUNKS__MIN_CHUNKS_PER_TICK",
@@ -984,7 +1064,7 @@
     },
     {
       "name": "Performance: Region Threading › Enabled",
-      "description": "Turns the tile region mode on: natural mob spawning and random ticks of a world are worked out per tile (a fixed square of chunks) on several cores. Faster when players are spread out; no gain for a crowd in one place. Deviation: these phases draw their random numbers per tile, so a seeded world differs from Vanilla (same rates), and a player's mob cap can be exceeded by one tick's spawns at a tile border. On in the performance profile; `false` keeps Vanilla's exact serial order at no cost. Applies to every world. default: the profile's value (paper profile: false). soulshale.toml: performance.region-threading.enabled.",
+      "description": "Turns the tile region mode on: natural mob spawning and random ticks of a world are worked out per tile (a fixed square of chunks) on several cores. Faster when players are spread out; no gain for a crowd in one place or on one core, where the world ticks in Vanilla's exact order. Deviation: these phases draw their random numbers per tile, so a seeded world gets other spawn and random tick positions than Vanilla (same rates); each tile fills only its share of a player's room below the mob cap (by the player's spawning chunks in the tile, in lots of 4 mobs), so the cap can be exceeded by one pack per tile with a share instead of one pack, and what a tile's share finds no place for this tick spawns in the next ticks. On in the paper, performance and crowd profiles; `false` (vanilla, technical, spigot) keeps Vanilla's exact serial order at no cost. A `soulshale.toml` that sets the key keeps its value. Applies to every world. default: the profile's value (paper profile: true). soulshale.toml: performance.region-threading.enabled.",
       "env_variable": "SOULSHALE_PERFORMANCE__REGION_THREADING__ENABLED",
       "default_value": "default",
       "user_viewable": true,
@@ -1384,7 +1464,7 @@
     },
     {
       "name": "Performance: Items › Arrow Despawn Ticks",
-      "description": "Ticks an arrow stuck in a block stays before it despawns. Fewer arrow entities on PvP servers and around skeletons. Deviation: arrows vanish earlier than Vanilla's 60 seconds. Applies to every world. Range: 20 to 1200. Empty: the profile's value (paper profile: 1200). soulshale.toml: performance.items.arrow-despawn-ticks.",
+      "description": "Ticks an arrow stuck in a block stays before it despawns. Fewer arrow entities on player-versus-player servers and around skeletons. Deviation: arrows vanish earlier than Vanilla's 60 seconds. Applies to every world. Range: 20 to 1200. Empty: the profile's value (paper profile: 1200). soulshale.toml: performance.items.arrow-despawn-ticks.",
       "env_variable": "SOULSHALE_PERFORMANCE__ITEMS__ARROW_DESPAWN_TICKS",
       "default_value": "",
       "user_viewable": true,
@@ -1553,6 +1633,16 @@
       "field_type": "text"
     },
     {
+      "name": "Performance: Spawning › Skip Out Of Reach",
+      "description": "Skips the natural spawn attempts of a chunk when no player is within the despawn distance of any position they can reach (players flying high above the terrain): nearly all such attempts fail, but they cost a lot with many spread-out players. Deviation: the skipped attempts draw no random numbers, so a seeded world spawns other mobs than Vanilla; animals and ocelots, which Vanilla rarely places that far from players, do not spawn there. Applies to every world. default: the profile's value (paper profile: true). soulshale.toml: performance.spawning.skip-out-of-reach.",
+      "env_variable": "SOULSHALE_PERFORMANCE__SPAWNING__SKIP_OUT_OF_REACH",
+      "default_value": "default",
+      "user_viewable": true,
+      "user_editable": true,
+      "rules": "nullable|string|in:default,true,false",
+      "field_type": "text"
+    },
+    {
       "name": "Performance: Spawning › Hard Despawn Range",
       "description": "Blocks from the nearest player beyond which a mob that may despawn is removed at once, and beyond which no mob spawns (Vanilla 128, fish 64). Fewer far mobs to tick. Deviation: mobs disappear closer to players. Applies to every world. Range: 8 to 512. Also accepts vanilla. Empty: the profile's value (paper profile: vanilla). soulshale.toml: performance.spawning.hard-despawn-range.",
       "env_variable": "SOULSHALE_PERFORMANCE__SPAWNING__HARD_DESPAWN_RANGE",
@@ -1624,7 +1714,7 @@
     },
     {
       "name": "Performance: Overload › Load Rate Divisor",
-      "description": "Divisor of the players' chunk load rate (`performance.chunks.player-max-load-rate`, when limited) under overload, the first step: new chunks are loaded and generated more slowly; 1 = no step. Applies to every world. Range: 1 to 100. Empty: the profile's value (paper profile: 2). soulshale.toml: performance.overload.load-rate-divisor.",
+      "description": "Divisor of the players' chunk load rate (`performance.chunks.player-max-load-rate`; when it is disabled, of 100 chunks per second) under overload, the first step: new chunks are loaded and generated more slowly; 1 = no step. Applies to every world. Range: 1 to 100. Empty: the profile's value (paper profile: 2). soulshale.toml: performance.overload.load-rate-divisor.",
       "env_variable": "SOULSHALE_PERFORMANCE__OVERLOAD__LOAD_RATE_DIVISOR",
       "default_value": "",
       "user_viewable": true,
@@ -1854,7 +1944,7 @@
     },
     {
       "name": "Backup: Keep",
-      "description": "Backups kept; older ones are deleted after a new one is complete. 0 keeps all. Range: 0 to 10000. Empty: the profile's value (paper profile: 10). soulshale.toml: backup.keep.",
+      "description": "Unnamed backups kept; older ones are deleted after a new one is complete, and with them the stored files no remaining backup needs. Named backups are never deleted. 0 keeps all. Range: 0 to 10000. Empty: the profile's value (paper profile: 10). soulshale.toml: backup.keep.",
       "env_variable": "SOULSHALE_BACKUP__KEEP",
       "default_value": "",
       "user_viewable": true,
@@ -1864,7 +1954,7 @@
     },
     {
       "name": "Backup: Directory",
-      "description": "Folder of the archives, relative to the server folder. Empty: the profile's value (paper profile: backups). soulshale.toml: backup.directory.",
+      "description": "Folder of the backups, relative to the server folder. Empty: the profile's value (paper profile: backups). soulshale.toml: backup.directory.",
       "env_variable": "SOULSHALE_BACKUP__DIRECTORY",
       "default_value": "",
       "user_viewable": true,
@@ -1873,13 +1963,103 @@
       "field_type": "text"
     },
     {
+      "name": "Backup: Format",
+      "description": "`\"incremental\"`: every backup is a complete snapshot, but a file that did not change since an earlier backup (most region files) is stored only once, and only changed files are read; `/soulshale backup export` writes one as a zip. `\"zip\"`: one self-contained zip archive per backup with every file. default: the profile's value (paper profile: incremental). soulshale.toml: backup.format.",
+      "env_variable": "SOULSHALE_BACKUP__FORMAT",
+      "default_value": "default",
+      "user_viewable": true,
+      "user_editable": true,
+      "rules": "nullable|string|in:default,incremental,zip",
+      "field_type": "text"
+    },
+    {
       "name": "Backup: Compression Level",
-      "description": "Deflate level of the archives, 1 (fast) to 9 (small); 0 stores without compression. Region files are compressed already, so higher levels gain little. Range: 0 to 9. Empty: the profile's value (paper profile: 1). soulshale.toml: backup.compression-level.",
+      "description": "Compression of the stored files, 1 (fast) to 9 (small): zstd for incremental backups, deflate for zip archives; 0 stores without compression. Region files are compressed already, so higher levels gain little. Range: 0 to 9. Empty: the profile's value (paper profile: 1). soulshale.toml: backup.compression-level.",
       "env_variable": "SOULSHALE_BACKUP__COMPRESSION_LEVEL",
       "default_value": "",
       "user_viewable": true,
       "user_editable": true,
       "rules": "nullable|integer|between:0,9",
+      "field_type": "text"
+    },
+    {
+      "name": "Backup: Skip Forks",
+      "description": "Leaves the forks of worlds (`/soulshale fork`) out of the backups. default: the profile's value (paper profile: true). soulshale.toml: backup.skip-forks.",
+      "env_variable": "SOULSHALE_BACKUP__SKIP_FORKS",
+      "default_value": "default",
+      "user_viewable": true,
+      "user_editable": true,
+      "rules": "nullable|string|in:default,true,false",
+      "field_type": "text"
+    },
+    {
+      "name": "Backup: Remote › Endpoint",
+      "description": "URL of the S3 API, e.g. `https://s3.eu-central-1.amazonaws.com`, `https://<account>.r2.cloudflarestorage.com` or `http://localhost:9000` (`MinIO`). Empty: no upload. Empty: the profile's value (paper profile: ). soulshale.toml: backup.remote.endpoint.",
+      "env_variable": "SOULSHALE_BACKUP__REMOTE__ENDPOINT",
+      "default_value": "",
+      "user_viewable": true,
+      "user_editable": true,
+      "rules": "nullable|string",
+      "field_type": "text"
+    },
+    {
+      "name": "Backup: Remote › Bucket",
+      "description": "Bucket of the backups. Empty: the profile's value (paper profile: ). soulshale.toml: backup.remote.bucket.",
+      "env_variable": "SOULSHALE_BACKUP__REMOTE__BUCKET",
+      "default_value": "",
+      "user_viewable": true,
+      "user_editable": true,
+      "rules": "nullable|string",
+      "field_type": "text"
+    },
+    {
+      "name": "Backup: Remote › Prefix",
+      "description": "Put in front of every file name in the bucket, e.g. `\"survival/\"`. Empty: the profile's value (paper profile: ). soulshale.toml: backup.remote.prefix.",
+      "env_variable": "SOULSHALE_BACKUP__REMOTE__PREFIX",
+      "default_value": "",
+      "user_viewable": true,
+      "user_editable": true,
+      "rules": "nullable|string",
+      "field_type": "text"
+    },
+    {
+      "name": "Backup: Remote › Region",
+      "description": "Region the requests are signed for (`auto` for Cloudflare R2). Empty: the profile's value (paper profile: us-east-1). soulshale.toml: backup.remote.region.",
+      "env_variable": "SOULSHALE_BACKUP__REMOTE__REGION",
+      "default_value": "",
+      "user_viewable": true,
+      "user_editable": true,
+      "rules": "nullable|string",
+      "field_type": "text"
+    },
+    {
+      "name": "Backup: Remote › Path Style",
+      "description": "Addresses the bucket as `<endpoint>/<bucket>` (`MinIO` needs it); false uses `<bucket>.<endpoint host>`. default: the profile's value (paper profile: true). soulshale.toml: backup.remote.path-style.",
+      "env_variable": "SOULSHALE_BACKUP__REMOTE__PATH_STYLE",
+      "default_value": "default",
+      "user_viewable": true,
+      "user_editable": true,
+      "rules": "nullable|string|in:default,true,false",
+      "field_type": "text"
+    },
+    {
+      "name": "Backup: Remote › Access Key",
+      "description": "Access key id. Empty: the environment variable `AWS_ACCESS_KEY_ID`. Empty: the profile's value (paper profile: ). soulshale.toml: backup.remote.access-key.",
+      "env_variable": "SOULSHALE_BACKUP__REMOTE__ACCESS_KEY",
+      "default_value": "",
+      "user_viewable": true,
+      "user_editable": true,
+      "rules": "nullable|string",
+      "field_type": "text"
+    },
+    {
+      "name": "Backup: Remote › Secret Key",
+      "description": "Secret access key. Empty: the environment variable `AWS_SECRET_ACCESS_KEY`. Empty: the profile's value (paper profile: ). soulshale.toml: backup.remote.secret-key.",
+      "env_variable": "SOULSHALE_BACKUP__REMOTE__SECRET_KEY",
+      "default_value": "",
+      "user_viewable": true,
+      "user_editable": true,
+      "rules": "nullable|string",
       "field_type": "text"
     },
     {
@@ -1983,6 +2163,26 @@
       "field_type": "text"
     },
     {
+      "name": "Security: Degrade Oversized Packets",
+      "description": "A packet too large to send to a client (an inventory, a chunk or an equipment update with oversized items another player made) is left out, the client stays connected; an inventory is then sent slot by slot (see also `performance.chunks.trim-block-entities`). `false` closes the client's connection like Vanilla. Chat packets are always left out, like in Vanilla. default: the profile's value (paper profile: true). soulshale.toml: security.degrade-oversized-packets.",
+      "env_variable": "SOULSHALE_SECURITY__DEGRADE_OVERSIZED_PACKETS",
+      "default_value": "default",
+      "user_viewable": true,
+      "user_editable": true,
+      "rules": "nullable|string|in:default,true,false",
+      "field_type": "text"
+    },
+    {
+      "name": "Security: Reasonable Player Names",
+      "description": "Java player names at login may only use letters, digits, `_` and `.` (Paper); others are refused (`multiplayer.disconnect.invalid_player_data`). Vanilla accepts every printable ASCII character, which in offline mode or behind unsigned forwarding lets names look like selectors. default: the profile's value (paper profile: true). soulshale.toml: security.reasonable-player-names.",
+      "env_variable": "SOULSHALE_SECURITY__REASONABLE_PLAYER_NAMES",
+      "default_value": "default",
+      "user_viewable": true,
+      "user_editable": true,
+      "rules": "nullable|string|in:default,true,false",
+      "field_type": "text"
+    },
+    {
       "name": "Admin: RCON Bind",
       "description": "Address RCON listens on. Vanilla listens on `server-ip` (all interfaces when empty); Soulshale listens on the loopback interface unless this is changed. Empty = `server-ip` like Vanilla. Empty: the profile's value (paper profile: 127.0.0.1). soulshale.toml: admin.rcon-bind.",
       "env_variable": "SOULSHALE_ADMIN__RCON_BIND",
@@ -2040,6 +2240,16 @@
       "user_viewable": true,
       "user_editable": true,
       "rules": "nullable|integer|between:1,10000",
+      "field_type": "text"
+    },
+    {
+      "name": "Admin: Query Plugins",
+      "description": "Query's full stat lists the server's plugins with their versions (Bukkit's `query-plugins`). Off: only the server's name and version. default: the profile's value (paper profile: true). soulshale.toml: admin.query-plugins.",
+      "env_variable": "SOULSHALE_ADMIN__QUERY_PLUGINS",
+      "default_value": "default",
+      "user_viewable": true,
+      "user_editable": true,
+      "rules": "nullable|string|in:default,true,false",
       "field_type": "text"
     },
     {
@@ -2170,6 +2380,16 @@
       "user_viewable": true,
       "user_editable": true,
       "rules": "nullable|string|in:default,true,false",
+      "field_type": "text"
+    },
+    {
+      "name": "Commands: Max Data Bytes",
+      "description": "Bytes the target of `data modify` (an entity, a block or a command storage) may hold after a change that adds large values; a change beyond it is refused, so copying data into itself cannot double it again and again. 0 = no limit (Vanilla). Range: 0 to 1073741824. Empty: the profile's value (paper profile: 8388608). soulshale.toml: commands.max-data-bytes.",
+      "env_variable": "SOULSHALE_COMMANDS__MAX_DATA_BYTES",
+      "default_value": "",
+      "user_viewable": true,
+      "user_editable": true,
+      "rules": "nullable|integer|between:0,1073741824",
       "field_type": "text"
     },
     {
@@ -2333,6 +2553,26 @@
       "field_type": "text"
     },
     {
+      "name": "Anticheat: Interaction › Immobile Check",
+      "description": "Ignores digging, placing, using items, interacting with entities, dropping and menu clicks of a dead player on the death screen or a sleeping player, like Paper. Vanilla handles them, so a client that does not respawn can still act. Applies to every world. default: the profile's value (paper profile: true). soulshale.toml: anticheat.interaction.immobile-check.",
+      "env_variable": "SOULSHALE_ANTICHEAT__INTERACTION__IMMOBILE_CHECK",
+      "default_value": "default",
+      "user_viewable": true,
+      "user_editable": true,
+      "rules": "nullable|string|in:default,true,false",
+      "field_type": "text"
+    },
+    {
+      "name": "Anticheat: Interaction › Throttle",
+      "description": "Ignores more than four item uses (placing blocks included) within 30 ms and disconnects a player that drops items more than 20 times in one tick, like Paper. Vanilla accepts as many as the per-tick packet limit lets through. Applies to every world. default: the profile's value (paper profile: true). soulshale.toml: anticheat.interaction.throttle.",
+      "env_variable": "SOULSHALE_ANTICHEAT__INTERACTION__THROTTLE",
+      "default_value": "default",
+      "user_viewable": true,
+      "user_editable": true,
+      "rules": "nullable|string|in:default,true,false",
+      "field_type": "text"
+    },
+    {
       "name": "Anticheat: Anti X-Ray › Engine Mode",
       "description": "\"disabled\" sends the real blocks (Vanilla). \"hide\" sends hidden blocks as the dimension's base stone (deepslate below y 0, netherrack, end stone). \"obfuscate\" sends hidden and replacement blocks as random hidden blocks (bigger chunk packets). Applies to every world. default: the profile's value (paper profile: hide). soulshale.toml: anticheat.anti-xray.engine-mode.",
       "env_variable": "SOULSHALE_ANTICHEAT__ANTI_XRAY__ENGINE_MODE",
@@ -2383,6 +2623,26 @@
       "field_type": "text"
     },
     {
+      "name": "Anticheat: Obfuscation Items › Hide Durability",
+      "description": "Equipment and dropped items show full durability. Applies to every world. default: the profile's value (paper profile: false). soulshale.toml: anticheat.obfuscation.items.hide-durability.",
+      "env_variable": "SOULSHALE_ANTICHEAT__OBFUSCATION__ITEMS__HIDE_DURABILITY",
+      "default_value": "default",
+      "user_viewable": true,
+      "user_editable": true,
+      "rules": "nullable|string|in:default,true,false",
+      "field_type": "text"
+    },
+    {
+      "name": "Anticheat: Obfuscation Items › Hide Item Meta",
+      "description": "Equipment and dropped items keep only what changes their look (dyes, armour trims, banner patterns, heads, models, an enchantment glint); names, lore, enchantments, contents and other data are left out. Applies to every world. default: the profile's value (paper profile: false). soulshale.toml: anticheat.obfuscation.items.hide-item-meta.",
+      "env_variable": "SOULSHALE_ANTICHEAT__OBFUSCATION__ITEMS__HIDE_ITEM_META",
+      "default_value": "default",
+      "user_viewable": true,
+      "user_editable": true,
+      "rules": "nullable|string|in:default,true,false",
+      "field_type": "text"
+    },
+    {
       "name": "Proxy: Velocity Secret",
       "description": "Shared secret of modern forwarding (the proxy's `forwarding.secret`). Empty turns forwarding off. With a secret, players' identities and addresses come from the proxy, signed with it; `online-mode` then only applies to direct connections. Empty: the profile's value (paper profile: ). soulshale.toml: proxy.velocity-secret.",
       "env_variable": "SOULSHALE_PROXY__VELOCITY_SECRET",
@@ -2406,6 +2666,16 @@
       "name": "Proxy: Bungeeguard Tokens",
       "description": "With `bungeecord`, the tokens of the `BungeeGuard` proxy plugin (or Velocity's `bungeeguard` mode, whose token is its forwarding secret) the proxy must present; a login without one of them is refused. Empty: no check. Like the `BungeeGuard` backend plugin, which is not needed on Soulshale. Empty: the profile's value (paper profile: []). soulshale.toml: proxy.bungeeguard-tokens.",
       "env_variable": "SOULSHALE_PROXY__BUNGEEGUARD_TOKENS",
+      "default_value": "",
+      "user_viewable": true,
+      "user_editable": true,
+      "rules": "nullable|string",
+      "field_type": "text"
+    },
+    {
+      "name": "Proxy: Trusted Proxies",
+      "description": "Addresses or networks (`\"10.0.0.0/8\"`) of proxies and NAT gateways: exempt from the per-address connection limits. With `bungeecord`, forwarded data is then only taken from them (with `velocity-secret` also set: from them or with a token). Empty: the profile's value (paper profile: []). soulshale.toml: proxy.trusted-proxies.",
+      "env_variable": "SOULSHALE_PROXY__TRUSTED_PROXIES",
       "default_value": "",
       "user_viewable": true,
       "user_editable": true,
@@ -2554,7 +2824,7 @@
     },
     {
       "name": "Plugins: Pins",
-      "description": "Pinned SHA-256 hashes of plugin libraries, `id=hex,id=hex`. A plugin whose library has another hash is refused. Empty: the profile's value (paper profile: ). soulshale.toml: plugins.pins.",
+      "description": "Pinned SHA-256 hashes of plugin libraries, `id=hex,id=hex`. Empty: every plugin package loads. Set: only listed plugins load, each only with its pinned hash (also at a development reload); others are refused and named in the log. Empty: the profile's value (paper profile: ). soulshale.toml: plugins.pins.",
       "env_variable": "SOULSHALE_PLUGINS__PINS",
       "default_value": "",
       "user_viewable": true,
@@ -2624,7 +2894,7 @@
     },
     {
       "name": "Restart: Exit Code",
-      "description": "Exit code of a restart. A plain stop exits with 0, so a process manager that restarts only on failure (`Restart=on-failure`, Docker `on-failure`) restarts after this code but not after `/stop`. Range: 0 to 255. Empty: the profile's value (paper profile: 75). soulshale.toml: restart.exit-code.",
+      "description": "Exit code of a restart; `/stop` exits with 0, so a process manager that restarts only on failure (`Restart=on-failure`, Docker `on-failure`) restarts after this. Range: 0 to 255. Empty: the profile's value (paper profile: 75). soulshale.toml: restart.exit-code.",
       "env_variable": "SOULSHALE_RESTART__EXIT_CODE",
       "default_value": "",
       "user_viewable": true,
@@ -2634,7 +2904,7 @@
     },
     {
       "name": "Restart: Schedule",
-      "description": "Times of day (`HH:MM`, the server's local time) of automatic restarts, each with a countdown of `countdown` seconds before it. Empty: none. Empty: the profile's value (paper profile: []). soulshale.toml: restart.schedule.",
+      "description": "Times of day (`HH:MM`, local time) of automatic restarts, after `countdown`. Empty: the profile's value (paper profile: []). soulshale.toml: restart.schedule.",
       "env_variable": "SOULSHALE_RESTART__SCHEDULE",
       "default_value": "",
       "user_viewable": true,
@@ -2644,7 +2914,7 @@
     },
     {
       "name": "Restart: Countdown",
-      "description": "Seconds of the countdown of `/soulshale restart` without seconds and of the scheduled restarts. Range: 0 to 86400. Empty: the profile's value (paper profile: 60). soulshale.toml: restart.countdown.",
+      "description": "Seconds of the countdown of `/soulshale restart` without seconds and `schedule`. Range: 0 to 86400. Empty: the profile's value (paper profile: 60). soulshale.toml: restart.countdown.",
       "env_variable": "SOULSHALE_RESTART__COUNTDOWN",
       "default_value": "",
       "user_viewable": true,
@@ -2653,13 +2923,213 @@
       "field_type": "text"
     },
     {
+      "name": "Restart: Keep Players",
+      "description": "Players stay connected (Linux): the server saves and replaces itself with its program (`<name>.new` next to it first), which takes them over. Else: `exit-code`. default: the profile's value (paper profile: true). soulshale.toml: restart.keep-players.",
+      "env_variable": "SOULSHALE_RESTART__KEEP_PLAYERS",
+      "default_value": "default",
+      "user_viewable": true,
+      "user_editable": true,
+      "rules": "nullable|string|in:default,true,false",
+      "field_type": "text"
+    },
+    {
       "name": "Pregen: Max Chunks In Flight",
-      "description": "Chunks one world generates at once for a pregeneration. More finish sooner but hold more memory; new chunks wait while a tick takes more than 80 % of its time, so players never lag for it. Range: 1 to 1024. Empty: the profile's value (paper profile: 64). soulshale.toml: pregen.max-chunks-in-flight.",
+      "description": "Chunks one world generates at once for a pregeneration. More finish sooner but hold more memory; new chunks wait while a tick takes more than 80 % of its time, so players never lag for it. `auto`: 16 per CPU core, at least 64. Range: 1 to 1024. Also accepts auto. Empty: the profile's value (paper profile: auto). soulshale.toml: pregen.max-chunks-in-flight.",
       "env_variable": "SOULSHALE_PREGEN__MAX_CHUNKS_IN_FLIGHT",
       "default_value": "",
       "user_viewable": true,
       "user_editable": true,
-      "rules": "nullable|integer|between:1,1024",
+      "rules": "nullable|string|regex:/^(?!auto[0-9])(auto)?[0-9]*$/",
+      "field_type": "text"
+    },
+    {
+      "name": "Pregen: Idle",
+      "description": "Pregenerates the overworld around its spawn while no player is online, up to `idle-radius`; it pauses as soon as someone joins. Off by default: every generated chunk takes disk space. default: the profile's value (paper profile: false). soulshale.toml: pregen.idle.",
+      "env_variable": "SOULSHALE_PREGEN__IDLE",
+      "default_value": "default",
+      "user_viewable": true,
+      "user_editable": true,
+      "rules": "nullable|string|in:default,true,false",
+      "field_type": "text"
+    },
+    {
+      "name": "Pregen: Idle Radius",
+      "description": "Radius in blocks of the circle around the overworld spawn that `idle` pregenerates. Range: 16 to 30000000. Empty: the profile's value (paper profile: 3000). soulshale.toml: pregen.idle-radius.",
+      "env_variable": "SOULSHALE_PREGEN__IDLE_RADIUS",
+      "default_value": "",
+      "user_viewable": true,
+      "user_editable": true,
+      "rules": "nullable|integer|between:16,30000000",
+      "field_type": "text"
+    },
+    {
+      "name": "Trim: Max Inhabited Seconds",
+      "description": "Chunks players spent more seconds near are kept (Vanilla's `InhabitedTime`). Range: 0 to 3600. Empty: the profile's value (paper profile: 10). soulshale.toml: trim.max-inhabited-seconds.",
+      "env_variable": "SOULSHALE_TRIM__MAX_INHABITED_SECONDS",
+      "default_value": "",
+      "user_viewable": true,
+      "user_editable": true,
+      "rules": "nullable|integer|between:0,3600",
+      "field_type": "text"
+    },
+    {
+      "name": "Trim: Protect Radius",
+      "description": "Chunks kept around respawn points, last and death positions, portals, lodestones. Range: 0 to 32. Empty: the profile's value (paper profile: 4). soulshale.toml: trim.protect-radius.",
+      "env_variable": "SOULSHALE_TRIM__PROTECT_RADIUS",
+      "default_value": "",
+      "user_viewable": true,
+      "user_editable": true,
+      "rules": "nullable|integer|between:0,32",
+      "field_type": "text"
+    },
+    {
+      "name": "Trim: Spawn Radius",
+      "description": "Chunks kept around the world spawn (in the End around 0 0). Range: 0 to 64. Empty: the profile's value (paper profile: 16). soulshale.toml: trim.spawn-radius.",
+      "env_variable": "SOULSHALE_TRIM__SPAWN_RADIUS",
+      "default_value": "",
+      "user_viewable": true,
+      "user_editable": true,
+      "rules": "nullable|integer|between:0,64",
+      "field_type": "text"
+    },
+    {
+      "name": "Trim: Keep Days",
+      "description": "Days a trim stays in the undo store; 0 = until `/soulshale trim purge`. Range: 0 to 3650. Empty: the profile's value (paper profile: 14). soulshale.toml: trim.keep-days.",
+      "env_variable": "SOULSHALE_TRIM__KEEP_DAYS",
+      "default_value": "",
+      "user_viewable": true,
+      "user_editable": true,
+      "rules": "nullable|integer|between:0,3650",
+      "field_type": "text"
+    },
+    {
+      "name": "Trim: Backup First",
+      "description": "A named backup (`pre-trim`) before a world's first trim when backups are set up. default: the profile's value (paper profile: true). soulshale.toml: trim.backup-first.",
+      "env_variable": "SOULSHALE_TRIM__BACKUP_FIRST",
+      "default_value": "default",
+      "user_viewable": true,
+      "user_editable": true,
+      "rules": "nullable|string|in:default,true,false",
+      "field_type": "text"
+    },
+    {
+      "name": "Blocklog: Enabled",
+      "description": "Records block changes. Off: nothing is recorded and lookups find only what was recorded before. default: the profile's value (paper profile: true). soulshale.toml: blocklog.enabled.",
+      "env_variable": "SOULSHALE_BLOCKLOG__ENABLED",
+      "default_value": "default",
+      "user_viewable": true,
+      "user_editable": true,
+      "rules": "nullable|string|in:default,true,false",
+      "field_type": "text"
+    },
+    {
+      "name": "Blocklog: Keep Days",
+      "description": "Days entries are kept; older ones are deleted at the start and once a day. 0 keeps them all. Range: 0 to 36500. Empty: the profile's value (paper profile: 30). soulshale.toml: blocklog.keep-days.",
+      "env_variable": "SOULSHALE_BLOCKLOG__KEEP_DAYS",
+      "default_value": "",
+      "user_viewable": true,
+      "user_editable": true,
+      "rules": "nullable|integer|between:0,36500",
+      "field_type": "text"
+    },
+    {
+      "name": "Blocklog: Max Size Mb",
+      "description": "MiB the log of one world may take on disk; the oldest entries go first. 0: no limit. Range: 0 to 16777216. Empty: the profile's value (paper profile: 2048). soulshale.toml: blocklog.max-size-mb.",
+      "env_variable": "SOULSHALE_BLOCKLOG__MAX_SIZE_MB",
+      "default_value": "",
+      "user_viewable": true,
+      "user_editable": true,
+      "rules": "nullable|integer|between:0,16777216",
+      "field_type": "text"
+    },
+    {
+      "name": "Blocklog: Record Players",
+      "description": "Records the blocks players break, place and change (doors, levers, buckets, commands they run), with the blocks that fall off with them. default: the profile's value (paper profile: true). soulshale.toml: blocklog.record-players.",
+      "env_variable": "SOULSHALE_BLOCKLOG__RECORD_PLAYERS",
+      "default_value": "default",
+      "user_viewable": true,
+      "user_editable": true,
+      "rules": "nullable|string|in:default,true,false",
+      "field_type": "text"
+    },
+    {
+      "name": "Blocklog: Record Containers",
+      "description": "Records the items players put into and take out of containers. default: the profile's value (paper profile: true). soulshale.toml: blocklog.record-containers.",
+      "env_variable": "SOULSHALE_BLOCKLOG__RECORD_CONTAINERS",
+      "default_value": "default",
+      "user_viewable": true,
+      "user_editable": true,
+      "rules": "nullable|string|in:default,true,false",
+      "field_type": "text"
+    },
+    {
+      "name": "Blocklog: Record Signs",
+      "description": "Records sign texts players write. default: the profile's value (paper profile: true). soulshale.toml: blocklog.record-signs.",
+      "env_variable": "SOULSHALE_BLOCKLOG__RECORD_SIGNS",
+      "default_value": "default",
+      "user_viewable": true,
+      "user_editable": true,
+      "rules": "nullable|string|in:default,true,false",
+      "field_type": "text"
+    },
+    {
+      "name": "Blocklog: Record Explosions",
+      "description": "Records the blocks explosions destroy (as `#tnt`, `#creeper`, ...). default: the profile's value (paper profile: true). soulshale.toml: blocklog.record-explosions.",
+      "env_variable": "SOULSHALE_BLOCKLOG__RECORD_EXPLOSIONS",
+      "default_value": "default",
+      "user_viewable": true,
+      "user_editable": true,
+      "rules": "nullable|string|in:default,true,false",
+      "field_type": "text"
+    },
+    {
+      "name": "Blocklog: Record Fire",
+      "description": "Records fire spreading and burning blocks (as `#fire`). default: the profile's value (paper profile: true). soulshale.toml: blocklog.record-fire.",
+      "env_variable": "SOULSHALE_BLOCKLOG__RECORD_FIRE",
+      "default_value": "default",
+      "user_viewable": true,
+      "user_editable": true,
+      "rules": "nullable|string|in:default,true,false",
+      "field_type": "text"
+    },
+    {
+      "name": "Blocklog: Record Fluids",
+      "description": "Records water and lava flowing into air and away (as `#water`, `#lava`). default: the profile's value (paper profile: true). soulshale.toml: blocklog.record-fluids.",
+      "env_variable": "SOULSHALE_BLOCKLOG__RECORD_FLUIDS",
+      "default_value": "default",
+      "user_viewable": true,
+      "user_editable": true,
+      "rules": "nullable|string|in:default,true,false",
+      "field_type": "text"
+    },
+    {
+      "name": "Blocklog: Record Pistons",
+      "description": "Records the blocks pistons move (as `#piston`). default: the profile's value (paper profile: true). soulshale.toml: blocklog.record-pistons.",
+      "env_variable": "SOULSHALE_BLOCKLOG__RECORD_PISTONS",
+      "default_value": "default",
+      "user_viewable": true,
+      "user_editable": true,
+      "rules": "nullable|string|in:default,true,false",
+      "field_type": "text"
+    },
+    {
+      "name": "Blocklog: Record Entities",
+      "description": "Records the blocks mobs change (as `#enderman`, `#ravager`, ...). default: the profile's value (paper profile: true). soulshale.toml: blocklog.record-entities.",
+      "env_variable": "SOULSHALE_BLOCKLOG__RECORD_ENTITIES",
+      "default_value": "default",
+      "user_viewable": true,
+      "user_editable": true,
+      "rules": "nullable|string|in:default,true,false",
+      "field_type": "text"
+    },
+    {
+      "name": "Blocklog: Rollback Tick Millis",
+      "description": "Milliseconds per tick a rollback or restore may set blocks in a world; a large one takes several ticks and the server keeps running meanwhile. Range: 1 to 1000. Empty: the profile's value (paper profile: 20). soulshale.toml: blocklog.rollback-tick-millis.",
+      "env_variable": "SOULSHALE_BLOCKLOG__ROLLBACK_TICK_MILLIS",
+      "default_value": "",
+      "user_viewable": true,
+      "user_editable": true,
+      "rules": "nullable|integer|between:1,1000",
       "field_type": "text"
     },
     {
@@ -2680,6 +3150,206 @@
       "user_viewable": true,
       "user_editable": true,
       "rules": "nullable|string|regex:/^(?!auto[0-9])(auto)?[0-9]*$/",
+      "field_type": "text"
+    },
+    {
+      "name": "Tunnel: Enabled",
+      "description": "Connect to the relay (`/soulshale tunnel on|off`). default: the profile's value (paper profile: false). soulshale.toml: tunnel.enabled.",
+      "env_variable": "SOULSHALE_TUNNEL__ENABLED",
+      "default_value": "default",
+      "user_viewable": true,
+      "user_editable": true,
+      "rules": "nullable|string|in:default,true,false",
+      "field_type": "text"
+    },
+    {
+      "name": "Tunnel: Relay",
+      "description": "The relay's tunnel port (`host:port`): the default public relay, or your own (see the `soulshale-relay` project). Empty: the profile's value (paper profile: tunnel.soulshale.org:25580). soulshale.toml: tunnel.relay.",
+      "env_variable": "SOULSHALE_TUNNEL__RELAY",
+      "default_value": "",
+      "user_viewable": true,
+      "user_editable": true,
+      "rules": "nullable|string",
+      "field_type": "text"
+    },
+    {
+      "name": "Tunnel: Name",
+      "description": "Own tunnel name (`/soulshale tunnel name <name>`): players join `<name>.<relay domain>`. Empty = the name the relay derives from the key. Empty: the profile's value (paper profile: ). soulshale.toml: tunnel.name.",
+      "env_variable": "SOULSHALE_TUNNEL__NAME",
+      "default_value": "",
+      "user_viewable": true,
+      "user_editable": true,
+      "rules": "nullable|string",
+      "field_type": "text"
+    },
+    {
+      "name": "Tunnel: Relay Fingerprint",
+      "description": "SHA-256 fingerprint of the relay's certificate (hex), for a relay with a self-signed certificate. Empty = the certificate must be publicly trusted. Empty: the profile's value (paper profile: ). soulshale.toml: tunnel.relay-fingerprint.",
+      "env_variable": "SOULSHALE_TUNNEL__RELAY_FINGERPRINT",
+      "default_value": "",
+      "user_viewable": true,
+      "user_editable": true,
+      "rules": "nullable|string",
+      "field_type": "text"
+    },
+    {
+      "name": "Tunnel: Relay Pin",
+      "description": "When the relay host stands for several relays, the server takes the fastest one with room and moves to the next when it fails. The id of one relay here keeps it on that relay. Empty = the best relay. Empty: the profile's value (paper profile: ). soulshale.toml: tunnel.relay-pin.",
+      "env_variable": "SOULSHALE_TUNNEL__RELAY_PIN",
+      "default_value": "",
+      "user_viewable": true,
+      "user_editable": true,
+      "rules": "nullable|string",
+      "field_type": "text"
+    },
+    {
+      "name": "Voice: Enabled",
+      "description": "Run the voice chat. default: the profile's value (paper profile: false). soulshale.toml: voice.enabled.",
+      "env_variable": "SOULSHALE_VOICE__ENABLED",
+      "default_value": "default",
+      "user_viewable": true,
+      "user_editable": true,
+      "rules": "nullable|string|in:default,true,false",
+      "field_type": "text"
+    },
+    {
+      "name": "Voice: Port",
+      "description": "UDP port of the voice chat; -1 = the game port (UDP and TCP may share it). Range: -1 to 65535. Empty: the profile's value (paper profile: 24454). soulshale.toml: voice.port.",
+      "env_variable": "SOULSHALE_VOICE__PORT",
+      "default_value": "",
+      "user_viewable": true,
+      "user_editable": true,
+      "rules": "nullable|integer|between:-1,65535",
+      "field_type": "text"
+    },
+    {
+      "name": "Voice: Bind Address",
+      "description": "Address the voice chat binds to. Empty = `server-ip` (all addresses when that is empty), `*` = all addresses. Empty: the profile's value (paper profile: ). soulshale.toml: voice.bind-address.",
+      "env_variable": "SOULSHALE_VOICE__BIND_ADDRESS",
+      "default_value": "",
+      "user_viewable": true,
+      "user_editable": true,
+      "rules": "nullable|string",
+      "field_type": "text"
+    },
+    {
+      "name": "Voice: Host",
+      "description": "The address clients send their voice to (`host`, `host:port`); empty = the address they joined with and the voice chat port. Needed behind a proxy or NAT that maps another port. Empty: the profile's value (paper profile: ). soulshale.toml: voice.host.",
+      "env_variable": "SOULSHALE_VOICE__HOST",
+      "default_value": "",
+      "user_viewable": true,
+      "user_editable": true,
+      "rules": "nullable|string",
+      "field_type": "text"
+    },
+    {
+      "name": "Voice: Max Distance",
+      "description": "How far players are heard, in blocks. Range: 1 to 1000. Empty: the profile's value (paper profile: 48.0). soulshale.toml: voice.max-distance.",
+      "env_variable": "SOULSHALE_VOICE__MAX_DISTANCE",
+      "default_value": "",
+      "user_viewable": true,
+      "user_editable": true,
+      "rules": "nullable|numeric|between:1,1000",
+      "field_type": "text"
+    },
+    {
+      "name": "Voice: Whisper Distance",
+      "description": "How far whispering players are heard, in blocks. Range: 1 to 1000. Empty: the profile's value (paper profile: 24.0). soulshale.toml: voice.whisper-distance.",
+      "env_variable": "SOULSHALE_VOICE__WHISPER_DISTANCE",
+      "default_value": "",
+      "user_viewable": true,
+      "user_editable": true,
+      "rules": "nullable|numeric|between:1,1000",
+      "field_type": "text"
+    },
+    {
+      "name": "Voice: Groups",
+      "description": "Players may create and join groups. default: the profile's value (paper profile: true). soulshale.toml: voice.groups.",
+      "env_variable": "SOULSHALE_VOICE__GROUPS",
+      "default_value": "default",
+      "user_viewable": true,
+      "user_editable": true,
+      "rules": "nullable|string|in:default,true,false",
+      "field_type": "text"
+    },
+    {
+      "name": "Voice: Codec",
+      "description": "Opus mode of the clients: `voip`, `audio` or `restricted-lowdelay`. Empty: the profile's value (paper profile: voip). soulshale.toml: voice.codec.",
+      "env_variable": "SOULSHALE_VOICE__CODEC",
+      "default_value": "",
+      "user_viewable": true,
+      "user_editable": true,
+      "rules": "nullable|string",
+      "field_type": "text"
+    },
+    {
+      "name": "Voice: Mtu",
+      "description": "Largest voice packet a client sends, in bytes. Range: 256 to 10000. Empty: the profile's value (paper profile: 1024). soulshale.toml: voice.mtu.",
+      "env_variable": "SOULSHALE_VOICE__MTU",
+      "default_value": "",
+      "user_viewable": true,
+      "user_editable": true,
+      "rules": "nullable|integer|between:256,10000",
+      "field_type": "text"
+    },
+    {
+      "name": "Voice: Keep Alive",
+      "description": "Milliseconds between keep-alives; a client silent for ten of them is dropped. Range: 1000 to 10000. Empty: the profile's value (paper profile: 1000). soulshale.toml: voice.keep-alive.",
+      "env_variable": "SOULSHALE_VOICE__KEEP_ALIVE",
+      "default_value": "",
+      "user_viewable": true,
+      "user_editable": true,
+      "rules": "nullable|integer|between:1000,10000",
+      "field_type": "text"
+    },
+    {
+      "name": "Voice: Allow Recording",
+      "description": "Clients may record the voice chat. default: the profile's value (paper profile: true). soulshale.toml: voice.allow-recording.",
+      "env_variable": "SOULSHALE_VOICE__ALLOW_RECORDING",
+      "default_value": "default",
+      "user_viewable": true,
+      "user_editable": true,
+      "rules": "nullable|string|in:default,true,false",
+      "field_type": "text"
+    },
+    {
+      "name": "Voice: Spectator Interaction",
+      "description": "Spectators are heard by the players around them (else they are silent). default: the profile's value (paper profile: false). soulshale.toml: voice.spectator-interaction.",
+      "env_variable": "SOULSHALE_VOICE__SPECTATOR_INTERACTION",
+      "default_value": "default",
+      "user_viewable": true,
+      "user_editable": true,
+      "rules": "nullable|string|in:default,true,false",
+      "field_type": "text"
+    },
+    {
+      "name": "Writing: Book Page Max Bytes",
+      "description": "Most bytes (UTF-8) of one page a player saves in a writable book; a longer page refuses the whole edit. Applies to every world. Range: 0 to 1048576. Empty: the profile's value (paper profile: 2560). soulshale.toml: writing.book-page-max-bytes.",
+      "env_variable": "SOULSHALE_WRITING__BOOK_PAGE_MAX_BYTES",
+      "default_value": "",
+      "user_viewable": true,
+      "user_editable": true,
+      "rules": "nullable|integer|between:0,1048576",
+      "field_type": "text"
+    },
+    {
+      "name": "Writing: Book Max Bytes",
+      "description": "Most bytes (UTF-8) of all pages of a book a player saves or signs; more refuses the edit. Applies to every world. Range: 0 to 16777216. Empty: the profile's value (paper profile: 102400). soulshale.toml: writing.book-max-bytes.",
+      "env_variable": "SOULSHALE_WRITING__BOOK_MAX_BYTES",
+      "default_value": "",
+      "user_viewable": true,
+      "user_editable": true,
+      "rules": "nullable|integer|between:0,16777216",
+      "field_type": "text"
+    },
+    {
+      "name": "Writing: Sign Line Max Length",
+      "description": "Most characters of one sign line a player writes; longer lines are cut. Applies to every world. Range: 0 to 384. Empty: the profile's value (paper profile: 80). soulshale.toml: writing.sign-line-max-length.",
+      "env_variable": "SOULSHALE_WRITING__SIGN_LINE_MAX_LENGTH",
+      "default_value": "",
+      "user_viewable": true,
+      "user_editable": true,
+      "rules": "nullable|integer|between:0,384",
       "field_type": "text"
     },
     {
@@ -2720,6 +3390,16 @@
       "user_viewable": true,
       "user_editable": true,
       "rules": "nullable|string|in:default,true,false",
+      "field_type": "text"
+    },
+    {
+      "name": "Generation: Feature Seed",
+      "description": "A secret seed for the features (ores, trees, lakes, ...) instead of the world seed, so their places cannot be computed from it (like Paper's `feature-seeds`). 0 uses the world seed like Vanilla. Applies to every world. Empty: the profile's value (paper profile: 0). soulshale.toml: generation.feature-seed.",
+      "env_variable": "SOULSHALE_GENERATION__FEATURE_SEED",
+      "default_value": "",
+      "user_viewable": true,
+      "user_editable": true,
+      "rules": "nullable|integer",
       "field_type": "text"
     }
   ]

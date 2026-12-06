@@ -328,6 +328,15 @@ impl InboundReceiver {
         }
     }
 
+    /// Puts packets taken with [`Self::take`] but not handled back in front of the queue, in
+    /// their order: they come first next time.
+    pub fn put_back(&self, packets: impl DoubleEndedIterator<Item = Inbound>) {
+        let mut queue = lock(&self.queue);
+        for inbound in packets.rev() {
+            queue.packets.push_front(inbound);
+        }
+    }
+
     /// Moves up to `max` waiting packets to `out` in arrival order, with one lock, like `max`
     /// calls of [`Self::try_recv`]: fails with [`TryRecvError::Disconnected`] (after filling
     /// `out`) if fewer than `max` waited and the sender is gone.
@@ -420,6 +429,24 @@ mod tests {
         assert_eq!(rx.take(2, &mut out), Ok(()));
         assert_eq!(out.iter().map(|i| i.seq).collect::<Vec<_>>(), [4, 5]);
         assert_eq!(rx.take(8, &mut out), Err(TryRecvError::Disconnected));
+    }
+
+    /// Packets put back come first again, in their order (a player's packets after one a
+    /// plugin deferred a change in wait for the next tick).
+    #[test]
+    fn put_back_packets_come_first() {
+        let (tx, rx) = inbound_queue(8);
+        for seq in 1..=4 {
+            assert!(tx.try_send(packet(seq)));
+        }
+        let mut out = Vec::new();
+        assert_eq!(rx.take(3, &mut out), Ok(()));
+        let mut taken = out.drain(..);
+        assert_eq!(taken.next().map(|i| i.seq), Some(1));
+        rx.put_back(taken.by_ref());
+        drop(taken);
+        assert_eq!(rx.take(8, &mut out), Ok(()));
+        assert_eq!(out.iter().map(|i| i.seq).collect::<Vec<_>>(), [2, 3, 4]);
     }
 
     #[test]

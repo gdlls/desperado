@@ -69,6 +69,7 @@ fn with_tick<R>(level: &mut Level, id: EntityId, f: impl FnOnce(&mut Tick<'_, '_
             dimension: "minecraft:overworld",
             raining_at: &raining,
             border: None,
+            void_damage: crate::level::VoidDamage::default(),
             enter_gateway: &mut no_gateway,
             display_name: &names,
             entity_team: &|_| None,

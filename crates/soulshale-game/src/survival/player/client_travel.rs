@@ -2,9 +2,9 @@
 //! the climbable limits, the collision move and the motion it leaves; the position stays the
 //! client's.
 
-use soulshale_base::Vec3;
+use soulshale_base::{Aabb, Vec3};
 use soulshale_config::GameMode;
-use soulshale_world::entity::{EntityFlags, EntityMut};
+use soulshale_world::entity::{EntityFlags, EntityId, EntityMut};
 
 use super::{
     Env, MoveBlocks, block_pos, player_gravity, pos_below_affecting_movement, reset_fall_distance,
@@ -70,14 +70,33 @@ pub(super) fn handle_on_climbable(
     true
 }
 
+/// The boxes of the entities (boats, shulkers, happy ghasts) the server's own move of the
+/// player `id` ([`server_step`]) may collide with (`getEntityCollisions`), into `out`: those
+/// around its motion and its step up. Costs a few bit tests in a world without such entities.
+pub fn server_step_solids(ents: &crate::entities::Entities, id: EntityId, out: &mut Vec<Aabb>) {
+    out.clear();
+    if let Some(e) = ents.store.get(id) {
+        let v = e.velocity();
+        let area = e
+            .aabb()
+            .expand_towards(v.x, v.y, v.z)
+            .expand_towards(0.0, 0.6, 0.0);
+        crate::block::piston::solid_entity_boxes(ents, id, area, out);
+    }
+}
+
 /// The `Entity.move(MoverType.SELF, deltaMovement)` of `Player.travel` for a player its client
-/// moves: how far the motion takes it past the blocks in the way (after the small motion
-/// cut-off of `aiStep`), and its vertical collision.
+/// moves: how far the motion takes it past the blocks and the `solid` entity boxes in the way
+/// (after the small motion cut-off of `aiStep`), and its vertical collision.
 #[allow(
     clippy::float_cmp,
     reason = "`Entity.move` compares the asked and the collided motion exactly"
 )]
-pub(super) fn server_step(entity: &EntityMut<'_>, env: &Env<'_>) -> (Vec3, VerticalCollision) {
+pub(super) fn server_step(
+    entity: &EntityMut<'_>,
+    env: &Env<'_>,
+    solid: &[Aabb],
+) -> (Vec3, VerticalCollision) {
     let v = entity.as_ref().velocity();
     let (x, z) = if v.x * v.x + v.z * v.z < 9.0e-6 {
         (0.0, 0.0)
@@ -88,13 +107,17 @@ pub(super) fn server_step(entity: &EntityMut<'_>, env: &Env<'_>) -> (Vec3, Verti
     let delta = Vec3::new(x, y, z);
     let blocks = MoveBlocks(env.blocks, env.border);
     let mut scratch = Vec::new();
-    let movement = crate::mob::physics::collide(
+    let movement = crate::mob::physics::collide_with_entities(
         &blocks,
         entity.as_ref().aabb(),
         delta,
         0.6,
         entity.as_ref().flags().contains(EntityFlags::ON_GROUND),
         &mut scratch,
+        false,
+        crate::mob::physics::SnowCollision::None,
+        false,
+        solid,
     );
     let any = delta.y != movement.y;
     // `Mth.equal`.
@@ -159,21 +182,26 @@ pub(super) fn travel_motion(
     }
     let flags = entity.as_ref().flags();
     let flying = player.survival.flying;
-    if flags.contains(EntityFlags::FALL_FLYING) && !flying {
-        // The glide follows the look the server sees only through the client's moves.
-        entity.set_velocity(player.connection.movement.known_movement);
-        return;
-    }
     let gravity = player_gravity(entity, player);
     let fluids = player.survival.fluids;
+    if flags.contains(EntityFlags::FALL_FLYING)
+        && !flying
+        && !climbing
+        && !fluids.in_water()
+        && !fluids.in_lava()
+    {
+        // `travelFallFlying`: the server glides on its own motion and the look the client
+        // sent, never on the client's reported moves.
+        let rot = entity.as_ref().rot();
+        let m = crate::elytra::fall_flying_movement(v, rot.x_rot, rot.y_rot, gravity);
+        entity.set_velocity(m);
+        return;
+    }
     let on_ground = flags.contains(EntityFlags::ON_GROUND);
     // A move into a block above or below stops the vertical motion
-    // (`updateEntityMovementAfterFallOn`); the ground the client reports does too.
-    let fall = if vertical.any || (on_ground && v.y < 0.0) {
-        0.0
-    } else {
-        v.y
-    };
+    // (`restituteMovementAfterCollisions`); the ground the client reports does not: over the
+    // hole of a block it just broke, the server's motion keeps falling.
+    let fall = if vertical.any { 0.0 } else { v.y };
     let m = if fluids.in_water() {
         let slow_down = if player
             .survival

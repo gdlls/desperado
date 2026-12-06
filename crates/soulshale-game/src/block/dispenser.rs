@@ -167,7 +167,10 @@ fn tick(level: &mut Level, state: BlockState, pos: BlockPos) {
             f64::from(front.z) + 0.5,
         );
         match ContainerRef::at_point(level, centre) {
-            // `DropperBlock.dispenseFrom`: one item into the container in front.
+            Some(into) if !super::hopper::move_allowed(level, container, into, &stack, None) => {
+                stack
+            }
+            // `DropperBlock.dispenseFrom`: one item into the container in front (if not cancelled).
             Some(into) => {
                 let rest = super::hopper::add_item(
                     level,
@@ -1189,12 +1192,7 @@ fn shear_entity(level: &mut Level, dispenser: BlockPos, pos: BlockPos, tool: &It
         .entities
         .store
         .for_each_in(&aabb, false, |id| candidates.push(id));
-    candidates.retain(|&id| {
-        level
-            .entities
-            .player(id)
-            .is_none_or(|p| p.game_mode != soulshale_config::GameMode::Spectator)
-    });
+    candidates.retain(|&id| level.entities.player(id).is_none_or(|p| !p.unseen()));
     if candidates.is_empty() {
         return false;
     }
@@ -1343,9 +1341,7 @@ pub fn entity_blocks_building(
         return false;
     };
     if kind == entity_ids::PLAYER {
-        return ents
-            .player(id)
-            .is_some_and(|p| p.game_mode != soulshale_config::GameMode::Spectator);
+        return ents.player(id).is_some_and(|p| !p.unseen());
     }
     if kind == entity_ids::ARMOR_STAND {
         return !ents

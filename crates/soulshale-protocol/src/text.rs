@@ -17,6 +17,8 @@ mod render;
 pub mod style;
 
 mod decode;
+#[cfg(test)]
+mod decode_tests;
 mod encode;
 #[allow(
     unused_imports,

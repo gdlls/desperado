@@ -123,7 +123,9 @@ fn handle_inner(shared: &Shared, me: &Me<'_>, data: &[u8]) -> Option<Reply> {
             let players = shared.players.lock().ok()?;
             let mut names: Vec<&str> = players
                 .values()
-                .filter(|p| server == "ALL" || p.server.as_deref() == Some(server.as_str()))
+                .filter(|p| {
+                    !p.vanished && (server == "ALL" || p.server.as_deref() == Some(server.as_str()))
+                })
                 .map(|p| p.name.as_str())
                 .collect();
             let out = Out::default().utf(&sub).utf(&server);

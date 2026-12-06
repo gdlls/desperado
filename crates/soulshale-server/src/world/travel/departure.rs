@@ -151,6 +151,12 @@ impl ServerWorld {
                 }
                 let entity = self.level.entities.store.get(id)?;
                 let (pos, (width, height)) = (entity.pos(), size(&entity.aabb()));
+                let mut entry = portal::entry_portal(&self.level, entry, pos, width, height);
+                // `LivingEntity.getRelativePortalPosition`: a living entity arrives in the
+                // middle of the exit portal's depth (`resetForwardDirectionOfRelativePortalPosition`).
+                if soulshale_game::block::plate::is_living(entity.kind()) {
+                    entry.offset.z = 0.0;
+                }
                 let types = &global.dimensions;
                 let (from, to) = (types.facts(self.id)?, types.facts(target)?);
                 // `DimensionType.getTeleportationScale`.
@@ -159,7 +165,7 @@ impl ServerWorld {
                     scaled: Vec3::new(pos.x * scale, pos.y, pos.z * scale),
                     approx: BlockPos::new(0, 0, 0),
                     to_nether: target == NETHER,
-                    entry: portal::entry_portal(&self.level, entry, pos, width, height),
+                    entry,
                 };
                 Some((target, route))
             }
@@ -769,6 +775,11 @@ impl ServerWorld {
         let tags = self.level.entities.tags_of(id).to_vec();
         let persistent = self.level.entities.persistent_data(id).cloned();
         let (removed, mut data) = self.level.entities.despawn_player(id)?;
+        // `PlayerList.respawn` makes a new player with its own `ServerPlayerGameMode`: no dig
+        // carries over. With the fast-break check no dig carries into another world either.
+        if matches!(route, Route::Respawn { .. }) || data.connection.play.fast_break_check {
+            data.connection.play.reset_game_mode();
+        }
         // The camera entity stays behind (`setCamera(this)` of the transition).
         data.connection.camera = None;
         Some(Traveller {

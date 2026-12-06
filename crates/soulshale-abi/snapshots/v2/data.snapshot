@@ -1,4 +1,4 @@
-abi 2.3
+abi 2.5
 const block_type_flag::AIR: u32 = 1
 const block_type_flag::SOLID: u32 = 2
 const block_type_flag::OCCLUDING: u32 = 4
@@ -10,6 +10,7 @@ const block_type_flag::REPLACEABLE: u32 = 128
 const block_type_flag::LIQUID: u32 = 256
 const block_type_flag::ITEM: u32 = 512
 const block_type_flag::COLLISION: u32 = 1024
+const block_type_flag::INTERACTABLE: u32 = 2048
 const item_type_flag::EDIBLE: u32 = 1
 const item_type_flag::RECORD: u32 = 2
 const item_type_flag::COMPOSTABLE: u32 = 4

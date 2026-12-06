@@ -244,11 +244,47 @@ fn a_spigot_folder_keeps_its_layout_and_worlds() {
     let _ = fs::remove_dir_all(&dir);
 }
 
+/// Soulshale's own folder with the `bukkit.yml` the Bukkit layer writes is no Spigot folder: a
+/// deleted `soulshale.toml` comes back as the default one and the Nether stays put (#712).
+/// A real `CraftBukkit` folder whose Nether is in Vanilla's layout keeps it there too.
+#[test]
+fn the_layers_bukkit_yml_is_no_spigot_folder_and_dimensions_stay() {
+    let dir = folder("own");
+    write(
+        &dir,
+        BUKKIT_YML,
+        "# Bukkit's settings file, for plugins that read it. Soulshale's own settings are in\n\
+         # server.properties and soulshale.toml.\nsettings:\n  allow-end: true\n",
+    );
+    write(&dir, "commands.yml", "aliases: {}\n");
+    write(
+        &dir,
+        "world/dimensions/minecraft/the_nether/region/r.0.0.mca",
+        "",
+    );
+    assert!(!is_bukkit_folder(&dir));
+    let config = Config::load(&dir).unwrap();
+    assert_eq!(config.profile, Profile::default());
+    assert_eq!(config.server.storage.layout, crate::StorageLayout::Vanilla);
+    assert!(!dir.join(BACKUP_DIR).exists());
+    let written = fs::read_to_string(dir.join(crate::SOULSHALE_FILE)).unwrap();
+    assert_eq!(written, crate::default_soulshale_toml());
+
+    write(&dir, BUKKIT_YML, "settings:\n  allow-end: true\n");
+    let properties = ServerProperties::from_map(&Default::default());
+    let migration = migrate(&dir, &properties).unwrap();
+    let table: toml::Table = migration.toml.parse().unwrap();
+    let config = Config::from_parts(properties, table, &EnvOverrides::default()).unwrap();
+    assert_eq!(config.profile, Profile::Spigot);
+    assert_eq!(config.server.storage.layout, crate::StorageLayout::Vanilla);
+    let _ = fs::remove_dir_all(&dir);
+}
+
 #[test]
 fn a_vanilla_folder_is_not_migrated() {
     let dir = folder("vanilla");
     write(&dir, "server.properties", "");
-    let properties = ServerProperties::from_map(&Default::default());
+    let properties = ServerProperties::from_map(&std::collections::BTreeMap::default());
     assert!(migrate(&dir, &properties).is_none());
     let _ = fs::remove_dir_all(&dir);
 }
@@ -269,4 +305,58 @@ fn new_config_files_are_private_and_existing_ones_keep_their_mode() {
     assert_eq!(mode("existing"), 0o640);
     assert_eq!(fs::read_to_string(&existing).unwrap(), "b");
     let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn broken_yaml_is_found_and_valid_files_pass() {
+    let valid = [
+        "# Bukkit\nsettings:\n  allow-end: true\n  shutdown-message: Server closed\nworlds:\n  world:\n    \
+         generator: Terra:OVERWORLD # pack\naliases: now-in-commands.yml\n",
+        "_version: 31\nanti-xray:\n  hidden-blocks:\n  - copper_ore\n  - 'gold_ore'\n  empty: []\n  \
+         flow: [a, \"b: c\",\n    d]\nmessages:\n  long: <red>first line\n    second line\n  next: \"x: y\"\n  \
+         multi: \"one\n    two: three\"\n  block: |\n    a: b\n    \tc\nproxies:\n  velocity:\n    secret: ''\n\
+         list:\n- name: a\n  value: 1\n-\n  name: b\nmeta: {}\n\"minecraft:overworld\":\n  x: 1\nkey:\n  \
+         just a value\n  going on\n",
+        "{}\n",
+        "",
+    ];
+    for text in valid {
+        assert_eq!(yaml_error(text), None, "{text}");
+    }
+    let broken = [
+        (
+            "settings:\n  allow-end: true\naliases: now-in-commands.yml\n\n  : : [ broken\n\t- yaml\n",
+            5,
+        ),
+        ("settings:\n\tallow-end: true\n", 2),
+        ("a: [1, 2\nb: 3\n", 1),
+        ("a:\n  b: 1\n  oops\n", 3),
+        ("a: {b: 1}}\n", 1),
+    ];
+    for (text, line) in broken {
+        assert_eq!(yaml_error(text).map(|e| e.line), Some(line), "{text}");
+    }
+
+    let dir = folder("broken");
+    write(&dir, "server.properties", "level-name=world\n");
+    write(&dir, BUKKIT_YML, "settings:\n  allow-end: true\n");
+    write(&dir, SPIGOT_YML, "settings:\n\tbungeecord: true\n");
+    let migration = migrate(
+        &dir,
+        &ServerProperties::from_map(&std::collections::BTreeMap::default()),
+    )
+    .unwrap();
+    assert!(
+        migration
+            .log
+            .iter()
+            .any(|l| l.starts_with("spigot.yml is no valid YAML (line 2: a tab")),
+        "{:?}",
+        migration.log
+    );
+    assert_eq!(
+        fs::read_to_string(dir.join(SPIGOT_YML)).unwrap(),
+        "settings:\n\tbungeecord: true\n"
+    );
+    let _ = fs::remove_dir_all(dir);
 }

@@ -2,11 +2,16 @@
 //! Bukkit's `isVisibleByDefault` and `canSee` read), it is off the tab lists, the server list's
 //! count and sample, and joins and leaves without a message. Players with
 //! `soulshale.command.vanish.see` still see it. The vanished players are kept across restarts.
+//!
+//! Behind a `soulshale-proxy`, the proxy's admins vanish on every server: the proxy vouches for
+//! an admin and its vanish at each login (signed with the forwarding secret), the server tells
+//! the proxy when the admin's vanish changes here and follows the proxy's changes
+//! ([`soulshale_net::PROXY_VANISH_CHANNEL`]).
 
 use soulshale_game::commands::SoulshaleOp;
 use soulshale_game::player::Connection;
-use soulshale_protocol::packets::play::clientbound::PlayerInfoRemove;
-use soulshale_protocol::types::Uuid as WireUuid;
+use soulshale_protocol::packets::play::clientbound::{CustomPayload, PlayerInfoRemove};
+use soulshale_protocol::types::{Identifier, RawBytes, Uuid as WireUuid};
 use soulshale_world::entity::EntityFlags;
 
 use crate::global::Global;
@@ -23,6 +28,14 @@ pub(crate) fn sees(global: &Global, uuid: u128) -> bool {
         .unwrap_or_else(|| op_level.is_some_and(|l| l >= level))
 }
 
+/// Which online players `viewer` may know of (by UUID): all for the console, functions and
+/// command blocks (`None`) and for players who see vanished players; else everybody but the
+/// vanished players, except itself. For `/list`, name arguments, suggestions and ping.
+pub(crate) fn known_to(global: &Global, viewer: Option<u128>) -> impl Fn(u128) -> bool + '_ {
+    let all = !global.players.any_vanished() || viewer.is_none_or(|v| sees(global, v));
+    move |uuid| all || Some(uuid) == viewer || !global.players.is_vanished(uuid)
+}
+
 /// A joining player (in its world, before the tab list goes out): whether it is vanished (it
 /// joins without a message). Costs one flag test while nobody is vanished.
 pub(crate) fn on_join(global: &Global, uuid: u128, connection: &mut Connection) -> bool {
@@ -36,6 +49,49 @@ pub(crate) fn on_join(global: &Global, uuid: u128, connection: &mut Connection) 
     chunks.vanish.sees = sees;
     global.players.set_sees_vanished(Uuid(uuid), sees);
     vanished
+}
+
+/// A login, before `canPlayerLogin`: what the proxy in front signed about the player. A proxy
+/// admin is an operator while it plays (not saved in `ops.json`) and vanished as on the proxy.
+/// Returns the player's UUID.
+pub(crate) fn on_login(global: &Global, check: &soulshale_net::LoginCheck) -> u128 {
+    let uuid = check.profile.id.0;
+    let admin = check.proxy.filter(|s| s.admin);
+    global.access.set_proxy_admin(uuid, admin.is_some());
+    if let Some(standing) = admin
+        && global.players.set_vanished(uuid, standing.vanished)
+    {
+        global.operator.save(&global.players.vanished());
+    }
+    uuid
+}
+
+/// The proxy asks to vanish its admin `uuid` or show it again (a plugin message of the
+/// player's connection). Runs on the global owner; the proxy hears back what holds now.
+pub(crate) fn from_proxy(global: &Global, uuid: u128, vanished: bool) {
+    if !global.access.is_proxy_admin(uuid) {
+        return;
+    }
+    if set(global, uuid, vanished) != Outcome::Changed {
+        report(global, uuid, global.players.is_vanished(uuid));
+    }
+}
+
+/// Tells the proxy in front that its admin `uuid` is vanished or visible now.
+fn report(global: &Global, uuid: u128, vanished: bool) {
+    if !global.access.is_proxy_admin(uuid) {
+        return;
+    }
+    let (Some((sink, _)), Ok(channel)) = (
+        global.players.connection(Uuid(uuid)),
+        Identifier::new(soulshale_net::PROXY_VANISH_CHANNEL),
+    ) else {
+        return;
+    };
+    sink.send(&CustomPayload {
+        channel,
+        data: RawBytes(vec![u8::from(vanished)]),
+    });
 }
 
 /// Restores the vanished players of the state file at the start.
@@ -65,6 +121,7 @@ pub(crate) fn set(global: &Global, uuid: u128, vanished: bool) -> Outcome {
     global.players.set_vanished(uuid, vanished);
     global.operator.save(&global.players.vanished());
     refresh(global, uuid, vanished);
+    report(global, uuid, vanished);
     Outcome::Changed
 }
 

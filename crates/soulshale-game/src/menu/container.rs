@@ -92,6 +92,8 @@ pub struct ContainerMenu {
     pub pos: BlockPos,
     /// The block it was opened at.
     pub block: BlockId,
+    /// The identities of the block entities it was opened on (`stillValid` compares them).
+    pub opened_on: [Option<u32>; 2],
     /// The menu's own slots (crafting result and grid).
     pub local: Vec<ItemStack>,
     /// Crafting results to send right away (`slotChangedCraftingGrid`).
@@ -261,6 +263,8 @@ impl ContainerView<'_> {
             } else {
                 0
             },
+            // The level is read through the lent view itself.
+            world: crate::hooks::HookWorld::NONE,
         };
         if !super::click_event(self, hooks, info, slot, button, input) {
             return false;
@@ -268,15 +272,18 @@ impl ContainerView<'_> {
         if self.menu.kind != MenuKind::Crafting || slot != 0 || self.menu.plugin {
             return true;
         }
-        let menu = &*self.menu;
-        let result = menu.local.first().unwrap_or(&ItemStack::EMPTY);
-        let grid = menu.local.get(1..10).unwrap_or_default();
         super::craft_item_event(
             hooks,
             info,
-            result,
-            &menu.state.carried,
-            (grid, 3, 3),
+            self,
+            |view| {
+                let menu = &*view.menu;
+                (
+                    menu.local.first().unwrap_or(&ItemStack::EMPTY),
+                    &menu.state.carried,
+                    (menu.local.get(1..10).unwrap_or_default(), 3, 3),
+                )
+            },
             slot,
             button,
             input,
@@ -487,7 +494,7 @@ impl ContainerView<'_> {
                 value: rewards.iter().map(|&x| i64::from(x)).sum(),
                 ..crate::hooks::Event::new(soulshale_abi::event::FURNACE_EXTRACT)
             };
-            hooks.event(crate::hooks::HookWorld::NONE, &mut ev);
+            hooks.event(crate::hooks::HookWorld::of(self.level), &mut ev);
             rewards = vec![i32::try_from(ev.value.clamp(0, MAX_XP)).unwrap_or(0)];
             let at = self.player_pos;
             for xp in rewards {
@@ -547,6 +554,10 @@ pub fn is_shulker_box(stack: &ItemStack) -> bool {
 
 /// What opening and closing need to know about the player.
 #[derive(Clone, Copy, Debug)]
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "independent facts about the opening player, each read on its own"
+)]
 pub struct Opener {
     /// The player is a spectator (not counted as a viewer, cannot click).
     pub spectator: bool,
@@ -554,6 +565,9 @@ pub struct Opener {
     pub infinite: bool,
     /// The player left: what the menu holds drops instead of going back into the inventory.
     pub disconnected: bool,
+    /// The player is vanished: like a spectator, it is not counted as a viewer (the container
+    /// opens silently), but it can click.
+    pub vanished: bool,
 }
 
 /// `ServerPlayer.openMenu`: closes the open menu, opens the requested one and sends it.
@@ -636,11 +650,7 @@ fn open_with(
     let positions = match request.storage {
         Storage::Block(p) => [Some(p), None],
         Storage::Double(a, b) => [Some(a), Some(b)],
-        Storage::Ender(_)
-        | Storage::Local
-        | Storage::Entity(_)
-        | Storage::Merchant(_)
-        | Storage::Mount(_) => [None, None],
+        _ => [None, None],
     };
     if who.spectator
         && positions
@@ -726,6 +736,7 @@ fn open_with(
         storage: request.storage,
         pos: request.pos,
         block: request.block,
+        opened_on: opened_on(level, request.storage),
         local,
         result_updates: Vec::new(),
         data,
@@ -748,7 +759,7 @@ fn open_with(
     };
     // The menu's constructor counts the viewer (`container.startOpen`).
     for pos in menu.viewed().into_iter().flatten() {
-        blocks::start_open(level, pos, who.spectator, menu.opener);
+        blocks::start_open(level, pos, who.spectator || who.vanished, menu.opener);
     }
     if let Storage::Mount(mount) = request.storage {
         // `openHorseInventory` / `openNautilusInventory`.
@@ -818,6 +829,7 @@ pub fn open_requests(level: &mut Level, requests: Vec<MenuRequest>) {
             spectator: p.game_mode == soulshale_config::GameMode::Spectator,
             infinite: p.game_mode == soulshale_config::GameMode::Creative,
             disconnected: false,
+            vanished: p.vanished(),
         };
         let sink = std::sync::Arc::clone(&p.connection.sink);
         let mut out = Vec::new();
@@ -857,6 +869,7 @@ fn with_player<R>(
             spectator: p.game_mode == soulshale_config::GameMode::Spectator,
             infinite: p.game_mode == soulshale_config::GameMode::Creative,
             disconnected: false,
+            vanished: p.vanished(),
         };
         let sink = std::sync::Arc::clone(&p.connection.sink);
         f(&mut p.inventory, level, who, pos, &mut drops, sink.as_ref())
@@ -907,9 +920,17 @@ pub fn close(
     let Some(mut menu) = inv.container.take() else {
         return;
     };
+    if let Some(opener) = menu.opener
+        && level.block_log_on()
+    {
+        level.log_container_close(opener);
+    }
     if let Some(hooks) = level.hooks_for(soulshale_abi::event::INVENTORY_CLOSE) {
         let mut ev = menu_event(&menu, soulshale_abi::event::INVENTORY_CLOSE);
         ev.pos = menu.pos;
+        if sink.is_none() && !who.disconnected {
+            ev.flags |= soulshale_abi::v2::events::menu_flag::CLIENT;
+        }
         hooks.event(crate::hooks::HookWorld::of(level), &mut ev);
     }
     if let Some(sink) = sink {
@@ -922,7 +943,7 @@ pub fn close(
     give_back(inv, carried, who, drops);
     // `ChestMenu.removed` etc.: one viewer less.
     for pos in menu.viewed().into_iter().flatten() {
-        blocks::stop_open(level, pos, who.spectator, menu.opener);
+        blocks::stop_open(level, pos, who.spectator || who.vanished, menu.opener);
     }
     // `CraftingMenu.removed`: the grid goes back; workstations give their inputs back.
     if menu.kind == MenuKind::Crafting {
@@ -1013,6 +1034,7 @@ pub fn close_on_leave(
         spectator,
         infinite: false,
         disconnected: true,
+        vanished: false,
     };
     close(inv, level, who, drops, None);
     let carried = std::mem::take(&mut inv.menu.carried);
@@ -1020,6 +1042,18 @@ pub fn close_on_leave(
     for i in 0..inv.craft.len() {
         let stack = inv.craft.get_mut(i).map(std::mem::take).unwrap_or_default();
         give_back(inv, stack, who, drops);
+    }
+}
+
+/// The identities of the block entities a menu on `storage` is opened on.
+fn opened_on(level: &Level, storage: Storage) -> [Option<u32>; 2] {
+    match storage {
+        Storage::Block(p) | Storage::Ender(p) => [level.block_entity_identity(p), None],
+        Storage::Double(a, b) => [
+            level.block_entity_identity(a),
+            level.block_entity_identity(b),
+        ],
+        _ => [None, None],
     }
 }
 
@@ -1040,29 +1074,37 @@ pub fn still_valid(
     if menu.plugin {
         return true;
     }
-    let block_ok = |pos: BlockPos| -> bool {
+    // `getBlockEntity(pos) == this`: still the block entity it was opened on.
+    let same = |pos: BlockPos, half: usize| {
+        let id = level.block_entity_identity(pos);
+        id.is_some() && id == menu.opened_on[half]
+    };
+    let block_ok = |pos: BlockPos, half: usize| -> bool {
         match level.block_entity(pos) {
             Some(
                 BlockEntity::Container(_)
                 | BlockEntity::Hopper(_)
                 | BlockEntity::Furnace(_)
                 | BlockEntity::BrewingStand(_)
-                | BlockEntity::Crafter(_)
-                | BlockEntity::Beacon(_),
-            ) => in_range(pos),
-            // `bookAccess.stillValid`: the lectern still has its book.
-            Some(BlockEntity::Lectern(l)) => !l.book.is_empty() && in_range(pos),
+                | BlockEntity::Crafter(_),
+            ) => same(pos, half) && in_range(pos),
+            // `BeaconMenu.stillValid`: any beacon block there.
+            Some(BlockEntity::Beacon(_)) => in_range(pos),
+            // `bookAccess.stillValid`: the same lectern still has its book.
+            Some(BlockEntity::Lectern(l)) => same(pos, half) && !l.book.is_empty() && in_range(pos),
             _ => false,
         }
     };
     match menu.storage {
-        Storage::Block(pos) => block_ok(pos),
-        Storage::Double(a, b) => block_ok(a) && block_ok(b),
+        Storage::Block(pos) => block_ok(pos, 0),
+        Storage::Double(a, b) => block_ok(a, 0) && block_ok(b, 1),
         Storage::Ender(pos) => {
-            matches!(
-                level.block_entity(pos),
-                Some(BlockEntity::EnderChest { .. })
-            ) && in_range(pos)
+            same(pos, 0)
+                && matches!(
+                    level.block_entity(pos),
+                    Some(BlockEntity::EnderChest { .. })
+                )
+                && in_range(pos)
         }
         Storage::Local => {
             let block = level.block(menu.pos).block();

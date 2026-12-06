@@ -28,6 +28,8 @@ load.on::<event::BlockBreak>()
 - **Context**: the handler runs on the owner of the event's subject; `ctx` owns it.
 - **Nested events**: by default a handler does not run for an event the plugin's own call
   caused on the same thread; `nested()` lets it.
+- **Later**: through the C ABI (`events.subscribe`, `soulshale.events` 2.14) a handler can also
+  be added while the plugin is enabled, from any thread; the next event of its kind reaches it.
 
 The kinds cover players (join, leave, login, chat, commands, movement, interaction, items,
 deaths, respawns, game modes, advancements, plugin messages, ...), entities (damage, death,
@@ -36,7 +38,8 @@ blocks (break, place, drops, growth, fluids, fire, pistons, signs, dispensers, .
 inventories (open, click, drag, close, crafting, anvils, furnaces, hoppers, enchanting,
 brewing), worlds (chunks, saves, weather, time, portals, loading and unloading,
 pregeneration) and the server's operator tools (maintenance mode, restarts, backups, vanish;
-they can also be used through `soulshale.server` 2.2). The crate
+they can also be used through `soulshale.server` 2.2) and the built-in [voice chat](voice.md)
+(`event::VoiceConnected`, `event::VoiceDisconnected`, `event::VoiceSpeak`, events 2.13). The crate
 documentation of `soulshale_plugin::event` lists every kind with its record.
 
 ## Plugin events

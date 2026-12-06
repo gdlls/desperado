@@ -40,10 +40,9 @@ pub(super) fn push_entities(t: &mut Tick<'_, '_>) {
                 && crate::entities::mob_pushable(chunks, t.ents, o, m)
         }) || t.ents.minecart(o).is_some()
             || t.ents.boat(o).is_some()
-            || t.ents.player(o).is_some_and(|p| {
-                !p.survival.is_dead_or_dying()
-                    && p.game_mode != soulshale_config::GameMode::Spectator
-            })
+            || t.ents
+                .player(o)
+                .is_some_and(|p| !p.survival.is_dead_or_dying() && !p.unseen())
     });
     pushable::retain(t.ents, t.cx.team_push.as_ref(), id, &mut ids);
     if ids.is_empty() {
@@ -208,7 +207,8 @@ pub fn player_ai_step_end(
     let Some(p) = ents.player(player) else {
         return;
     };
-    let spectator = p.game_mode == soulshale_config::GameMode::Spectator;
+    // A vanished player pushes and touches nothing either (no pickups).
+    let spectator = p.unseen();
     let step = p.survival.server_step;
     let Some(home) = ents.store.get(player).map(|e| e.pos()) else {
         return;
@@ -271,10 +271,9 @@ pub fn player_push_entities(
             m.kind != super::super::Kind::EnderDragon
                 && crate::entities::mob_pushable(chunks, ents, o, m)
         }) || ents.minecart(o).is_some()
-            || ents.player(o).is_some_and(|p| {
-                !p.survival.is_dead_or_dying()
-                    && p.game_mode != soulshale_config::GameMode::Spectator
-            })
+            || ents
+                .player(o)
+                .is_some_and(|p| !p.survival.is_dead_or_dying() && !p.unseen())
     });
     pushable::retain(ents, teams, player, &mut ids);
     for other in ids {

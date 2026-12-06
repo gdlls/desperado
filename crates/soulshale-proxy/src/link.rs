@@ -170,6 +170,8 @@ impl Tx {
         if self.out.capacity() > 1 << 20 {
             self.out.shrink_to(64 * 1024);
         }
+        // The encoder's buffers grew for a large packet: given back, like `out`.
+        self.encoder.trim(1 << 20);
         match r {
             Ok(r) => r,
             Err(_) => Err(std::io::ErrorKind::TimedOut.into()),

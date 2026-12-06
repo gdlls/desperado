@@ -574,7 +574,7 @@ fn alive(ents: &Entities, id: Option<EntityId>) -> bool {
         return m.is_alive();
     }
     if let Some(p) = ents.player(id) {
-        return !p.survival.is_dead_or_dying() && p.game_mode != GameMode::Spectator;
+        return !p.survival.is_dead_or_dying() && !p.unseen();
     }
     ents.store.get(id).is_some()
 }

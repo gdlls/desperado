@@ -3,7 +3,7 @@
 //! and their memory). The ticks keep nothing for them beyond the tick history of
 //! [`TickTimes`](crate::tick_rate::TickTimes) and the profiler's flag.
 
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use soulshale_base::ChunkPos;
@@ -11,13 +11,16 @@ use soulshale_base::hash::FxHashMap;
 use soulshale_data::entity::EntityTypeId;
 
 use crate::profiler::Profiler;
+use crate::profiler::lag::LagReport;
 use crate::world::ServerWorld;
 
 /// Server-wide state of the diagnostics (in [`Global`](crate::global::Global)).
 #[derive(Debug)]
 pub(crate) struct Diagnostics {
-    /// `/soulshale profile`.
+    /// `/soulshale profile` and `/soulshale lag`.
     pub(crate) profiler: Profiler,
+    /// The report of the last `/soulshale lag`, for its pages.
+    pub(crate) lag: Mutex<Option<Arc<LagReport>>>,
     /// When the server started.
     pub(crate) started: Instant,
     /// The CPU time of the process at the last `/soulshale status`.
@@ -28,6 +31,7 @@ impl Diagnostics {
     pub(crate) fn new() -> Self {
         Diagnostics {
             profiler: Profiler::default(),
+            lag: Mutex::new(None),
             started: Instant::now(),
             cpu: Mutex::new(None),
         }

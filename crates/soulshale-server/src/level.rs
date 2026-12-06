@@ -139,6 +139,19 @@ impl LevelState {
                 None
             })
             .unwrap_or_else(|| {
+                // An existing world without level data: say so, Vanilla stays silent (#713).
+                if ["dimensions", "region", "players", "playerdata"]
+                    .iter()
+                    .any(|d| level_dir.join(d).is_dir())
+                {
+                    log::warn!(
+                        "{} and level.dat_old are missing, but the world has saved chunks or \
+                         players: starting with new level data (spawn point, time, weather and \
+                         world settings start over). Restore level.dat from a backup to keep \
+                         them.",
+                        level_dir.join("level.dat").display()
+                    );
+                }
                 let mut new = LevelData::new(&setup.level_name);
                 new.hardcore = setup.hardcore;
                 new
@@ -262,6 +275,18 @@ impl LevelState {
     /// A field of `level.dat` the server does not model (fields of older versions).
     pub(crate) fn legacy(&self, key: &str) -> Option<Tag> {
         lock(&self.level_data).other.get(key).cloned()
+    }
+
+    /// Replaces (or with `None` removes) a field of `level.dat` the server does not model
+    /// (plugin data); written with the next save of `level.dat`.
+    pub(crate) fn set_other(&self, key: &str, tag: Option<Tag>) {
+        let mut data = lock(&self.level_data);
+        match tag {
+            Some(tag) => data.other.insert(key, tag),
+            None => {
+                data.other.remove(key);
+            }
+        }
     }
 
     /// `WorldData.isDifficultyLocked`.

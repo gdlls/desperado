@@ -985,8 +985,9 @@ pub fn use_end_crystal(
     level: &mut Level,
     uuid: u128,
     on: BlockPos,
-    player: Option<soulshale_world::entity::EntityId>,
+    placing: &crate::gameplay_actions::Placing<'_>,
 ) -> bool {
+    let player = placing.player;
     let b = level.block(on).block();
     if b != ids::OBSIDIAN && b != ids::BEDROCK {
         return false;
@@ -1030,7 +1031,10 @@ pub fn use_end_crystal(
             ..super::Crystal::default()
         })),
     );
-    if !level.spawned(id, soulshale_abi::spawn_reason::DEFAULT, 0) {
+    // Bukkit's `EntityPlaceEvent`: cancelled, nothing is placed and the item stays.
+    if !level.place_event(crate::gameplay_actions::action::ENTITY_PLACE, id, placing)
+        || !level.spawned(id, soulshale_abi::spawn_reason::DEFAULT, 0)
+    {
         return false;
     }
     let place = crate::level::game_event::events().entity_place;

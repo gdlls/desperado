@@ -188,20 +188,24 @@ pub fn tags_equal(a: &Tag, b: &Tag) -> bool {
     }
 }
 
-/// [`tags_equal`] of two compounds (the last entry of a duplicated name counts).
+/// [`tags_equal`] of two compounds (the last entry of a duplicated name counts). Sorted entry
+/// lists keep it at `n log n` for large compounds.
 fn compounds_equal(a: &Compound, b: &Compound) -> bool {
-    fn keys(c: &Compound) -> Vec<&str> {
-        let mut k: Vec<&str> = c.iter().map(|(k, _)| k).collect();
-        k.sort_unstable();
-        k.dedup();
-        k
+    fn entries(c: &Compound) -> Vec<(&str, &Tag)> {
+        let mut e: Vec<(&str, &Tag)> = c.iter().collect();
+        // Stable: of equal names the last entry stays last, and `dedup_by` keeps the first, so
+        // the order is reversed first.
+        e.reverse();
+        e.sort_by(|x, y| x.0.cmp(y.0));
+        e.dedup_by(|x, y| x.0 == y.0);
+        e
     }
-    let ka = keys(a);
-    ka == keys(b)
-        && ka.iter().all(|k| match (a.get(k), b.get(k)) {
-            (Some(x), Some(y)) => tags_equal(x, y),
-            _ => false,
-        })
+    let (ea, eb) = (entries(a), entries(b));
+    ea.len() == eb.len()
+        && ea
+            .iter()
+            .zip(&eb)
+            .all(|(x, y)| x.0 == y.0 && tags_equal(x.1, y.1))
 }
 
 #[cfg(test)]

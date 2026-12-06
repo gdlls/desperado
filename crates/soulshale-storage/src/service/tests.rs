@@ -338,6 +338,9 @@ fn own_format_chunks_reload_from_many_threads() {
     let chunk_at = |n: i32| {
         let mut chunk = base[n as usize % base.len()].clone();
         chunk.pos = pos(n);
+        for entity in &mut chunk.block_entities {
+            entity.pos = crate::chunk_nbt::in_chunk(chunk.pos, entity.pos);
+        }
         with_unused_biomes(&mut chunk, biomes, n as usize);
         chunk
     };

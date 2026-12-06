@@ -116,10 +116,14 @@ const HELP: [(&str, &str, &str); 8] = [
     ("/lobby", "", "back to the lobby"),
 ];
 
-/// `/world help`.
-pub(super) fn help() -> Outcome {
+/// The `/world help` line only admins see.
+const ADMIN_HELP: (&str, &str, &str) = ("/world follow", "<player>", "watch a player, unseen");
+
+/// `/world help`; with the admins' lines for an admin.
+pub(super) fn help(admin: bool) -> Outcome {
     let mut out = header("Your world");
-    for (cmd, arg, what) in HELP {
+    let admin = admin.then_some(ADMIN_HELP);
+    for (cmd, arg, what) in HELP.into_iter().chain(admin) {
         let typed = if arg.is_empty() {
             cmd.to_owned()
         } else {

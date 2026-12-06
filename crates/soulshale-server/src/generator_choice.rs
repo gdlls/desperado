@@ -15,6 +15,21 @@ use soulshale_config::{GenerationRules, GeneratorEngine, plugin_generator};
 use soulshale_plugin_host::PluginHost;
 use soulshale_storage::level_dat::GeneratorRecord;
 
+/// The stored generator choice of the default world's `dimension`: in its `level.dat`, else
+/// (a plugin world created at runtime, loaded by its data pack dimension now) in the
+/// `level.dat` of its own folder below `level_dir`.
+pub(crate) fn stored(
+    level: &crate::level::LevelState,
+    level_dir: &Path,
+    dimension: &str,
+) -> Option<GeneratorRecord> {
+    level.generator(dimension).or_else(|| {
+        let dir = crate::worlds::plugin_key_dir(level_dir, dimension)?;
+        let data = soulshale_storage::level_dat::LevelData::read(&dir).ok()??;
+        data.generator(dimension)
+    })
+}
+
 /// What the configuration asks for: an extra world's `generator` when it names a plugin
 /// generator, else `generation.generator`, else the plugin generator a Bukkit server gave the
 /// world in its `bukkit.yml` (`bukkit`, see [`bukkit_yml`]), with `generation.engine`.
@@ -40,6 +55,14 @@ pub(crate) fn configured(
 /// `<level-name>`, `<level-name>_nether` and `<level-name>_the_end`).
 pub(crate) fn bukkit_yml(server_dir: &Path, world: &str) -> Option<String> {
     let text = std::fs::read_to_string(server_dir.join("bukkit.yml")).ok()?;
+    if let Some(error) = soulshale_config::migrate::yaml_error(&text) {
+        // As Paper: a broken bukkit.yml is read as empty; it is never written over.
+        log::error!(
+            "bukkit.yml is no valid YAML ({error}): it names no generator for world {world}, so \
+             the world's configured generator is used; the file is left as it is"
+        );
+        return None;
+    }
     let generator = format!("bukkit:{}", bukkit_yml_generator(&text, world)?);
     match plugin_generator(&generator) {
         Some(Ok(_)) => Some(generator),
@@ -51,13 +74,20 @@ pub(crate) fn bukkit_yml(server_dir: &Path, world: &str) -> Option<String> {
 }
 
 /// The Bukkit name of a dimension of the default world `level_name`; `None` for a dimension
-/// Bukkit has no world of its own for.
+/// Bukkit has no world of its own for. A data pack's dimension of another namespace is
+/// `<level>_<namespace>_<path>`, as Paper names it (the worlds of a `WorldCreator` key).
 pub(crate) fn bukkit_world_name(level_name: &str, dimension: &str) -> Option<String> {
     match dimension {
         "minecraft:overworld" => Some(level_name.to_owned()),
         "minecraft:the_nether" => Some(format!("{level_name}_nether")),
         "minecraft:the_end" => Some(format!("{level_name}_the_end")),
-        _ => None,
+        other => match other.split_once(':') {
+            Some((namespace, path)) if namespace != "minecraft" => Some(format!(
+                "{level_name}_{namespace}_{}",
+                path.replace('/', "_")
+            )),
+            _ => None,
+        },
     }
 }
 
@@ -321,5 +351,10 @@ mod tests {
             bukkit_world_name("survival", "minecraft:the_nether").as_deref(),
             Some("survival_nether")
         );
+        assert_eq!(
+            bukkit_world_name("world", "iris:iw/one").as_deref(),
+            Some("world_iris_iw_one")
+        );
+        assert_eq!(bukkit_world_name("world", "minecraft:other"), None);
     }
 }

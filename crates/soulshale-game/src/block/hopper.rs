@@ -248,8 +248,8 @@ fn eject_items(level: &mut Level, pos: BlockPos, state: BlockState) -> bool {
 
 /// Whether plugins let a hopper (or the hopper minecart `minecart`) move one item of `stack`
 /// from `from` into `to` (`INVENTORY_MOVE_ITEM`, Bukkit's `InventoryMoveItemEvent`). `true`
-/// when no plugin listens.
-fn move_allowed(
+/// when no plugin listens. Droppers ask it as well.
+pub(super) fn move_allowed(
     level: &Level,
     from: ContainerRef,
     to: ContainerRef,

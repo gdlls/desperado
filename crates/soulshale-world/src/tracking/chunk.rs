@@ -451,6 +451,17 @@ impl EntityTracker for ChunkTracker {
             .map_or(&[], |t| &t.seen_by)
     }
 
+    fn tracks(&self, entity: EntityId) -> bool {
+        self.tracked
+            .get(index(entity) as usize)
+            .and_then(Option::as_ref)
+            .is_some_and(|t| t.id == entity)
+    }
+
+    fn range(&self, kind: EntityTypeId) -> i32 {
+        self.settings.range(kind)
+    }
+
     fn seen_of(&self, viewer: EntityId, out: &mut Vec<NetworkId>) {
         let Some(slot) = viewer_of(&self.viewer_slot, &self.viewers, viewer) else {
             return;

@@ -306,7 +306,7 @@ impl Session {
         let port = self.shared.config.bind.port();
         log::info!(
             "Bedrock player {} transferred to {}:{port}",
-            self.peer,
+            self.shown(),
             t.host
         );
         self.send(id::TRANSFER, &bp::transfer(&t.host, port));

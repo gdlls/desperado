@@ -5,7 +5,7 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
-use std::sync::{Arc, PoisonError, RwLock};
+use std::sync::{Arc, Mutex, PoisonError, RwLock};
 
 use rustc_hash::FxHashMap;
 use soulshale_datapack::LoadedPacks;
@@ -28,6 +28,8 @@ pub struct StructureTemplateManager {
     /// Outlines read by [`Self::outline`]: small (size and jigsaw blocks), so they stay and a
     /// generator that is built again does not read every template file again.
     outlines: RwLock<FxHashMap<String, Arc<StructureTemplate>>>,
+    /// Held by [`Self::read_outlines`]: generators built at the same time read each file once.
+    reading: Mutex<()>,
     /// Bytes the file-loaded templates of the cache may take.
     cache_limit: AtomicUsize,
     /// Use counter for the least recently used order.
@@ -97,6 +99,7 @@ impl StructureTemplateManager {
             generated: None,
             cache: RwLock::new(FxHashMap::default()),
             outlines: RwLock::new(FxHashMap::default()),
+            reading: Mutex::new(()),
             cache_limit: AtomicUsize::new(DEFAULT_CACHE_LIMIT),
             clock: AtomicU64::new(0),
             clock_at_trim: AtomicU64::new(0),
@@ -186,13 +189,44 @@ impl StructureTemplateManager {
         }
     }
 
-    /// Forgets the outlines read for parsing pools ([`Self::outline`]): the parsed elements keep
-    /// what they need, and the next parse reads the files again.
-    pub fn clear_outlines(&self) {
-        *self
-            .outlines
-            .write()
-            .unwrap_or_else(PoisonError::into_inner) = FxHashMap::default();
+    /// Reads the outlines of the templates `ids` (qualified) that are neither cached nor read
+    /// yet, on up to one thread per core, so the pool parse that follows finds them
+    /// ([`Self::outline`]) instead of reading the files one by one. Ids without a file are left
+    /// to that parse.
+    pub fn read_outlines(&self, ids: &[String]) {
+        let _reading = self.reading.lock().unwrap_or_else(PoisonError::into_inner);
+        let todo: Vec<&String> = {
+            let cache = self.cache.read().unwrap_or_else(PoisonError::into_inner);
+            let outlines = self.outlines.read().unwrap_or_else(PoisonError::into_inner);
+            ids.iter()
+                .filter(|id| !outlines.contains_key(*id))
+                .filter(|id| cache.get(*id).is_none_or(|e| e.template.is_none()))
+                .collect()
+        };
+        let threads = std::thread::available_parallelism()
+            .map_or(1, std::num::NonZeroUsize::get)
+            .min(todo.len())
+            .min(16);
+        if threads <= 1 {
+            return;
+        }
+        let next = AtomicUsize::new(0);
+        std::thread::scope(|scope| {
+            for _ in 0..threads {
+                scope.spawn(|| {
+                    while let Some(&id) = todo.get(next.fetch_add(1, Ordering::Relaxed)) {
+                        // A file that fails to read is reported by the parse.
+                        if let Ok(Some(template)) = self.load(id, true) {
+                            self.outlines
+                                .write()
+                                .unwrap_or_else(PoisonError::into_inner)
+                                .entry(id.clone())
+                                .or_insert(template);
+                        }
+                    }
+                });
+            }
+        });
     }
 
     /// A manager of a world: its `generated` directory first, then the pack directories.
@@ -295,6 +329,7 @@ impl StructureTemplateManager {
         if path
             .split('/')
             .any(|p| p.is_empty() || p == "." || p == "..")
+            || !portable(namespace)
         {
             return None;
         }

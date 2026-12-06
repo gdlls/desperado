@@ -8,8 +8,8 @@ use super::Worlds;
 use super::command::DIFFICULTIES;
 use crate::Shared;
 
-/// Subcommands with a `<player>` argument the proxy suggests.
-const WITH_PLAYER: [&str; 3] = ["invite", "uninvite", "join"];
+/// Subcommands with a `<player>` argument the proxy suggests (`follow` only for admins).
+const WITH_PLAYER: [&str; 4] = ["invite", "uninvite", "join", "follow"];
 /// Subcommands without arguments.
 const PLAIN: [&str; 3] = ["home", "list", "help"];
 
@@ -60,12 +60,13 @@ fn exists(tree: &CommandTree, root: usize, name: &str) -> bool {
     })
 }
 
-/// Adds `/world` (with all its subcommands and arguments) and `/lobby` under `root`.
-pub(crate) fn inject(tree: &mut CommandTree, root: usize, world: bool, lobby: bool) {
+/// Adds `/world` (with all its subcommands and arguments) and `/lobby` under `root`; `admin`
+/// adds the admins' subcommands.
+pub(crate) fn inject(tree: &mut CommandTree, root: usize, world: bool, lobby: bool, admin: bool) {
     let mut top = Vec::new();
     if world && !exists(tree, root, "world") {
         let mut subs = Vec::new();
-        for name in WITH_PLAYER {
+        for name in WITH_PLAYER.into_iter().filter(|n| admin || *n != "follow") {
             let Some(arg) = push(tree, player()) else {
                 return;
             };
@@ -94,22 +95,23 @@ pub(crate) fn inject(tree: &mut CommandTree, root: usize, world: bool, lobby: bo
     }
 }
 
-/// The names to suggest for `/world <sub> <player>`: online players for `invite`, invited
-/// players for `uninvite`, owners who invited the player for `join`.
+/// The names to suggest for `/world <sub> <player>`: online players for `invite` (and an
+/// admin's `follow`), invited players for `uninvite`, owners who invited the player for `join`
+/// (every owner for an admin).
 pub(crate) fn names(
     worlds: &Worlds,
     shared: &Shared,
-    id: Uuid,
-    me: &str,
+    (id, me): (Uuid, &str),
     sub: &str,
+    admin: bool,
 ) -> Vec<String> {
     match sub {
-        "invite" => shared.players.lock().map_or_else(
+        "invite" | "follow" => shared.players.lock().map_or_else(
             |_| Vec::new(),
             |players| {
                 players
                     .values()
-                    .filter(|p| p.name != me)
+                    .filter(|p| p.name != me && !p.vanished)
                     .map(|p| p.name.clone())
                     .collect()
             },
@@ -125,7 +127,7 @@ pub(crate) fn names(
             .lock()
             .worlds
             .iter()
-            .filter(|w| w.invited.iter().any(|f| f.is(id, me)))
+            .filter(|w| admin || w.invited.iter().any(|f| f.is(id, me)))
             .map(|w| w.owner_name.clone())
             .collect(),
         "difficulty" => DIFFICULTIES.iter().map(|d| (*d).to_owned()).collect(),

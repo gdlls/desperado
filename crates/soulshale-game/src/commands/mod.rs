@@ -19,12 +19,15 @@ mod execute;
 mod items;
 mod players;
 mod server;
+mod soulshale_op;
 mod sound;
 mod system;
 mod world;
 mod world_state;
 
+pub use soulshale_op::SoulshaleOp;
 pub use sound::SOUND_SOURCES;
+pub use system::ScheduleOp;
 
 pub use soulshale_command::Dispatcher;
 
@@ -109,12 +112,24 @@ pub mod suggest {
     pub const PLUGINS: &str = "plugins";
     /// Plugin files in the plugins folder that are not loaded (`/soulshale plugins load`).
     pub const PLUGIN_FILES: &str = "plugin.files";
-    /// Common durations in seconds (`/soulshale profile`, `/soulshale restart`).
+    /// Common durations in seconds (`/soulshale profile`, `/soulshale lag`, `/soulshale restart`).
     pub const SOULSHALE_SECONDS: &str = "soulshale.seconds";
     /// Common radii in blocks (`/soulshale pregen <world> <radius>`).
     pub const SOULSHALE_RADIUS: &str = "soulshale.radius";
+    /// The backups of the server (`/soulshale backup restore|export`).
+    pub const SOULSHALE_BACKUPS: &str = "soulshale.backups";
+    /// The forks of worlds (`/soulshale fork tp|reset|delete`).
+    pub const SOULSHALE_FORKS: &str = "soulshale.forks";
+    /// The scheduled tasks (`/soulshale schedule run|skip|pause|resume|remove`).
+    pub const SOULSHALE_SCHEDULE_TASKS: &str = "soulshale.schedule.tasks";
+    /// Examples of `<when>` (`/soulshale schedule add`).
+    pub const SOULSHALE_SCHEDULE_WHEN: &str = "soulshale.schedule.when";
+    /// The same quoted, for a `<when>` followed by a text.
+    pub const SOULSHALE_SCHEDULE_WHEN_QUOTED: &str = "soulshale.schedule.when.quoted";
     /// The actions of `/soulshale replay`.
     pub const SOULSHALE_REPLAY: &str = "soulshale.replay";
+    /// The filters of the block log (`/soulshale blocklog lookup`, `rollback`, `restore`).
+    pub const SOULSHALE_BLOCKLOG_FILTER: &str = "soulshale.blocklog.filter";
     /// Keys of `soulshale.toml` (`/soulshale config get|reset`).
     pub const SOULSHALE_CONFIG_KEY: &str = "soulshale.config.key";
     /// A key of `soulshale.toml` and its value (`/soulshale config set`).
@@ -542,275 +557,6 @@ pub enum WaypointOp {
     ColorReset,
     StyleReset,
     StyleSet,
-}
-
-/// The subcommands of Soulshale's own `soulshale` (`soul`) command.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum SoulshaleOp {
-    /// `soulshale [help [<page>]]`: the subcommands the source may use, in pages.
-    Help,
-    /// `soulshale version`.
-    Version,
-    /// `soulshale status`.
-    Status,
-    /// `soulshale tps`, `tps`.
-    Tps,
-    /// `soulshale mspt`, `mspt`.
-    Mspt,
-    /// `soulshale profile [<seconds>]`.
-    Profile,
-    /// `soulshale chunks [<world>]`.
-    Chunks,
-    /// `soulshale entities [<world> [<type>]]`.
-    Entities,
-    /// `soulshale memory`.
-    Memory,
-    /// `soulshale reload config`.
-    ReloadConfig,
-    /// `soulshale config`: the sections of `soulshale.toml` (#615).
-    Config,
-    /// `soulshale config list [<section>] [<page>]`.
-    ConfigList,
-    /// `soulshale config get <key>`.
-    ConfigGet,
-    /// `soulshale config set <key> <value>`.
-    ConfigSet,
-    /// `soulshale config reset <key>`.
-    ConfigReset,
-    /// `soulshale config search <text>`.
-    ConfigSearch,
-    /// `soulshale debug <player>`.
-    Debug,
-    /// `soulshale session`: the session recording (#374).
-    Session,
-    /// `soulshale session mark [<note>]`.
-    SessionMark,
-    /// `soulshale replay [<args>]`: the replay viewer.
-    Replay,
-    /// `soulshale tablist <targets> set <header> <footer>`: the player list header and footer.
-    TabListSet,
-    /// `soulshale tablist <targets> clear`.
-    TabListClear,
-    /// `soulshale plugins [list]`: the plugins with their state and version.
-    Plugins,
-    /// `soulshale plugins reload [<plugin>]`: every hosted (Java) plugin, or one.
-    PluginsReload,
-    /// `soulshale plugins enable <plugin>`.
-    PluginsEnable,
-    /// `soulshale plugins disable <plugin>`.
-    PluginsDisable,
-    /// `soulshale plugins load <file>`: a plugin jar added while the server runs.
-    PluginsLoad,
-    /// `soulshale maintenance`: whether maintenance mode is on.
-    Maintenance,
-    /// `soulshale maintenance on [<reason>]`.
-    MaintenanceOn,
-    /// `soulshale maintenance kick [<reason>]`: on, and players without bypass are kicked.
-    MaintenanceKick,
-    /// `soulshale maintenance off`.
-    MaintenanceOff,
-    /// `soulshale restart [<seconds> [<reason>]]`: a restart after a countdown.
-    Restart,
-    /// `soulshale restart cancel`.
-    RestartCancel,
-    /// `soulshale backup [status]`.
-    BackupStatus,
-    /// `soulshale backup now`.
-    BackupNow,
-    /// `soulshale backup list`.
-    BackupList,
-    /// `soulshale save [status]`: what the worlds still have to write.
-    SaveStatus,
-    /// `soulshale players [<page>]`.
-    Players,
-    /// `soulshale ping [<player>]`.
-    Ping,
-    /// `soulshale worlds`.
-    Worlds,
-    /// `soulshale pregen <world> (<radius>|border) [<center>]`.
-    PregenStart,
-    /// `soulshale pregen status`.
-    PregenStatus,
-    /// `soulshale pregen pause [<world>]`.
-    PregenPause,
-    /// `soulshale pregen resume [<world>]`.
-    PregenResume,
-    /// `soulshale pregen cancel [<world>]`.
-    PregenCancel,
-    /// `soulshale dump`: a zip for bug reports.
-    Dump,
-    /// `soulshale vanish [<player>]`.
-    Vanish,
-}
-
-impl SoulshaleOp {
-    /// Permission node of `soulshale ping <player>` (another player's ping), with its default
-    /// level.
-    pub const PING_OTHERS: (&'static str, u8) =
-        ("soulshale.command.ping.others", level::GAMEMASTERS);
-    /// Permission node of `soulshale vanish <player>` (another player), with its default level.
-    pub const VANISH_OTHERS: (&'static str, u8) =
-        ("soulshale.command.vanish.others", level::ADMINS);
-    /// Permission node of seeing vanished players, with its default level.
-    pub const VANISH_SEE: (&'static str, u8) = ("soulshale.command.vanish.see", level::ADMINS);
-    /// Permission node of joining while maintenance mode is on, with its default level.
-    pub const MAINTENANCE_BYPASS: (&'static str, u8) =
-        ("soulshale.command.maintenance.bypass", level::ADMINS);
-
-    /// The subcommands with their permission nodes and default permission levels, in help
-    /// order.
-    pub const SUBCOMMANDS: [(SoulshaleOp, &'static str, &'static str, u8); 25] = [
-        (
-            SoulshaleOp::Version,
-            "version",
-            "soulshale.command.version",
-            level::ALL,
-        ),
-        (
-            SoulshaleOp::Tps,
-            "tps",
-            "soulshale.command.tps",
-            level::GAMEMASTERS,
-        ),
-        (
-            SoulshaleOp::Mspt,
-            "mspt",
-            "soulshale.command.mspt",
-            level::GAMEMASTERS,
-        ),
-        (
-            SoulshaleOp::Status,
-            "status",
-            "soulshale.command.status",
-            level::ADMINS,
-        ),
-        (
-            SoulshaleOp::Memory,
-            "memory",
-            "soulshale.command.memory",
-            level::ADMINS,
-        ),
-        (
-            SoulshaleOp::Chunks,
-            "chunks",
-            "soulshale.command.chunks",
-            level::ADMINS,
-        ),
-        (
-            SoulshaleOp::Entities,
-            "entities",
-            "soulshale.command.entities",
-            level::ADMINS,
-        ),
-        (
-            SoulshaleOp::Profile,
-            "profile",
-            "soulshale.command.profile",
-            level::OWNERS,
-        ),
-        (
-            SoulshaleOp::ReloadConfig,
-            "reload",
-            "soulshale.command.reload",
-            level::OWNERS,
-        ),
-        (
-            SoulshaleOp::Config,
-            "config",
-            "soulshale.command.config",
-            level::OWNERS,
-        ),
-        (
-            SoulshaleOp::Debug,
-            "debug",
-            "soulshale.command.debug",
-            level::OWNERS,
-        ),
-        (
-            SoulshaleOp::Session,
-            "session",
-            "soulshale.command.session",
-            level::GAMEMASTERS,
-        ),
-        (
-            SoulshaleOp::Replay,
-            "replay",
-            "soulshale.command.replay",
-            level::ADMINS,
-        ),
-        (
-            SoulshaleOp::TabListSet,
-            "tablist",
-            "soulshale.command.tablist",
-            level::ADMINS,
-        ),
-        (
-            SoulshaleOp::Plugins,
-            "plugins",
-            "soulshale.command.plugins",
-            level::OWNERS,
-        ),
-        (
-            SoulshaleOp::Players,
-            "players",
-            "soulshale.command.players",
-            level::ADMINS,
-        ),
-        (
-            SoulshaleOp::Ping,
-            "ping",
-            "soulshale.command.ping",
-            level::ALL,
-        ),
-        (
-            SoulshaleOp::Worlds,
-            "worlds",
-            "soulshale.command.worlds",
-            level::ADMINS,
-        ),
-        (
-            SoulshaleOp::SaveStatus,
-            "save",
-            "soulshale.command.save",
-            level::ADMINS,
-        ),
-        (
-            SoulshaleOp::Vanish,
-            "vanish",
-            "soulshale.command.vanish",
-            level::ADMINS,
-        ),
-        (
-            SoulshaleOp::Maintenance,
-            "maintenance",
-            "soulshale.command.maintenance",
-            level::OWNERS,
-        ),
-        (
-            SoulshaleOp::Restart,
-            "restart",
-            "soulshale.command.restart",
-            level::OWNERS,
-        ),
-        (
-            SoulshaleOp::BackupStatus,
-            "backup",
-            "soulshale.command.backup",
-            level::OWNERS,
-        ),
-        (
-            SoulshaleOp::PregenStatus,
-            "pregen",
-            "soulshale.command.pregen",
-            level::OWNERS,
-        ),
-        (
-            SoulshaleOp::Dump,
-            "dump",
-            "soulshale.command.dump",
-            level::OWNERS,
-        ),
-    ];
 }
 
 /// The subcommands of `fetchprofile`.
@@ -1384,6 +1130,32 @@ fn register_vanilla(d: &mut Dispatcher<CommandId>, version: &str) {
     server::register_stop(d);
     admin::register_transfer(d);
     server::register_whitelist(d);
+    permission_nodes(d);
+}
+
+/// Gives every Vanilla command the permission node Bukkit names it by,
+/// `minecraft.command.<name>` (an alias the node of the command it redirects to): a permission
+/// provider can grant or deny it, without its answer the Vanilla level decides as before.
+fn permission_nodes(d: &mut Dispatcher<CommandId>) {
+    let roots = d
+        .node(Dispatcher::<CommandId>::ROOT)
+        .map(|root| root.children.clone())
+        .unwrap_or_default();
+    for id in roots {
+        let Some(node) = d.node(id) else { continue };
+        let target = node.redirect.and_then(|r| d.node(r)).unwrap_or(node);
+        let name = target.name();
+        let name = name.strip_prefix("minecraft:").unwrap_or(name);
+        // Built once per command tree (at start and on reload): a few dozen short strings.
+        let permission: &'static str =
+            Box::leak(format!("minecraft.command.{name}").into_boxed_str());
+        let requirement = soulshale_command::tree::Requirement {
+            level: node.requirement.level,
+            permission: Some(permission),
+            node_decides: true,
+        };
+        d.set_requirement(id, requirement);
+    }
 }
 
 /// A dispatcher with all commands.

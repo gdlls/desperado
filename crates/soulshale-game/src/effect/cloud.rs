@@ -204,7 +204,22 @@ pub fn potion_hit(
             let at = hit_entity
                 .and_then(|e| ents.store.get(e).map(|e| e.pos()))
                 .unwrap_or(center);
-            spawn_lingering(ents, Some(level), level.network_ids(), at, owner, stack);
+            let cloud = spawn_lingering(ents, Some(level), level.network_ids(), at, owner, stack);
+            // Bukkit's `LingeringPotionSplashEvent`: cancelled, the cloud goes again.
+            if let Some(potion) = projectile {
+                let hit = hit_entity
+                    .and_then(|e| ents.store.get(e))
+                    .map_or(0, |e| e.uuid());
+                let splash = crate::gameplay_actions::allowed(
+                    ents,
+                    crate::gameplay_actions::action::LINGERING_SPLASH,
+                    potion,
+                    |a| a.other_of(ents, Some(cloud)).holder(hit),
+                );
+                if !splash {
+                    ents.despawn(cloud);
+                }
+            }
         } else {
             splash(
                 level, ents, env, cx, projectile, owner, stack, &contents, potion_box, margin,
@@ -448,9 +463,8 @@ fn is_affected_by_potions(ents: &Entities, id: EntityId) -> bool {
     if let Some(m) = ents.mob(id) {
         return !m.is_dead_or_dying() && m.kind != crate::mob::Kind::ArmorStand;
     }
-    ents.player(id).is_some_and(|p| {
-        !p.survival.is_dead_or_dying() && p.game_mode != soulshale_config::GameMode::Spectator
-    })
+    ents.player(id)
+        .is_some_and(|p| !p.survival.is_dead_or_dying() && !p.unseen())
 }
 
 /// `ThrownLingeringPotion.onHitAsPotion`: a cloud of radius 3 that shrinks to nothing in 600

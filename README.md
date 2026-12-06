@@ -23,7 +23,7 @@
   <a href="https://discord.soulshale.org">Discord</a>
 </p>
 
-> **Beta.** Soulshale `0.1.0-beta.11` is a beta. Back up your worlds and report problems in the
+> **Beta.** Soulshale `0.1.0-beta.14` is a beta. Back up your worlds and report problems in the
 > [issues](https://github.com/hthoene/soulshale/issues) or on [Discord](https://discord.soulshale.org).
 
 ## Try it
@@ -60,11 +60,32 @@ Or get your own free Soulshale test server at [megapanel.cloud](https://megapane
 All numbers, charts and how they were measured:
 [docs.soulshale.org/benchmarks](https://docs.soulshale.org/benchmarks).
 
+### Even on a Raspberry Pi Zero 2 W
+
+[![Soulshale on a Raspberry Pi Zero 2 W](https://img.youtube.com/vi/9KON9IM9CcQ/maxresdefault.jpg)](https://youtu.be/9KON9IM9CcQ)
+
+A test with Soulshale `0.1.0-beta.13` on a Raspberry Pi Zero 2 W (four 1 GHz cores, 512 MB RAM),
+Raspberry Pi OS Lite 64-bit, a SanDisk Ultra microSD card and the built-in WiFi. Friends joined
+from outside over the internet.
+
+- Started in about **5 seconds** with a new world, limited to 3 of the 4 cores.
+- About **155 MiB RAM** with one player.
+- **8–11 ms per tick** while playing (50 ms is the limit for 20 ticks per second).
+
 ## Get started
 
 **Download** the program for your system from the
 [releases](https://github.com/hthoene/soulshale/releases), put it into its own folder and start it.
 On the first start, accept the [Minecraft EULA](https://aka.ms/MinecraftEULA).
+
+**Linux and Raspberry Pi (64-bit, systemd), with autostart:**
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/hthoene/soulshale/main/scripts/install.sh | sudo sh
+```
+
+It installs the newest release into `/opt/soulshale` as a service; run it again to update. Read
+[the script](scripts/install.sh) first if you like; `sh install.sh --help` lists its options.
 
 **Docker:**
 

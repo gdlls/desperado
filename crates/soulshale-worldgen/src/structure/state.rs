@@ -6,7 +6,6 @@ use soulshale_base::random::{LegacyRandom, RandomSource};
 
 use super::StructureSetId;
 use super::placement::{ConcentricRings, java_round};
-use crate::biome::BiomeResolver;
 use crate::generator::TerrainGenerator;
 
 /// How much the nice value of background ring searches is raised: under full load they get
@@ -175,26 +174,29 @@ impl<'g> StructureState<'g> {
         random: &mut LegacyRandom,
     ) -> Option<ChunkPos> {
         let generator = self.generator;
-        let mut resolver = generator
-            .biome_source()
-            .create_caching_resolver(generator.program(), generator.climate());
         let (origin_x, origin_z) = ((chunk_x << 4) + 8, (chunk_z << 4) + 8);
         let (center_x, center_z) = (origin_x >> 2, origin_z >> 2);
         let radius = 112 >> 2;
         let noise_y = 0;
         let mut result = None;
         let mut found = 0;
-        // `findClosest == false`: only the outermost radius, scanned row by row.
-        for z in -radius..=radius {
-            for x in -radius..=radius {
-                let (noise_x, noise_z) = (center_x + x, center_z + z);
-                let biome = resolver.noise_biome(noise_x, noise_y, noise_z);
-                if rings.preferred_biomes.contains(biome) {
-                    if result.is_none() || random.next_int_bounded(found + 1) == 0 {
-                        result = Some((noise_x << 2, noise_z << 2));
-                    }
-                    found += 1;
+        // `findClosest == false`: only the outermost radius, scanned row by row, all from
+        // one caching resolver.
+        let side = 2 * radius + 1;
+        let biomes = generator.biome_source().noise_biomes_square(
+            generator.program(),
+            generator.climate(),
+            (center_x - radius, noise_y, center_z - radius),
+            side,
+        );
+        let square = (-radius..=radius).flat_map(|z| (-radius..=radius).map(move |x| (x, z)));
+        for ((x, z), &biome) in square.zip(&biomes) {
+            let (noise_x, noise_z) = (center_x + x, center_z + z);
+            if rings.preferred_biomes.contains(biome) {
+                if result.is_none() || random.next_int_bounded(found + 1) == 0 {
+                    result = Some((noise_x << 2, noise_z << 2));
                 }
+                found += 1;
             }
         }
         result.map(|(x, z)| ChunkPos::new(x >> 4, z >> 4))

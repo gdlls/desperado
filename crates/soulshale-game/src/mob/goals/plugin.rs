@@ -15,7 +15,6 @@ use soulshale_base::Vec3;
 use std::sync::Arc;
 
 use soulshale_base::hash::FxHashMap;
-use soulshale_config::GameMode;
 use soulshale_world::entity::{EntityFlags, EntityId};
 
 use super::{NO_SLOT, Unit, Which};
@@ -553,8 +552,7 @@ pub fn valid_target(ents: &Entities, mob: EntityId, target: EntityId) -> bool {
         return false;
     }
     if let Some(p) = ents.player(target) {
-        return !p.survival.is_dead_or_dying()
-            && matches!(p.game_mode, GameMode::Survival | GameMode::Adventure);
+        return !p.survival.is_dead_or_dying() && !p.unseen_or_creative();
     }
     ents.mob(target)
         .is_some_and(|m| m.is_alive() && crate::decoration::stand::attackable(m))

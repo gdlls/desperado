@@ -531,6 +531,7 @@ impl Level {
         let Some(mut blast) = self.pending_blast.take() else {
             return;
         };
+        let scope = self.explosion_log_scope(blast.source);
         if blast.interaction != BlockInteraction::Keep {
             self.interact_with_blocks(
                 &mut blast.targets,
@@ -544,6 +545,7 @@ impl Level {
         if blast.fire {
             self.create_fire(&blast.targets);
         }
+        self.log_cause_end(scope);
     }
 
     /// `calculateExplodedPositions`: the blocks the rays reach, in the iteration order of
@@ -964,7 +966,10 @@ impl Cube {
     }
 
     /// The rays from `center` with `powers`, stepped (the fast path of [`Level::cube_rays`]).
-    /// Blocks outside the world lose everything ([`learn_loss`]).
+    /// Blocks outside the world lose everything ([`learn_loss`]). Kept out of line: inlined
+    /// into [`Level::exploded_positions`] its loop takes about a quarter more instructions
+    /// (callgrind, `tnt_chain_bench`).
+    #[inline(never)]
     fn fast_rays(
         &mut self,
         level: &Level,

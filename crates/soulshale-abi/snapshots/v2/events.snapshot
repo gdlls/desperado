@@ -1,4 +1,4 @@
-abi 2.9
+abi 2.14
 type EventFn = unsafeextern"C"fn(user:*mutc_void,ctx:Ctx,event:*mutEventHeader)->Status
 const event::PLAYER_JOIN: u32 = 257
 const event::PLAYER_LEAVE: u32 = 258
@@ -53,6 +53,10 @@ const event::PLAYER_CONNECTION_CLOSE: u32 = 304
 const event::PLAYER_SPAWN_LOCATION: u32 = 305
 const event::SERVER_COMMAND: u32 = 306
 const event::UNKNOWN_COMMAND: u32 = 307
+const event::PLAYER_PRE_LOGIN: u32 = 308
+const event::VOICE_CONNECTED: u32 = 309
+const event::VOICE_DISCONNECTED: u32 = 310
+const event::VOICE_SPEAK: u32 = 311
 const event::ENTITY_DAMAGE: u32 = 513
 const event::ENTITY_DEATH: u32 = 514
 const event::ENTITY_SPAWN: u32 = 515
@@ -208,6 +212,7 @@ const event::BORDER_CENTER_CHANGE: u32 = 1809
 const event::LIGHTNING_STRIKE: u32 = 1810
 const event::WORLD_PREGEN_START: u32 = 1811
 const event::WORLD_PREGEN_FINISH: u32 = 1812
+const event::CHUNKS_SAVED: u32 = 1813
 const event::RAID_TRIGGER: u32 = 2049
 const event::RAID_SPAWN_WAVE: u32 = 2050
 const event::RAID_FINISH: u32 = 2051
@@ -222,6 +227,7 @@ const event::PLAYER_VANISH: u32 = 2566
 const event::FIRST_CUSTOM: u32 = 65536
 const subscribe_flag::IGNORE_CANCELLED: u32 = 1
 const subscribe_flag::NESTED: u32 = 2
+const subscribe_flag::CONCURRENT: u32 = 4
 const bucket_action::EMPTY: u32 = 0
 const bucket_action::FILL: u32 = 1
 const login_reason::ALLOWED: u32 = 0
@@ -389,6 +395,21 @@ const gameplay_action::ENDERMAN_ESCAPE: u32 = 25
 const gameplay_action::CREEPER_IGNITE: u32 = 26
 const gameplay_action::EGG_HATCH: u32 = 27
 const gameplay_action::PLAYER_JUMP: u32 = 28
+const gameplay_action::HANGING_PLACE: u32 = 29
+const gameplay_action::HANGING_BREAK: u32 = 30
+const gameplay_action::ENTITY_PLACE: u32 = 31
+const gameplay_action::ARMOR_STAND_MANIPULATE: u32 = 32
+const gameplay_action::BUCKET_ENTITY: u32 = 33
+const gameplay_action::OPEN_SIGN: u32 = 34
+const gameplay_action::LINGERING_SPLASH: u32 = 35
+const gameplay_action::ATTACK_COOLDOWN_RESET: u32 = 36
+const gameplay_action::ENTITY_LAND: u32 = 37
+const gameplay_action::POSE_CHANGE: u32 = 38
+const hanging_cause::DEFAULT: u32 = 0
+const hanging_cause::ENTITY: u32 = 1
+const hanging_cause::EXPLOSION: u32 = 2
+const hanging_cause::OBSTRUCTION: u32 = 3
+const hanging_cause::PHYSICS: u32 = 4
 const power_cause::LIGHTNING: u32 = 0
 const power_cause::SET_ON: u32 = 1
 const power_cause::SET_OFF: u32 = 2
@@ -460,6 +481,7 @@ const drag_type::SPLIT: u32 = 0
 const drag_type::ONE_EACH: u32 = 1
 const drag_type::CLONE: u32 = 2
 const menu_flag::PLUGIN: u32 = 1
+const menu_flag::CLIENT: u32 = 2
 const recipe_book::CRAFTING: u32 = 0
 const recipe_book::FURNACE: u32 = 1
 const recipe_book::BLAST_FURNACE: u32 = 2
@@ -546,7 +568,7 @@ struct PlayerTeleportEvent size=120 align=8
   cause: u32 @32
   from: Location @40
   to: Location @80
-struct InteractEvent size=80 align=8
+struct InteractEvent size=112 align=8
   header: EventHeader @0
   world: WorldHandle @12
   player: Uuid @24
@@ -556,6 +578,8 @@ struct InteractEvent size=80 align=8
   pos: BlockPos @56
   face: u32 @68
   state: BlockState @72
+  cursor: Vec3 @80
+  has_cursor: Bool @104
 struct InteractEntityEvent size=88 align=8
   header: EventHeader @0
   player: Uuid @16
@@ -563,11 +587,12 @@ struct InteractEntityEvent size=88 align=8
   hand: u32 @48
   item: ItemStack @56
   point: Vec3 @64
-struct PlayerItemEvent size=48 align=8
+struct PlayerItemEvent size=64 align=8
   header: EventHeader @0
   player: Uuid @16
   item: ItemStack @32
   hand: u32 @40
+  entity: Uuid @48
 struct PlayerToggleEvent size=40 align=8
   header: EventHeader @0
   player: Uuid @16
@@ -616,12 +641,15 @@ struct FishEvent size=88 align=8
   hand: u32 @72
   experience: i32 @76
   item: ItemStack @80
-struct PlayerBlockEvent size=56 align=8
+struct PlayerBlockEvent size=80 align=8
   header: EventHeader @0
   world: WorldHandle @12
   player: Uuid @24
   pos: BlockPos @40
   state: BlockState @52
+  against: BlockPos @56
+  hand: u32 @68
+  item: ItemStack @72
 struct PlayerDeathEvent size=96 align=8
   header: EventHeader @0
   world: WorldHandle @12
@@ -1428,6 +1456,10 @@ struct ChunkEvent size=32 align=4
   x: i32 @20
   z: i32 @24
   generated: Bool @28
+struct ChunksSavedEvent size=40 align=8
+  header: EventHeader @0
+  world: WorldHandle @12
+  chunks: Items<i64> @24
 struct WorldEvent size=20 align=4
   header: EventHeader @0
   world: WorldHandle @12
@@ -1508,6 +1540,10 @@ struct FormResponseEvent size=56 align=8
   form: u32 @32
   closed: Bool @36
   data: Str @40
+struct VoiceEvent size=40 align=8
+  header: EventHeader @0
+  player: Uuid @16
+  whispering: Bool @32
 struct ClientOptionsEvent size=80 align=8
   header: EventHeader @0
   player: Uuid @16

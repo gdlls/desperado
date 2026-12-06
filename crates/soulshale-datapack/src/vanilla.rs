@@ -51,21 +51,23 @@ pub fn ensure_vanilla_pack(cache_dir: &Path, local_jar: Option<&Path>) -> Result
     );
     std::fs::create_dir_all(&root).map_err(io_err(&root))?;
 
-    let started = std::time::Instant::now();
-    let (source, inner) = inner_jar(&root, local_jar, &unique)?;
-    let fetched = started.elapsed();
-
     let tmp = root.join(format!("{SERVER_JAR_SHA1}.{unique}.tmp"));
-    if tmp.exists() {
-        std::fs::remove_dir_all(&tmp).map_err(io_err(&tmp))?;
-    }
-    std::fs::create_dir_all(&tmp).map_err(io_err(&tmp))?;
-    let files = extract_data(Path::new(&source), &inner, &tmp)?;
-    drop(inner);
-    log::debug!(
-        "Vanilla data pack: server jar from {source} in {fetched:.0?}, {files} files extracted \
-         in {:.0?}",
-        started.elapsed().saturating_sub(fetched)
+    let started = std::time::Instant::now();
+    log::info!(
+        "Unpacking the Vanilla data of Minecraft {VERSION_ID} into {} (first start only) ...",
+        root.display()
+    );
+    let filled = fill(&root, local_jar, &unique, &tmp);
+    let (source, files) = match filled {
+        Ok(filled) => filled,
+        Err(e) => {
+            let _ = std::fs::remove_dir_all(&tmp);
+            return Err(e);
+        }
+    };
+    log::info!(
+        "Vanilla data ready: {files} files from {source} in {:.1} s",
+        started.elapsed().as_secs_f64()
     );
     File::create(tmp.join(COMPLETE)).map_err(io_err(&tmp))?;
     if pack.join(COMPLETE).exists() {
@@ -91,15 +93,38 @@ fn inner_jar_name() -> String {
     format!("META-INF/versions/{VERSION_ID}/server-{VERSION_ID}.jar")
 }
 
-/// The pinned server jar inside the bundler jar, checked, and where it came from: from
-/// `local_jar` or the jar [`ensure_server_jar`] kept, else downloaded. A download fetches only
-/// that part of the bundler jar (a third of it) when the pin has its SHA-256 and the server
-/// answers range requests; otherwise the whole jar.
-fn inner_jar(
+/// Empties `dir`.
+fn clear(dir: &Path) -> Result<(), Error> {
+    if dir.exists() {
+        std::fs::remove_dir_all(dir).map_err(io_err(dir))?;
+    }
+    std::fs::create_dir_all(dir).map_err(io_err(dir))
+}
+
+/// Whether the pack takes the entry `name` of the inner server jar.
+fn wanted(name: &str) -> bool {
+    name.starts_with("data/") || name == LANGUAGE_FILE
+}
+
+/// Threads that write the pack's files.
+fn extract_threads() -> usize {
+    std::thread::available_parallelism()
+        .map_or(EXTRACT_THREADS, std::num::NonZeroUsize::get)
+        .clamp(EXTRACT_THREADS, 4 * EXTRACT_THREADS)
+}
+
+/// Extracts the pack from the pinned server jar into `dir`; returns where the jar came from and
+/// how many files it wrote. The jar is `local_jar` or the one [`ensure_server_jar`] kept, else
+/// a download: only the inner server jar (a third of the bundler jar), unpacked while it
+/// downloads and checked against its pinned SHA-256, when the pin has it and the server answers
+/// range requests; otherwise the whole jar, checked against its SHA-1 before it is unpacked.
+fn fill(
     root: &Path,
     local_jar: Option<&Path>,
     unique: &str,
-) -> Result<(String, Vec<u8>), Error> {
+    dir: &Path,
+) -> Result<(String, usize), Error> {
+    clear(dir)?;
     let kept = kept_jar(root);
     let local = local_jar
         .map(Path::to_path_buf)
@@ -108,13 +133,23 @@ fn inner_jar(
     if let Some(jar) = local {
         check_jar(&jar, false)?;
         let inner = read_entry(&jar, &inner_jar_name())?;
-        return Ok((jar.display().to_string(), inner));
+        let files = extract_data(&jar, &inner, dir)?;
+        return Ok((jar.display().to_string(), files));
     }
     if let Some(sha256) = SERVER_INNER_JAR_SHA256 {
-        match partial::download_entry(SERVER_JAR_URL, &inner_jar_name(), sha256) {
-            Ok(inner) => return Ok((format!("{SERVER_JAR_URL} (part)"), inner)),
+        let name = inner_jar_name();
+        match partial::extract_entry(
+            SERVER_JAR_URL,
+            &name,
+            sha256,
+            dir,
+            wanted,
+            extract_threads(),
+        ) {
+            Ok(files) => return Ok((format!("{SERVER_JAR_URL} (part)"), files)),
             Err(e) => {
-                log::debug!("Downloading only the inner server jar failed, so the whole jar: {e}");
+                log::info!("Downloading only the inner server jar failed, so the whole jar: {e}");
+                clear(dir)?;
             }
         }
     }
@@ -123,7 +158,8 @@ fn inner_jar(
         .and_then(|()| check_jar(&jar, true))
         .and_then(|()| read_entry(&jar, &inner_jar_name()));
     let _ = std::fs::remove_file(&jar);
-    Ok((SERVER_JAR_URL.to_owned(), inner?))
+    let files = extract_data(&jar, &inner?, dir)?;
+    Ok((SERVER_JAR_URL.to_owned(), files))
 }
 
 /// Where [`ensure_server_jar`] keeps the downloaded server jar in the cache's `vanilla` folder.
@@ -251,7 +287,7 @@ fn extract_data(jar: &Path, inner: &[u8], dir: &Path) -> Result<usize, Error> {
     for i in 0..zip.len() {
         let entry = zip.by_index_raw(i).map_err(jar_err)?;
         let name = entry.name().map_err(jar_err)?;
-        if entry.is_dir() || !(name.starts_with("data/") || name == LANGUAGE_FILE) {
+        if entry.is_dir() || !wanted(&name) {
             continue;
         }
         // `enclosed_name` rejects absolute paths and `..` components.
@@ -267,9 +303,7 @@ fn extract_data(jar: &Path, inner: &[u8], dir: &Path) -> Result<usize, Error> {
     for parent in &dirs {
         std::fs::create_dir_all(parent).map_err(io_err(parent))?;
     }
-    let threads = std::thread::available_parallelism()
-        .map_or(EXTRACT_THREADS, std::num::NonZeroUsize::get)
-        .clamp(EXTRACT_THREADS, 4 * EXTRACT_THREADS);
+    let threads = extract_threads();
     let next = AtomicUsize::new(0);
     let (next, files) = (&next, &files);
     std::thread::scope(|scope| {
@@ -318,11 +352,18 @@ fn sha1_hex(path: &Path) -> Result<String, Error> {
 #[cfg(feature = "fetch")]
 fn download(url: &str, to: &Path) -> Result<(), Error> {
     let part = to.with_extension("part");
-    let mut reader = ureq::get(url)
+    let response = ureq::get(url)
         .call()
-        .map_err(|e| Error::Download(format!("{url}: {e}")))?
-        .into_body()
-        .into_reader();
+        .map_err(|e| Error::Download(format!("{url}: {e}")))?;
+    let total = response
+        .headers()
+        .get("content-length")
+        .and_then(|v| v.to_str().ok()?.parse().ok());
+    let mut reader = crate::download::Progress::new(
+        response.into_body().into_reader(),
+        format!("the Minecraft {VERSION_ID} server jar"),
+        total,
+    );
     let mut out = BufWriter::new(File::create(&part).map_err(io_err(&part))?);
     std::io::copy(&mut reader, &mut out).map_err(|e| Error::Download(format!("{url}: {e}")))?;
     out.flush().map_err(io_err(&part))?;

@@ -228,13 +228,16 @@ pub fn ensure(root: &Path, pin: &Pin, extractor: Extractor) -> Result<PathBuf> {
     store(root, pin, extractor, |out| {
         let work_root = suffixed(&dir, "work");
         let manifest = vanilla::manifest()?;
-        let x = vanilla::extract(root, &work_root, &manifest, Some(&pin.id), None, extractor)?;
-        if x.info.jar_sha1 != pin.jar_sha1 {
-            return Err(format!(
-                "{}: Mojang's manifest names server jar {}, but {} is pinned",
-                pin.id, x.info.jar_sha1, pin.jar_sha1
-            ));
-        }
+        // The pin is checked before the jar is downloaded or run.
+        let x = vanilla::extract(
+            root,
+            &work_root,
+            &manifest,
+            Some(&pin.id),
+            None,
+            extractor,
+            Some(&pin.jar_sha1),
+        )?;
         match extractor {
             Extractor::Full => crate::normalize::run(
                 &x.generated.join("reports"),

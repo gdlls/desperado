@@ -1408,7 +1408,6 @@ pub fn factory(spec: &WorldSpec, execution: Execution) -> Box<dyn ScenarioWorld>
 mod tests {
     use super::{PARITY_HELPERS, scheduler_for};
     use crate::world::Execution;
-    use soulshale_server::Scheduler;
 
     /// The parallel recording of the verify mode has to run the tick phases on other threads.
     #[test]

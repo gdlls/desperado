@@ -28,6 +28,9 @@ pub struct LoginCheck {
     pub is_virtual: bool,
     /// An in-process client (Vanilla's `memoryConnection`).
     pub memory: bool,
+    /// What the Soulshale proxy in front signed about the player (admin, vanished); `None`
+    /// without such a proxy.
+    pub proxy: Option<crate::velocity::Standing>,
     /// Alive as long as the connection is: what the server prepares for the login (the spawn
     /// chunks) can end with it.
     pub connection: std::sync::Weak<ClientDetails>,
@@ -159,6 +162,7 @@ impl Injector {
 pub struct ClientDetails {
     protocol: AtomicI32,
     brand: OnceLock<String>,
+    virtual_host: OnceLock<String>,
     received: AtomicU64,
     sent: Arc<crate::sent_log::SentLog>,
 }
@@ -168,6 +172,7 @@ impl ClientDetails {
         ClientDetails {
             protocol: AtomicI32::new(soulshale_protocol::PROTOCOL_VERSION),
             brand: OnceLock::new(),
+            virtual_host: OnceLock::new(),
             received: AtomicU64::new(0),
             sent,
         }
@@ -179,6 +184,14 @@ impl ClientDetails {
 
     pub(crate) fn set_brand(&self, brand: &str) {
         let _ = self.brand.set(brand.to_owned());
+    }
+
+    /// Keeps the `host:port` the client connected to (from its handshake, without the
+    /// forwarding data a proxy or mod loader appends after a NUL).
+    pub(crate) fn set_virtual_host(&self, host: &str, port: u16) {
+        let host = host.split('\0').next().unwrap_or_default();
+        let host = host.strip_suffix('.').unwrap_or(host);
+        let _ = self.virtual_host.set(format!("{host}:{port}"));
     }
 
     #[inline]
@@ -194,6 +207,11 @@ impl ClientDetails {
     /// The brand the client sent in configuration (`minecraft:brand`).
     pub fn brand(&self) -> Option<&str> {
         self.brand.get().map(String::as_str)
+    }
+
+    /// The `host:port` the client connected to, from its handshake.
+    pub fn virtual_host(&self) -> Option<&str> {
+        self.virtual_host.get().map(String::as_str)
     }
 
     /// Packets received from the client so far.

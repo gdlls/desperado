@@ -17,7 +17,7 @@ Paper and Spigot plugins run too: see [Paper and Spigot plugins](#paper-and-spig
 | [Items and inventories](plugins-items.md) | Item stacks, components, persistent data, inventories and menus. |
 | [Worlds, blocks and entities](plugins-worlds.md) | Blocks, boxes of blocks, chunks, entities, AI, extra worlds. |
 | [Scheduler](plugins-scheduler.md) | Tasks on owners, periodic and background tasks. |
-| [Packets](plugins-packets.md) | Packet listeners, sending packets, transactions, anti-cheat checks. |
+| [Packets](plugins-packets.md) | Packet listeners, sending packets, plugin channels, services off the tick (voice, web), transactions, anti-cheat checks. |
 | [Providers and services](plugins-providers.md) | Chunk generators, populators, the permission provider, services between plugins. |
 | [C plugins](plugins-c.md) | Writing a plugin in C (or any language with a C interface). |
 | [Migrating from 1.x](plugins-migrating.md) | What changed for plugins of the 1.x API. |
@@ -42,7 +42,7 @@ crate-type = ["cdylib"]
 
 [dependencies]
 # The SDK of the server version you build for (a release tag, or a path to a checkout).
-soulshale-plugin = { git = "https://github.com/hthoene/soulshale", tag = "v0.1.0-beta.11+mc26.3" }
+soulshale-plugin = { git = "https://github.com/hthoene/soulshale", tag = "v0.1.0-beta.14+mc26.3" }
 ```
 
 `src/lib.rs`:
@@ -142,7 +142,9 @@ native plugin (`plugins/bukkit/`) that hosts a Java virtual machine. Put the jar
    the machine is downloaded from Adoptium into `plugins/bukkit/runtime/` (`.zip` on Windows,
    `.tar.gz` elsewhere). The release and its SHA-256 per platform are pinned for this Soulshale
    version (`crates/soulshale-server/java-runtime.txt`); an archive with another hash is not
-   unpacked.
+   unpacked. The downloads run one after another and the unpacking beside them: the runtime
+   unpacks while the layer downloads, and Minecraft's data downloads while the plugins load.
+   The log shows each download's size and, for long ones, its progress every few seconds.
 3. The layer loads with the other plugins and loads the jars.
 
 An installed layer that is older than the release pinned for this Soulshale version is

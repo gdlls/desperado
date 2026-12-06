@@ -1,6 +1,6 @@
 //! Keeps records that cannot be decoded (#142). The world generates such a chunk again and
 //! later saves it over the old record, so the original bytes are copied aside first:
-//! `<dimension>/unreadable/<stream>.<x>.<z>.<unix ms>.bin`, exactly as stored (Anvil: the
+//! `<dimension>/unreadable/<stream>.<x>.<z>.<content hash>.bin`, exactly as stored (Anvil: the
 //! compression byte and the compressed NBT; own format: the zstd frame). Records the region
 //! file itself cannot read (a bad length, a failed checksum) are kept the same way by the file,
 //! as `.raw` with the bytes found on disk ([`keep_raw`]).
@@ -8,7 +8,6 @@
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use soulshale_base::ChunkPos;
 use soulshale_chunk::ProtoChunk;
@@ -29,11 +28,17 @@ pub fn keep_raw(folder: &Path, pos: ChunkPos, bytes: &[u8]) {
     write_kept(&dir, stream, pos, bytes, "raw");
 }
 
+/// Keeps one copy per record content: the same unreadable record read again (each time the
+/// chunk loads) is not copied again.
 fn write_kept(dir: &Path, stream: &str, pos: ChunkPos, bytes: &[u8], extension: &str) {
-    let millis = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| d.as_millis());
-    let path = dir.join(format!("{stream}.{}.{}.{millis}.{extension}", pos.x, pos.z));
+    let hash = twox_hash::XxHash3_64::oneshot(bytes);
+    let path = dir.join(format!(
+        "{stream}.{}.{}.{hash:016x}.{extension}",
+        pos.x, pos.z
+    ));
+    if path.exists() {
+        return;
+    }
     match files::write_atomic(&path, bytes, false) {
         Ok(()) => log::warn!(
             "Kept the unreadable {stream} record of chunk {}, {} in {}",
@@ -63,13 +68,21 @@ impl<C: ChunkCodec> KeepUnreadable<C> {
         KeepUnreadable { inner, dir }
     }
 
+    /// Runs `decode`; a panic in it is an error too, so its record is kept as well.
     fn keep<T>(
         &self,
         stream: &str,
         pos: ChunkPos,
         bytes: &[u8],
-        result: io::Result<T>,
+        decode: impl FnOnce() -> io::Result<T>,
     ) -> io::Result<T> {
+        let result =
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(decode)).unwrap_or_else(|_| {
+                Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    format!("chunk {pos:?}: the {stream} record cannot be decoded"),
+                ))
+            });
         if result.is_err() {
             write_kept(&self.dir, stream, pos, bytes, "bin");
         }
@@ -79,7 +92,7 @@ impl<C: ChunkCodec> KeepUnreadable<C> {
 
 impl<C: ChunkCodec> ChunkCodec for KeepUnreadable<C> {
     fn decode(&self, pos: ChunkPos, meta: &RecordMeta, bytes: &[u8]) -> io::Result<ProtoChunk> {
-        self.keep("chunk", pos, bytes, self.inner.decode(pos, meta, bytes))
+        self.keep("chunk", pos, bytes, || self.inner.decode(pos, meta, bytes))
     }
 
     fn encode(&self, chunk: &ProtoChunk) -> io::Result<(RecordMeta, Arc<[u8]>)> {
@@ -92,12 +105,9 @@ impl<C: ChunkCodec> ChunkCodec for KeepUnreadable<C> {
         meta: &RecordMeta,
         bytes: &[u8],
     ) -> io::Result<Vec<Arc<[u8]>>> {
-        self.keep(
-            "entities",
-            pos,
-            bytes,
-            self.inner.decode_entities(pos, meta, bytes),
-        )
+        self.keep("entities", pos, bytes, || {
+            self.inner.decode_entities(pos, meta, bytes)
+        })
     }
 
     fn encode_entities(&self, chunk: &ProtoChunk) -> io::Result<(RecordMeta, Arc<[u8]>)> {
@@ -110,7 +120,9 @@ impl<C: ChunkCodec> ChunkCodec for KeepUnreadable<C> {
         meta: &RecordMeta,
         bytes: &[u8],
     ) -> io::Result<Option<Arc<[u8]>>> {
-        self.keep("poi", pos, bytes, self.inner.decode_poi(pos, meta, bytes))
+        self.keep("poi", pos, bytes, || {
+            self.inner.decode_poi(pos, meta, bytes)
+        })
     }
 
     fn encode_poi(&self, chunk: &ProtoChunk) -> io::Result<(RecordMeta, Arc<[u8]>)> {
@@ -128,7 +140,7 @@ mod tests {
     use crate::chunk_nbt::tests::{codec, golden};
     use crate::own_codec::{DEFAULT_LEVEL, OwnCodec};
 
-    /// A record that does not decode is copied aside unchanged; the error is passed on.
+    /// A record that does not decode is copied aside unchanged, once; the error is passed on.
     #[test]
     fn unreadable_records_are_kept() {
         let chunks = golden();
@@ -138,6 +150,8 @@ mod tests {
         let keeping = KeepUnreadable::new(OwnCodec::new(anvil.info(), DEFAULT_LEVEL), dir.clone());
         let pos = ChunkPos::new(-8, -15);
         let bytes = b"not a zstd frame";
+        assert!(keeping.decode(pos, &RecordMeta::default(), bytes).is_err());
+        // Read again (the chunk loads again): no second copy.
         assert!(keeping.decode(pos, &RecordMeta::default(), bytes).is_err());
         let kept: Vec<_> = std::fs::read_dir(&dir)
             .unwrap()

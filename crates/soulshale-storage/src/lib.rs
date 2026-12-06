@@ -13,7 +13,8 @@
 //!   (since 1.20) when they load, like Vanilla's data fixers.
 //! - [`level_dat`] reads and writes `level.dat`, [`saved_data`] the files below `data/`.
 //! - [`writer`] writes small files in the background, [`files`] makes every write atomic.
-//! - [`backup`] archives a running world.
+//! - [`backup`] archives a running world; [`blocklog`] keeps the block log (#668); [`trim`]
+//!   removes barely visited chunks with an undo store.
 //! - [`import`] moves older Vanilla and Spigot/Paper layouts into the 26.x layout.
 //! - [`layout`] places dimensions in Vanilla's or Spigot's folder layout.
 //!
@@ -22,6 +23,7 @@
 
 pub mod backup;
 pub mod blocking;
+pub mod blocklog;
 pub mod chunk_nbt;
 pub mod compression;
 pub mod datafix;
@@ -36,6 +38,7 @@ pub mod player_data;
 pub mod region;
 pub mod saved_data;
 pub mod service;
+pub mod trim;
 pub mod unreadable;
 pub mod upgrade;
 pub mod vwr;
@@ -61,12 +64,48 @@ pub use crate::service::{IoPool, RegionStore, RegionStoreProvider, StoreSettings
 pub use crate::unreadable::KeepUnreadable;
 
 /// The folder of a dimension inside a world folder (26.x layout):
-/// `dimensions/<namespace>/<path>`.
+/// `dimensions/<namespace>/<path>`. A key that is no valid dimension key
+/// ([`valid_dimension_key`]) never becomes a path: it is kept hex-encoded in
+/// `dimensions/invalid/`.
 pub fn dimension_dir(world_dir: &Path, dimension: &str) -> PathBuf {
+    let dimensions = world_dir.join("dimensions");
+    if !valid_dimension_key(dimension) {
+        return dimensions.join("invalid").join(hex_key(dimension));
+    }
     let (namespace, path) = dimension
         .split_once(':')
         .unwrap_or(("minecraft", dimension));
-    world_dir.join("dimensions").join(namespace).join(path)
+    dimensions.join(namespace).join(path)
+}
+
+/// Whether a dimension key (`namespace:path`, or a path in `minecraft`) is a resource
+/// identifier whose folder stays below the world folder: namespace `[a-z0-9_.-]+`, path
+/// `[a-z0-9_.-/]+` of non-empty segments that are not `.` or `..`.
+pub fn valid_dimension_key(key: &str) -> bool {
+    let (namespace, path) = key.split_once(':').unwrap_or(("minecraft", key));
+    let part = |s: &str, slash: bool| {
+        !s.is_empty()
+            && s.bytes().all(|b| {
+                matches!(b, b'a'..=b'z' | b'0'..=b'9' | b'_' | b'.' | b'-') || (slash && b == b'/')
+            })
+    };
+    part(namespace, false)
+        && namespace != "."
+        && namespace != ".."
+        && part(path, true)
+        && path
+            .split('/')
+            .all(|segment| !segment.is_empty() && segment != "." && segment != "..")
+}
+
+/// A key as lower-case hex, a name that is safe as one path segment.
+pub(crate) fn hex_key(key: &str) -> String {
+    use std::fmt::Write as _;
+    key.bytes()
+        .fold(String::with_capacity(key.len() * 2), |mut out, b| {
+            let _ = write!(out, "{b:02x}");
+            out
+        })
 }
 
 /// The Anvil chunk codec: a record is the compression id followed by the compressed chunk NBT,
@@ -94,7 +133,7 @@ impl AnvilCodec {
 
 /// The root compound of uncompressed named NBT.
 pub(crate) fn read_root(pos: ChunkPos, nbt: &[u8]) -> io::Result<soulshale_nbt::Compound> {
-    soulshale_nbt::read::read_named(&mut &nbt[..], &mut Budget::file())
+    soulshale_nbt::read::read_named(&mut &nbt[..], &mut Budget::record(nbt.len()))
         .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, format!("chunk {pos:?}: {e:?}")))
 }
 

@@ -19,6 +19,7 @@
 //! cargo xtask parity coverage [--jobs N] [--heap SIZE] [--fuzz-minutes N] [--report-only] [--history FILE] [<scenario>...]
 //! cargo xtask parity coverage --trend [FILE]
 //! cargo xtask roundtrip [--legs a,b] [--jobs N] [--release] [--compare-only]
+//! cargo xtask robustness [--only a,b] [--jobs N] [--debug] [--no-bukkit] [--plugin JAR] [--list]
 //! cargo xtask worldgen sweep [--seed N] [--seeds N] [--world-seed N]... [--size N] [--kinds a,b] [--keep]
 //! cargo xtask worldgen packs [--sets a,b] [--world-seed N] [--size N] [--area X,Z,N]... [--keep]
 //! cargo xtask light sweep [--seed N] [--seeds N] [--world-seed N]... [--size N] [--kinds a,b] [--keep]
@@ -38,6 +39,7 @@
 //! cargo xtask bench list | report | publish <time|latest|results.json> | nightly [--no-push]
 //! cargo xtask bench commands <scenario>
 //! cargo xtask lints [--update]
+//! cargo xtask size [--update] | size --binary <file> --key <os-arch/file> [--update] [--warn]
 //! cargo xtask callgrind -p <package> (--test <name> | --bench <name> | --lib) [--base <rev>] [--set K=V,...]... [-- <args>]
 //! cargo xtask setup [--global] | regen
 //! cargo xtask clean-stale [--auto] [--dry-run] [--every MIN] [--<kind>-hours N] [--<kind>-gib N] [<dir>...]
@@ -60,7 +62,9 @@ mod parity;
 mod parity_fluids;
 mod parity_worlds;
 mod realclients;
+mod robustness;
 mod roundtrip;
+mod size;
 mod version;
 mod weak;
 mod worldgen;
@@ -213,6 +217,19 @@ pub const USAGE: &str = "usage:
       once, --release builds Soulshale with release-fast. Writes target/roundtrip/summary.md
       and diff-<pair>-<world>.txt; --compare-only compares the worlds of the last run again
       (after an allow-list change). Runs nightly on soulshale-test2.
+  cargo xtask robustness [--only a,b] [--jobs N] [--debug] [--no-bukkit] [--plugin JAR] [--list]
+      What server owners do to their folder (#713): config files, world parts and folders
+      deleted, files truncated or garbled, invalid TOML/properties/JSON/YAML, read-only files
+      and folders, kill -9 during a save, a full disk (tmpfs, needs sudo), two servers on one
+      folder, level-name/profile/layout/world-format switched back and forth, worlds copied
+      from and to Vanilla and Paper. Each scenario copies a base folder (a world with markers
+      in every dimension, a player with items, a Bukkit plugin with the layer), applies its
+      action and starts the server twice: it must start (or refuse with an error naming the
+      problem), keep the data the action did not remove, name the problem in the log, keep a
+      copy of every damaged file it replaces and not panic. --only picks scenarios or groups
+      (--list shows them), --jobs runs that many at once (default 2), --no-bukkit leaves the
+      plugin out. Findings listed in xtask/robustness/known.txt do not fail the run. Writes
+      target/robustness/summary.md and result.json. Runs nightly on soulshale-test2.
   cargo xtask worldgen sweep [--seed N] [--seeds N] [--world-seed N]... [--size N] [--kinds a,b] [--keep]
       World generation against Vanilla (#223): for --seeds world seeds (default 3, derived from
       --seed, default the day number; or the given --world-seed values) and every kind
@@ -358,8 +375,8 @@ pub const USAGE: &str = "usage:
   cargo xtask bench all|<scenario>... [--servers <server,...>] [--publish] [--no-deploy]
                                      [--limits 4c8g|1c1g] [--repeat <n>]
       Benchmark suite (`bench list` shows the scenarios): every scenario against Soulshale
-      (soulshale@30901, deployed from this checkout; also with the paper rule profile), Paper,
-      Vanilla and Pumpkin (taking turns on 30900), or the proxies Velocity and soulshale-proxy,
+      (soulshale@30901, deployed from this checkout) with the vanilla and with the paper rule
+      profile, Vanilla and Paper (taking turns on 30900), or the proxies Velocity and soulshale-proxy,
       with the same settings and a new world each (`soulshale-bench` on the benchmark server
       soulshale-bench, SOULSHALE_BENCH_HOST overrides it). Player load from tools/loadbot
       there; command-built scenarios (redstone, mobs, farm, monsters, villagers, mobs-far,
@@ -398,6 +415,14 @@ pub const USAGE: &str = "usage:
       The clean-code ratchet (#502): runs clippy over the workspace and fails on any warning
       or oversized source file beyond the committed baseline lint-baseline.toml. --update
       writes the current state as the baseline; it only lowers the debt of a crate.
+  cargo xtask size [--update]
+      The binary size ratchet (#677): builds soulshale with the release-fast profile and
+      fails when its stripped size is more than 5 % above its entry for this target in
+      size-baseline.toml. --update records the current size (deliberately: a larger baseline
+      is a reviewed change).
+  cargo xtask size --binary <file> --key <os-arch/file> [--update] [--warn]
+      The same for a prebuilt release binary against its [release] entry (release
+      workflow); --warn reports growth as a warning instead of failing.
   cargo xtask callgrind -p <package> (--test <name> | --bench <name> | --lib) [--base <rev>]
                         [--profile <name>] [--set K=V[,K=V...]]... [--top N] [--jobs N]
                         [-- <test binary args>]
@@ -475,6 +500,7 @@ fn main() -> ExitCode {
         ["parity", "fluids", rest @ ..] => parity_fluids::fluids(&repo_root(), rest),
         ["parity", "coverage", rest @ ..] => coverage::run_coverage(&repo_root(), rest),
         ["roundtrip", rest @ ..] => roundtrip::run_roundtrip(&repo_root(), rest),
+        ["robustness", rest @ ..] => robustness::run(&repo_root(), rest),
         ["worldgen", "sweep", rest @ ..] => worldgen::sweep(&repo_root(), rest),
         ["worldgen", "packs", rest @ ..] => worldgen::packs(&repo_root(), rest),
         ["light", "sweep", rest @ ..] => worldgen::light_sweep(&repo_root(), rest),
@@ -488,6 +514,7 @@ fn main() -> ExitCode {
         ["loadtest", rest @ ..] => loadtest::run(&repo_root(), rest),
         ["bench", rest @ ..] => bench::run(&repo_root(), rest),
         ["lints", rest @ ..] => lints::run(&repo_root(), rest),
+        ["size", rest @ ..] => size::run(&repo_root(), rest),
         ["callgrind", rest @ ..] => callgrind::run(&repo_root(), rest),
         ["setup", rest @ ..] => merge::setup(rest),
         ["regen"] => merge::regen(&repo_root()),

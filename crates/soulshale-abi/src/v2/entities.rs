@@ -349,7 +349,8 @@ decl! {
             /// true).
             HOOK_APPLY_LURE = 177,
             /// Since 2.8. The player whose Channeling summoned a lightning bolt (`cause`), a
-            /// [`value_tag::UUID`] (nil: none); read only.
+            /// [`value_tag::UUID`] (nil: none); settable since 2.12 (a player of the world or
+            /// nil).
             LIGHTNING_CAUSE = 178,
             /// Since 2.8. The damage of a minecart or boat (`DATA_ID_DAMAGE`), a
             /// [`value_tag::FLOAT`]; it breaks at 40 when hit again.
@@ -396,6 +397,195 @@ decl! {
             HOOK_MIN_LURE_TIME = 192,
             /// Since 2.8. The longest of these waits (Paper's `maxLureTime`, 80).
             HOOK_MAX_LURE_TIME = 193,
+            /// Since 2.10. The arrows stuck in a living entity's body (`getArrowCount`, synced to
+            /// its viewers); one falls out after [`prop::ARROW_REMOVE_TIME`]. Not saved.
+            ARROWS_IN_BODY = 194,
+            /// Since 2.10. Ticks until the next arrow falls out (`removeArrowTime`; 0: the next
+            /// tick sets `20 * (30 - count)`).
+            ARROW_REMOVE_TIME = 195,
+            /// Since 2.10. The bee stingers stuck in a living entity's body (`getStingerCount`).
+            STINGERS_IN_BODY = 196,
+            /// Since 2.10. Ticks until the next stinger falls out (`removeStingerTime`).
+            STINGER_REMOVE_TIME = 197,
+            /// Since 2.10. Paper's `lockFreezeTicks`: the game no longer changes the ticks the
+            /// entity froze ([`prop::FREEZE_TICKS`]; powder snow neither adds nor thaws). Not
+            /// saved, as on Paper.
+            FREEZE_LOCKED = 198,
+            /// Since 2.10. The factor the entity's motion keeps per tick in the air
+            /// (`getAirDrag`; a living entity's with its `air_drag_modifier`); read only.
+            AIR_DRAG = 199,
+            /// Since 2.10. A pig's or strider's boost length in ticks (Bukkit's
+            /// `Steerable.getBoostTicks`, 0 while not boosting). Setting it starts a boost of
+            /// that length (0 ends one).
+            BOOST_TICKS = 200,
+            /// Since 2.10. The ticks the current boost of a pig or strider lasted
+            /// (`getCurrentBoostTicks`, 0 while not boosting); 0 to [`prop::BOOST_TICKS`].
+            CURRENT_BOOST_TICKS = 201,
+            /// Since 2.10. Paper's `despawnInPeacefulOverride` of a mob: -1 none, 0 it stays, 1
+            /// it despawns in peaceful. Not saved.
+            DESPAWN_IN_PEACEFUL = 202,
+            /// Since 2.10. Whether a mob despawns in peaceful (`shouldDespawnInPeaceful`, with
+            /// [`prop::DESPAWN_IN_PEACEFUL`]); read only.
+            DESPAWNS_IN_PEACEFUL = 203,
+            /// Since 2.10. Paper's `shouldBurnInDay` of a mob (1 unless a plugin set it): 0, a
+            /// mob of `#burn_in_daylight` no longer burns in the sun. Not saved.
+            BURNS_IN_DAY = 204,
+            /// Since 2.10. A living entity's sideways movement input (`xxa`), read only.
+            MOVE_SIDEWAYS = 205,
+            /// Since 2.10. Its upwards movement input (`yya`), read only.
+            MOVE_UPWARDS = 206,
+            /// Since 2.10. Its forwards movement input (`zza`), read only.
+            MOVE_FORWARDS = 207,
+            /// Since 2.10. Players: whether the player counts for mob spawning, despawning and
+            /// spawners (Paper's `affectsSpawning`, 1 unless a plugin set it). Not saved.
+            PLAYER_AFFECTS_SPAWNING = 208,
+            /// Since 2.11. Paper's `frictionState`: -1 Vanilla's friction, 0 none (the
+            /// horizontal motion keeps its speed on the ground and in the air), 1 always the
+            /// ground friction of the block below, also in the air. Mobs and items follow it;
+            /// for players it is only kept (their client moves them). Not saved.
+            FRICTION_STATE = 209,
+            /// Since 2.11. Players: `enchantmentSeed`, the seed of the enchanting table offers.
+            PLAYER_ENCHANTMENT_SEED = 210,
+            /// Since 2.11. Players: `seenCredits`, whether the player saw the credits of the End.
+            PLAYER_SEEN_CREDITS = 211,
+            /// Since 2.11. Players: the warning level of the warden spawn tracker (0 to 4).
+            PLAYER_WARDEN_LEVEL = 212,
+            /// Since 2.11. Players: the cooldown ticks of the warden spawn tracker.
+            PLAYER_WARDEN_COOLDOWN = 213,
+            /// Since 2.11. Players: the ticks since the last warning of the warden spawn tracker.
+            PLAYER_WARDEN_SINCE_WARNING = 214,
+            /// Since 2.11. A living entity's combat tracker: whether it is in combat
+            /// (`inCombat`), read only. Mobs record damage only while plugins listen to damage
+            /// events; armour stands never do (as in Vanilla).
+            COMBAT_IN = 215,
+            /// Since 2.11. Whether the combat tracker records damage (`takingDamage`), read only.
+            COMBAT_TAKING_DAMAGE = 216,
+            /// Since 2.11. The ticks of the current or last combat (`getCombatDuration`), read
+            /// only.
+            COMBAT_DURATION = 217,
+            /// Since 2.11. The `tickCount` of the last recorded damage (`lastDamageTime`), read
+            /// only.
+            COMBAT_LAST_DAMAGE_TIME = 218,
+            /// Since 2.12. A fox is interested in something (`isInterested`, its flag 8).
+            FOX_INTERESTED = 219,
+            /// Since 2.12. A fox pounces (`isPouncing`, its flag 16).
+            FOX_LEAPING = 220,
+            /// Since 2.12. A fox lies face down after a pounce (`isFaceplanted`, its flag 64).
+            FOX_FACEPLANTED = 221,
+            /// Since 2.12. A fox defends itself (`isDefending`, its flag 128).
+            FOX_DEFENDING = 222,
+            /// Since 2.12. A panda's unhappy counter (`getUnhappyCounter`, synced).
+            PANDA_UNHAPPY_TICKS = 223,
+            /// Since 2.12. A panda's sneeze counter (`getSneezeCounter`, synced).
+            PANDA_SNEEZE_TICKS = 224,
+            /// Since 2.12. A panda's eat counter (`getEatCounter`, synced).
+            PANDA_EAT_TICKS = 225,
+            /// Since 2.12. A cat lies down (`isLying`).
+            CAT_LYING = 226,
+            /// Since 2.12. A lying cat lifts its head (`isRelaxStateOne`).
+            CAT_HEAD_UP = 227,
+            /// Since 2.12. A wolf tilts its head, interested (`isInterested`).
+            WOLF_INTERESTED = 228,
+            /// Since 2.12. A wolf is wet (`isWet`, before it shakes); read only.
+            WOLF_WET = 229,
+            /// Since 2.12. A polar bear stands up (`isStanding`).
+            POLAR_BEAR_STANDING = 230,
+            /// Since 2.12. The llama this one follows in a caravan (`caravanHead`), a
+            /// [`value_tag::UUID`] (nil: none). Set a llama to join its caravan
+            /// (`joinCaravan`: it becomes that llama's tail), nil to leave (`leaveCaravan`).
+            LLAMA_CARAVAN_HEAD = 231,
+            /// Since 2.12. The llama following this one (`caravanTail`), a
+            /// [`value_tag::UUID`] (nil: none); read only.
+            LLAMA_CARAVAN_TAIL = 232,
+            /// Since 2.12. A witch drinks a potion (`isDrinkingPotion`); read only.
+            WITCH_DRINKING = 233,
+            /// Since 2.12. The ticks a witch still drinks (`usingTime`).
+            WITCH_POTION_TICKS = 234,
+            /// Since 2.12. The sheep an evoker turns red (`wololoTarget`), a
+            /// [`value_tag::UUID`] (nil: none).
+            WOLOLO_TARGET = 235,
+            /// Since 2.12. A raider celebrates (`isCelebrating`).
+            RAIDER_CELEBRATING = 236,
+            /// Since 2.12. The ticks a raider spent outside its raid (`ticksOutsideRaid`).
+            RAIDER_TICKS_OUTSIDE_RAID = 237,
+            /// Since 2.12. A piglin charges its crossbow (`isChargingCrossbow`).
+            CHARGING_CROSSBOW = 238,
+            /// Since 2.12. A bee rolls (`isRolling`, its flag 2); read only.
+            BEE_ROLLING = 239,
+            /// Since 2.12. The ticks since a bee stung (`timeSinceSting`).
+            BEE_TIME_SINCE_STING = 240,
+            /// Since 2.12. The treasure a dolphin leads to (`treasurePos`), a
+            /// [`value_tag::VEC3`] of the block, [`value_tag::NONE`] without one.
+            DOLPHIN_TREASURE = 241,
+            /// Since 2.12. A turtle swims to its home beach (`isGoingHome`); read only.
+            TURTLE_GOING_HOME = 242,
+            /// Since 2.12. A turtle lays its eggs (`isLayingEgg`); read only.
+            TURTLE_LAYING_EGG = 243,
+            /// Since 2.12. Where a bat flies to (`targetPosition`), a [`value_tag::VEC3`] of
+            /// the block, [`value_tag::NONE`] without one.
+            BAT_TARGET = 244,
+            /// Since 2.12. A sniffer's state (`Sniffer.State` id, 0 idling to 6 rising).
+            /// Setting it runs `transitionTo`: its sound, a digging sniffer's seed timer.
+            SNIFFER_STATE = 245,
+            /// Since 2.12. The entity a frog's tongue reaches for (`DATA_TONGUE_TARGET`), a
+            /// [`value_tag::UUID`] (nil: none).
+            FROG_TONGUE_TARGET = 246,
+            /// Since 2.12. How far a creeper's fuse burned (`swell`, 0 to its fuse).
+            CREEPER_SWELL = 247,
+            /// Since 2.12. A guardian swims with its spikes in (`isMoving`); read only.
+            GUARDIAN_MOVING = 248,
+            /// Since 2.12. The living entity a guardian's beam aims at
+            /// (`getActiveAttackTarget`), a [`value_tag::UUID`] (nil: none).
+            GUARDIAN_BEAM_TARGET = 249,
+            /// Since 2.12. The target of a wither's centre head (`getAlternativeTarget(0)`),
+            /// a [`value_tag::UUID`] (nil: none).
+            WITHER_TARGET_CENTER = 250,
+            /// Since 2.12. The target of its left head (`getAlternativeTarget(1)`).
+            WITHER_TARGET_LEFT = 251,
+            /// Since 2.12. The target of its right head (`getAlternativeTarget(2)`).
+            WITHER_TARGET_RIGHT = 252,
+            /// Since 2.12. A horse eats grass (`isEating`, its flag 16).
+            HORSE_EATING = 253,
+            /// Since 2.12. A horse rears up (`isStanding`, its flag 32; setting it stops
+            /// eating as `setStanding` does).
+            HORSE_REARING = 254,
+            /// Since 2.12. A copper golem's state (`CopperGolemState` id: 0 idle, 1 getting
+            /// an item, 2 getting none, 3 dropping an item, 4 dropping none).
+            COPPER_GOLEM_STATE = 255,
+            /// Since 2.12. A creaking is active (`isActive`); read only, see
+            /// the action `CREAKING_ACTIVATE`.
+            CREAKING_ACTIVE = 256,
+            /// Since 2.12. The fish a schooling fish follows (`leader`), a
+            /// [`value_tag::UUID`] (nil: none). Set a schooling fish to follow it
+            /// (`startFollowing`, after leaving its old leader), nil to stop (`stopFollowing`).
+            FISH_SCHOOL_LEADER = 257,
+            /// Since 2.12. The size of the school a fish leads (`schoolSize`, 1 alone); read
+            /// only.
+            FISH_SCHOOL_SIZE = 258,
+            /// Since 2.12. The largest school of its kind (`getMaxSchoolSize`); read only.
+            FISH_MAX_SCHOOL_SIZE = 259,
+            /// Since 2.12. A thrown trident's loyalty (`ID_LOYALTY`, 0 to 127): how fast it
+            /// returns to its owner.
+            TRIDENT_LOYALTY = 260,
+            /// Since 2.12. A thrown trident glints (`ID_FOIL`).
+            TRIDENT_GLINT = 261,
+            /// Since 2.12. The flashes a lightning bolt has left after the current one
+            /// (`flashes`).
+            LIGHTNING_FLASHES = 262,
+            /// Since 2.12. The ticks left of a lightning bolt's current flash (`life`).
+            LIGHTNING_LIFE = 263,
+            /// Since 2.12. A lightning bolt only shows (`visualOnly`: no fire, no damage); read
+            /// only.
+            LIGHTNING_VISUAL_ONLY = 264,
+            /// Since 2.12. The living entity a firework rocket is attached to
+            /// (`attachedToEntity`), a [`value_tag::UUID`] (nil: none). Set a living entity of
+            /// the world to attach it (as the action `FIREWORK_ATTACH`), nil to detach it.
+            FIREWORK_ATTACHED = 265,
+            /// Since 2.12. The ticks of an ender dragon's death animation (`dragonDeathTime`);
+            /// read only.
+            DRAGON_DEATH_TICKS = 266,
+            /// Since 2.12. The mob a vex serves (`owner`), a [`value_tag::UUID`] (nil: none).
+            VEX_OWNER = 267,
         }
         /// How [`prop::ITEM_USE_END`] ends an item use.
         pub mod item_use_end: u32 {
@@ -515,6 +705,71 @@ decl! {
             /// (`canUseSlot`: 0 main hand, 1 off hand, 2 feet, 3 legs, 4 chest, 5 head, 6 body,
             /// 7 saddle). Writes it.
             CAN_USE_SLOT = 53,
+            /// Since 2.11. A player attacks the entity `target` with the item in its main hand
+            /// as when the client attacks (`Player.attack`: strength, critical hits, sweeping,
+            /// knockback, the damage events). Writes true.
+            PLAYER_ATTACK = 54,
+            /// Since 2.11. A player's attack strength starts charging anew
+            /// (`resetAttackStrengthTicker`). Writes true.
+            RESET_ATTACK_STRENGTH = 55,
+            /// Since 2.11. The ticks a player floated without flying permission start anew
+            /// (`aboveGroundTickCount`, Paper's `resetFlyingTicks`). Writes true.
+            RESET_FLYING_TICKS = 56,
+            /// Since 2.11. A player's warden spawn tracker warns once more
+            /// (`WardenSpawnTracker.increaseWarningLevel`, nothing while on cooldown). Writes
+            /// true.
+            WARDEN_WARN = 57,
+            /// Since 2.11. A player starts a riptide spin attack of `arg` ticks
+            /// (`startAutoSpinAttack`); [`ActionSpec::data`] is an SNBT compound with `damage`
+            /// (a float) and `item` (the item stack the spin attacks with). Writes true.
+            RIPTIDE = 58,
+            /// Since 2.11. Writes the experience a mob would drop now when killed by a player
+            /// (`getExperienceReward`, with the random of its type).
+            XP_REWARD = 59,
+            /// Since 2.11. Writes whether a mob stands in daylight this tick as the sun burn
+            /// check sees it (`isSunBurnTick`, its random included).
+            IN_DAYLIGHT = 60,
+            /// Since 2.11. The combat tracker of a living entity forgets its combat
+            /// (`resetCombatState`). Writes true.
+            COMBAT_RESET = 61,
+            /// Since 2.11. Replaces the entries of a living entity's combat tracker with
+            /// [`ActionSpec::data`], a list in the form of [`entity_action::COMBAT_ENTRIES`];
+            /// `arg` 1 appends them instead, as `recordDamage` does. Writes true.
+            COMBAT_SET_ENTRIES = 62,
+            /// Since 2.11. Writes the index of the most significant fall among the combat
+            /// entries (`getMostSignificantFall`), -1 for none.
+            COMBAT_SIGNIFICANT_FALL = 63,
+            /// Since 2.11. Replaces a player's post-processing shaders (`/posteffect`) with
+            /// the keys in [`ActionSpec::data`], separated by `,`; the client gets the new
+            /// list. Writes whether it changed.
+            SET_POST_EFFECTS = 64,
+            /// Since 2.12. An armadillo rolls up (`rollUp`) unless it is rolled up already.
+            /// Writes whether it rolled up.
+            ARMADILLO_ROLL_UP = 65,
+            /// Since 2.12. A rolled up armadillo rolls out (`rollOut`). Writes whether it did.
+            ARMADILLO_ROLL_OUT = 66,
+            /// Since 2.12. A creaking turns active against the player `target` (`activate`).
+            /// Writes true.
+            CREAKING_ACTIVATE = 67,
+            /// Since 2.12. A creaking turns inactive (`deactivate`). Writes true.
+            CREAKING_DEACTIVATE = 68,
+            /// Since 2.11, for `act_text`. The entries of a living entity's combat tracker as
+            /// an SNBT list of compounds: `type` (the damage type), `causing` and `direct`
+            /// (UUIDs as int arrays, missing for none), `pos` (the source position as a double
+            /// list, missing for none), `damage`, `fall_location` (the location's id, missing
+            /// for none) and `fall_distance`.
+            COMBAT_ENTRIES = 80,
+            /// Since 2.11, for `act_text`. The death message of a living entity's combat
+            /// tracker now (`getDeathMessage`) in JSON.
+            COMBAT_DEATH_MESSAGE = 81,
+            /// Since 2.11, for `act_text`. Where a living entity falls from now
+            /// (`FallLocation.getCurrentFallLocation`): the location's id (`ladder`, `vines`,
+            /// `weeping_vines`, `twisting_vines`, `scaffolding`, `other_climbable`, `water`),
+            /// empty when it does not fall from anywhere special.
+            COMBAT_FALL_LOCATION = 82,
+            /// Since 2.11, for `act_text`. A player's post-processing shaders
+            /// (`/posteffect`), their keys separated by `,`.
+            POST_EFFECTS = 83,
         }
         /// Flags of [`EffectSpec::flags`].
         pub mod effect_flag: u32 {
@@ -625,6 +880,9 @@ decl! {
             pub target: Uuid,
             /// The block the action is aimed at.
             pub pos: BlockPos,
+            /// Since 2.11. Text the action takes (SNBT), empty otherwise; read only when
+            /// `size` covers it.
+            pub data: Str,
         }
     }
 }
@@ -633,7 +891,7 @@ output_by_pointer!(AttributeValue);
 
 interface! {
     /// Entities on their owner.
-    pub interface Entities = "soulshale.entities" (2, 9), export soulshale_entities {
+    pub interface Entities = "soulshale.entities" (2, 12), export soulshale_entities {
         /// Where the entity is.
         fn location(ctx: Ctx, entity: Uuid) -> Location [read(entity)];
         /// Its type.
@@ -713,6 +971,9 @@ interface! {
         /// effects, invulnerability and the hurt events as for any damage. Writes whether it
         /// was hurt. The causing and direct entities must be in the same world.
         fn damage(ctx: Ctx, entity: Uuid, amount: f32, source: In<DamageSpec>) -> Bool [write(entity)];
+        /// Since 2.11. An action that writes a text (the `entity_action`s marked "for
+        /// `act_text`"); [`status::INVALID_ARGUMENT`] for an entity the action is not for.
+        fn act_text(ctx: Ctx, entity: Uuid, spec: In<ActionSpec>) -> Str [write(entity)];
     }
 }
 

@@ -223,6 +223,7 @@ pub fn use_on(
     player: Option<EntityId>,
     infinite: bool,
     spectators: &[EntityId],
+    hand: u32,
 ) -> bool {
     if face == soulshale_base::Direction::Down {
         return false;
@@ -250,9 +251,7 @@ pub fn use_on(
             .get(o)
             .is_some_and(|e| e.aabb().intersects(&aabb))
             && !spectators.contains(&o)
-            && ents
-                .player(o)
-                .is_none_or(|p| p.game_mode != soulshale_config::GameMode::Spectator)
+            && ents.player(o).is_none_or(|p| !p.unseen())
         {
             any = true;
         }
@@ -267,13 +266,19 @@ pub fn use_on(
     let _ = level.random().next_float();
     let wrapped = soulshale_base::math::wrap_degrees_f(y_rot - 180.0);
     let yaw = floor(f64::from((wrapped + 22.5) / 45.0)) as f32 * 45.0;
-    let id = spawn_stand(
-        level,
-        spawn,
-        yaw,
-        stack,
-        soulshale_abi::spawn_reason::SPAWN_ITEM_USE,
-    );
+    let id = create_stand(level, spawn, yaw, stack);
+    // Bukkit's `EntityPlaceEvent`: cancelled, nothing is placed and the item stays.
+    let placing = crate::gameplay_actions::Placing {
+        player,
+        against: pos,
+        face,
+        hand,
+        item: stack,
+    };
+    if !level.place_event(crate::gameplay_actions::action::ENTITY_PLACE, id, &placing) {
+        return false;
+    }
+    level.spawned(id, soulshale_abi::spawn_reason::SPAWN_ITEM_USE, 0);
     if !level.entities.store.contains(id) {
         return true;
     }
@@ -311,6 +316,13 @@ pub fn spawn_stand(
     stack: &ItemStack,
     reason: u32,
 ) -> EntityId {
+    let id = create_stand(level, pos, yaw, stack);
+    level.spawned(id, reason, 0);
+    id
+}
+
+/// An armor stand made from `stack` in the level's entities, before its spawn event.
+fn create_stand(level: &mut Level, pos: Vec3, yaw: f32, stack: &ItemStack) -> EntityId {
     let seed = crate::mob::new_entity_seed();
     let mut m = MobData::new(Kind::ArmorStand, seed);
     state_mut(&mut m);
@@ -328,7 +340,6 @@ pub fn spawn_stand(
     };
     let id = crate::mob::spawn(&mut level.entities, &network_ids, uuid, pos, rot, m);
     apply_entity_data_component(&mut level.entities, id, stack);
-    level.spawned(id, reason, 0);
     id
 }
 
@@ -598,6 +609,21 @@ fn swap(
         return false;
     }
     let held = crate::mob::animal::held(ents, player, hand);
+    // Bukkit's `PlayerArmorStandManipulateEvent`: cancelled, nothing changes (the use ends).
+    if !crate::gameplay_actions::allowed(
+        ents,
+        crate::gameplay_actions::action::ARMOR_STAND_MANIPULATE,
+        player,
+        |a| {
+            a.other_of(ents, Some(id))
+                .cause(crate::gameplay_events::equipment_slot(slot))
+                .value(i64::from(hand == Hand::OffHand))
+                .item(&held)
+                .other_item(&current)
+        },
+    ) {
+        return true;
+    }
     let infinite = crate::mob::animal::infinite(ents, player);
     let i = crate::mob::animal::hand_index(ents, player, hand);
     let (new, back) = if infinite && current.is_empty() && !held.is_empty() {
@@ -695,8 +721,8 @@ pub fn hurt(
     cx: &mut MobContext,
     id: EntityId,
     source: &DamageSource,
+    amount: f32,
 ) -> bool {
-    let _ = level;
     let Some(m) = ents.mob(id) else {
         return false;
     };
@@ -720,6 +746,9 @@ pub fn hurt(
         || is_marker(m)
         || crate::mob::entity_nbt::invulnerable_to(ents, types, id, source)
     {
+        return false;
+    }
+    if crate::mob::combat::plugin_damage(Some(level), ents, env, id, source, amount).is_none() {
         return false;
     }
     if is(tag::IS_EXPLOSION) {

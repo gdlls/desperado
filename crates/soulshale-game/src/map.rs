@@ -965,7 +965,9 @@ pub fn install_explorer(explorer: Box<dyn Explorer>) {
 }
 
 /// `ExplorationMapFunction.run` with level access: a map around the nearest structure of the
-/// destination tag with its biome preview and target decoration, if one is found.
+/// destination tag with its biome preview and target decoration, if one is found. `skip_known`
+/// is the request's `skip_existing_chunks` after the server's switches
+/// ([`crate::level::StructureSearchSettings::skip_known`]).
 #[allow(clippy::too_many_arguments, reason = "Vanilla's method parameters")]
 pub fn exploration_map(
     generation: &crate::level::Generation,
@@ -976,6 +978,7 @@ pub fn exploration_map(
     request: &crate::loot::ExplorationMap,
     origin: soulshale_base::Vec3,
     refs: &crate::level::structure_refs::StructureReferences,
+    skip_known: bool,
 ) -> Option<ItemStack> {
     let explorer = EXPLORER.get()?;
     if !generation.structures {
@@ -994,7 +997,7 @@ pub fn exploration_map(
         request.search_radius,
         min_y,
         height,
-        request.skip_existing_chunks.then_some(refs),
+        skip_known.then_some(refs),
     )?;
     let mut map = create(
         maps,

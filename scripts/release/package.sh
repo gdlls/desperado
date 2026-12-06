@@ -1,16 +1,22 @@
 #!/usr/bin/env bash
 # Packs a release archive: the server binary, LICENSE, NOTICE, THIRD-PARTY-LICENSES (the file
 # SOULSHALE_THIRD_PARTY_LICENSES names, which the build embedded too) and README.txt in a folder
-# named like the archive. Windows gets a .zip, the others a .tar.gz. The bare server binary also goes
-# into <out dir>, named like the archive (<stem>.exe on Windows, <stem> elsewhere); it carries the
-# licence files itself (soulshale --license, written into the server folder on the first start).
+# named like the archive. Windows gets a .zip (Deflate at 7-Zip's strongest setting, which
+# Windows' built-in extractor opens), the others a .tar.xz (xz -9e): its 64 MiB dictionary
+# reaches back over one binary, and the files go in by name, so each Linux build of one commit
+# (soulshale, soulshale-gnu, soulshale-x86-64-v3) follows the one it shares most bytes with and
+# costs little more than one (Linux x86_64: 23.7 MB instead of 62 MB with gzip). 64 MiB is the
+# most BusyBox's tar unpacks; unpacking needs about 65 MB of memory. The bare server
+# binary also goes into <out dir>, named like the archive (<stem>.exe on Windows, <stem>
+# elsewhere); it carries the licence files itself (soulshale --license, written into the server
+# folder on the first start).
 #
 #   scripts/release/package.sh <binary> <os> <arch> <out dir> [<extra binary>...]
 #
 # Extra binaries keep their file names (Linux x86_64: soulshale-x86-64-v3, which the server
 # starts in its place on CPUs with AVX2; Linux: soulshale-gnu, which it starts when plugins/
 # holds plugins).
-# The archive is <out dir>/soulshale-<version>-mc<minecraft>-<os>-<arch>.<zip|tar.gz>.
+# The archive is <out dir>/soulshale-<version>-mc<minecraft>-<os>-<arch>.<zip|tar.xz>.
 set -euo pipefail
 root="$(cd "$(dirname "$0")/../.." && pwd)"
 binary="$1" os="$2" arch="$3" out="$4"
@@ -50,12 +56,14 @@ if [[ "$os" == windows ]]; then
     done
     archive="$out/$stem.zip"
     rm -f "$archive"
-    (cd "$stage" && 7z a -tzip -bso0 "$archive" "$stem")
+    sevenzip="$(command -v 7z || command -v 7zz)" || { echo "7-Zip (7z or 7zz) is needed" >&2; exit 1; }
+    (cd "$stage" && "$sevenzip" a -tzip -mx=9 -mm=Deflate -mfb=258 -mpass=15 -bso0 -bsp0 "$archive" "$stem")
 else
-    archive="$out/$stem.tar.gz"
-    owner=()
-    tar --version 2>/dev/null | grep -q GNU && owner=(--owner=0 --group=0 --numeric-owner)
-    tar -C "$stage" ${owner[@]+"${owner[@]}"} -czf "$archive" "$stem"
+    archive="$out/$stem.tar.xz"
+    opts=()
+    tar --version 2>/dev/null | grep -q GNU && opts=(--owner=0 --group=0 --numeric-owner --sort=name)
+    # One thread: one block over the whole archive, the same output on every run.
+    tar -C "$stage" ${opts[@]+"${opts[@]}"} -cf - "$stem" | xz -T1 -9e > "$archive"
 fi
 echo "$archive"
 bare="$out/$stem"

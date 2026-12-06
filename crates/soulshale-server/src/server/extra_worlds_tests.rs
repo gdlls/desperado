@@ -128,6 +128,13 @@ fn open(services: &crate::plugins::Services, name: &str, flags: u32) -> Result<W
         generator: Str::new("void"),
         seed: 7,
         flags,
+        dimension_type: Str::new(""),
+        spawn: soulshale_abi::Vec3 {
+            x: 0.0,
+            y: 0.0,
+            z: 0.0,
+        },
+        spawn_yaw: 0.0,
     };
     services
         .create(&Caller::server(), &spec)
@@ -318,6 +325,8 @@ fn new_worlds_prepare_off_the_server_thread() {
         generator: "void".to_owned(),
         seed: Some(1),
         generate_structures: true,
+        dimension_type: None,
+        spawn: None,
     };
     let void = server.open_world_in_background(&spec, true).unwrap();
     assert!(!server.global.dimensions.is_loaded(void));
@@ -333,6 +342,21 @@ fn new_worlds_prepare_off_the_server_thread() {
     assert_eq!(loads, 121, "the spawn search ran");
     assert_eq!(to_report, 0, "the spawn search blocked no tick");
     assert!(dir.join("Void/level.dat").exists());
+
+    // #700: a spawn its creator gives (Bukkit's getFixedSpawnLocation) is taken as it is: the
+    // world opens at once and loads no chunk.
+    let fixed = crate::worlds::WorldSpec {
+        name: "Fixed".to_owned(),
+        spawn: Some(([0.5, 96.0, 0.5], 90.0)),
+        ..spec
+    };
+    let fixed = server.open_world_in_background(&fixed, true).unwrap();
+    assert!(
+        server.global.dimensions.is_loaded(fixed),
+        "nothing to prepare"
+    );
+    assert_eq!(server.sync_loads_to_report(fixed).0, 0, "no spawn search");
+    assert!(dir.join("Fixed/level.dat").exists());
 
     server.shutdown();
     let _ = fs::remove_dir_all(&dir);
@@ -357,6 +381,8 @@ fn global_callbacks_use_every_world_and_open_worlds_at_once() {
             generator: "void",
             seed: Some(7),
             structures: true,
+            dimension_type: "",
+            spawn: None,
         };
         {
             let mut worlds = lent::LentWorlds::new(&mut server);

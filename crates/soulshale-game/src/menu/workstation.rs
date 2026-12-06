@@ -409,7 +409,7 @@ impl ContainerView<'_> {
             text: self.menu.item_name.clone().unwrap_or_default(),
             ..crate::hooks::Event::new(soulshale_abi::event::ANVIL_PREPARE)
         };
-        hooks.event(crate::hooks::HookWorld::NONE, &mut ev);
+        hooks.event(crate::hooks::HookWorld::of(self.level), &mut ev);
         if let Some(result) = ev.item_out.as_deref().and_then(crate::hooks::parse_item) {
             self.set_local(2, result);
         }
@@ -1289,7 +1289,7 @@ impl ContainerView<'_> {
                 text: soulshale_nbt::snbt::to_string(&soulshale_nbt::Tag::Compound(chosen)),
                 ..crate::hooks::Event::new(soulshale_abi::event::ENCHANT_ITEM)
             };
-            hooks.event(crate::hooks::HookWorld::NONE, &mut ev);
+            hooks.event(crate::hooks::HookWorld::of(self.level), &mut ev);
             if ev.cancelled {
                 return false;
             }

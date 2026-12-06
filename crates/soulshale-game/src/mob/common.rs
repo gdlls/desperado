@@ -13,7 +13,6 @@
 
 use soulshale_base::random::RandomSource;
 use soulshale_base::{Aabb, BlockPos, Vec3};
-use soulshale_config::GameMode;
 use soulshale_data::block::BlockState;
 use soulshale_data::entity::ids;
 use soulshale_world::entity::{EntityFlags, EntityId, KindSet};
@@ -378,10 +377,9 @@ pub fn tell_neutral_mobs_player_died(ents: &mut crate::entities::Entities, playe
 
 /// `isValidPlayerTarget`.
 fn valid_player_target(t: &Tick<'_, '_>, id: EntityId) -> bool {
-    t.ents.player(id).is_some_and(|p| {
-        !matches!(p.game_mode, GameMode::Creative | GameMode::Spectator)
-            && t.env.difficulty != Difficulty::Peaceful
-    })
+    t.ents
+        .player(id)
+        .is_some_and(|p| !p.unseen_or_creative() && t.env.difficulty != Difficulty::Peaceful)
 }
 
 /// `isAngryAtAllPlayers`.
@@ -440,8 +438,7 @@ pub fn update_persistent_anger(t: &mut Tick<'_, '_>, stay_angry: bool, range: (i
     if let Some(uuid) = t.mob_ref().anger_target
         && let Some(id) = t.ents.player_by_uuid(uuid)
         && let Some(p) = t.ents.player(id)
-        && (matches!(p.game_mode, GameMode::Creative | GameMode::Spectator)
-            || t.env.difficulty == Difficulty::Peaceful)
+        && (p.unseen_or_creative() || t.env.difficulty == Difficulty::Peaceful)
     {
         stop_being_angry(t.mob());
     }
@@ -817,9 +814,7 @@ pub fn tick(t: &mut Tick<'_, '_>, g: &mut CommonGoal) {
 
 /// Whether the entity is a player in survival or adventure (helper for filters).
 pub fn is_survival_player(t: &Tick<'_, '_>, id: EntityId) -> bool {
-    t.ents
-        .player(id)
-        .is_some_and(|p| matches!(p.game_mode, GameMode::Survival | GameMode::Adventure))
+    t.ents.player(id).is_some_and(|p| !p.unseen_or_creative())
 }
 
 /// Whether the entity is crouching (helper for filters).

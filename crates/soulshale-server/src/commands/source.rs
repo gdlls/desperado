@@ -31,12 +31,57 @@ pub(crate) enum SourceKind {
     /// The server console.
     Console,
     /// A remote console (`RconConsoleSource`): the feedback is collected as the answer.
-    Rcon(Arc<std::sync::Mutex<String>>),
+    Rcon(Arc<RconOutput>),
     /// The server itself (functions of the game loop, scheduled functions): no feedback.
     Server,
     /// A command block or command block minecart: `CloseableCommandBlockSource` while it
     /// tracks its output, else `CommandSource.NULL`.
     CommandBlock(Arc<BlockOutput>),
+}
+
+/// The answer of an RCON command (`RconConsoleSource`'s buffer). Once it went out, later
+/// lines (of work that went on in the background) go to the log.
+#[derive(Default)]
+pub(crate) struct RconOutput {
+    text: std::sync::Mutex<String>,
+    answered: std::sync::atomic::AtomicBool,
+}
+
+impl RconOutput {
+    fn push(&self, global: &Global, message: &Component) {
+        use std::sync::atomic::Ordering;
+        let mut text = self
+            .text
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if self.answered.load(Ordering::Acquire) {
+            drop(text);
+            log::info!("RCON: {}", global.console_text(message));
+        } else {
+            // `RconConsoleSource.sendSystemMessage`: appended without a separator.
+            text.push_str(&global.english(message));
+        }
+    }
+
+    /// The answer so far; what comes later goes to the log.
+    pub(crate) fn answer(&self) -> String {
+        let mut text = self
+            .text
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        self.answered
+            .store(true, std::sync::atomic::Ordering::Release);
+        std::mem::take(&mut *text)
+    }
+
+    /// The answer so far.
+    #[cfg(test)]
+    pub(crate) fn text(&self) -> String {
+        self.text
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+    }
 }
 
 /// What a command block source keeps of its run: its name and the last message.
@@ -160,10 +205,12 @@ impl soulshale_command::Source for CommandSource {
     }
 
     fn online_player_names(&self) -> Vec<String> {
+        let known = crate::operator::vanish::known_to(&self.global, self.receiver_uuid());
         self.global
             .players
             .snapshot()
             .into_iter()
+            .filter(|p| known(p.uuid.0))
             .map(|p| p.name)
             .collect()
     }
@@ -217,8 +264,14 @@ impl soulshale_command::Source for CommandSource {
             super::config_cmd::suggest(provider, &self.global, builder);
             return;
         }
+        if provider == suggest::SOULSHALE_BLOCKLOG_FILTER {
+            super::blocklog_cmd::suggest(&self.global, builder);
+            return;
+        }
         let access = &self.global.access;
-        let online = self.global.players.snapshot();
+        let known = crate::operator::vanish::known_to(&self.global, self.receiver_uuid());
+        let mut online = self.global.players.snapshot();
+        online.retain(|p| known(p.uuid.0));
         let names: Vec<String> = match provider {
             suggest::OP_CANDIDATES => online
                 .into_iter()
@@ -237,6 +290,11 @@ impl soulshale_command::Source for CommandSource {
             suggest::WHITELISTED => access.whitelisted_names(),
             suggest::PLUGINS => super::plugins_cmd::names(&self.global),
             suggest::PLUGIN_FILES => super::plugin_manager::files(&self.global),
+            suggest::SOULSHALE_BACKUPS => super::backup_cmd::names(&self.global),
+            suggest::SOULSHALE_FORKS => super::fork_cmd::names(&self.global),
+            suggest::SOULSHALE_SCHEDULE_TASKS => super::schedule_cmd::names(&self.global),
+            suggest::SOULSHALE_SCHEDULE_WHEN => super::schedule_cmd::when_examples(false),
+            suggest::SOULSHALE_SCHEDULE_WHEN_QUOTED => super::schedule_cmd::when_examples(true),
             suggest::SOULSHALE_SECONDS | suggest::SOULSHALE_RADIUS | suggest::SOULSHALE_REPLAY => {
                 super::soulshale_help::suggestions(provider)
             }
@@ -579,11 +637,7 @@ impl CommandSource {
                     .push(format!("msg {}", message.to_json_string())),
                 None => log::info!("System chat: {}", global.console_text(&message)),
             },
-            // `RconConsoleSource.sendSystemMessage`: appended without a separator.
-            SourceKind::Rcon(buffer) => buffer
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .push_str(&global.english(&message)),
+            SourceKind::Rcon(out) => out.push(global, &message),
             SourceKind::Server => {}
             // `CloseableCommandBlockSource.sendSystemMessage`: the block's last output.
             SourceKind::CommandBlock(out) => {

@@ -44,7 +44,7 @@ pub(super) fn dispense_equipment(level: &mut Level, source: Source, stack: &mut 
         level.entities.player(id).is_some_and(|p| {
             player_slot(stack).is_some()
                 && !p.survival.is_dead_or_dying()
-                && p.game_mode != soulshale_config::GameMode::Spectator
+                && !p.unseen()
                 && p.inventory.equipment(slot).is_empty()
         }) || level.entities.mob(id).is_some_and(|m| {
             crate::decoration::stand::can_dispenser_equip(m, stack).is_some()

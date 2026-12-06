@@ -35,6 +35,31 @@ if w.block(pos)? == BlockState::parse("minecraft:dirt")? {
 `set_force_loaded`. Whole chunk sections are read and written in bulk with
 `raw::chunks::read` and `write`, on the owner or queued from the plugin's own threads.
 
+### Reading chunks on other threads
+
+Work that reads many chunks (rendering, indexing, exports) belongs on the plugin's own threads,
+not on a world's owner. A capture is a cheap shared copy of a loaded chunk as it is now, or the
+saved record of one that is not loaded; it is completed into Vanilla's chunk NBT (blocks,
+biomes, block entities, heightmaps, light) on any thread:
+
+```rust
+// On one of the plugin's own threads, never inside a callback:
+let captures = world.capture_chunks(&[(0, 0), (0, 1), (1, 0)])?; // one hop to the owner
+for capture in captures {
+    let nbt = capture.nbt()?; // reads storage when needed; may run in parallel
+    // decode with any NBT library
+}
+```
+
+`World::capture_chunks` captures up to 4096 chunks per call in one task on the world's owner;
+`ctx.world(world).capture_chunk(x, z)` captures one inside a callback. A capture dropped
+unread is freed. Chunks that were never generated end with `NOT_FOUND`. The region files of a
+world lie in its folder (`World::info`), which tells which regions exist.
+
+`event::ChunksSaved` reports, once per tick and world, the chunks that were handed to storage
+with changed blocks (autosave, `/save-all`, unloading): what a map or an index needs to bring
+up to date. Without a handler the world does not track them.
+
 ## Entities
 
 `ctx.entity(uuid)` on the entity's owner: `location`, `kind`, `teleport`, `set_velocity`,

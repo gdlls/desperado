@@ -8,6 +8,8 @@ use crate::limits::{ByteBudget, ConnectionGuard, RateLimiter};
 use crate::outbound::{Out, Outbound};
 use crate::player::{Injected, Joined, Latency, LoginAnswer, LoginCheck};
 use crate::velocity;
+
+mod forwarded;
 use soulshale_protocol::Inbound;
 use soulshale_protocol::frame::FrameDecoder;
 use soulshale_protocol::packets::common::{ClientInfo, ResourcePackAction};
@@ -42,6 +44,8 @@ pub(crate) enum End {
     Kick(Box<Component>),
     /// The connection finished normally (status ping answered).
     Done,
+    /// The server hands its connections to a new process ([`crate::Network::hand_over`]).
+    Detach,
 }
 
 impl From<Error> for End {
@@ -125,6 +129,8 @@ pub(crate) struct Conn {
     bytes: Option<ByteBudget>,
     keepalive: KeepAlive,
     vouched: Option<GameProfile>,
+    /// What a Soulshale proxy in front vouched for about the player (with the secret).
+    standing: Option<velocity::Standing>,
     guard: Option<ConnectionGuard>,
     /// An in-process client that takes all chunks at once (Vanilla's `memoryConnection`).
     memory: bool,
@@ -143,7 +149,21 @@ pub(crate) struct Conn {
     holds: Arc<Holds>,
     /// Protocol, brand and packet counts for `/soulshale debug`.
     details: Arc<crate::player::ClientDetails>,
+    /// [`crate::Shared::detach`].
+    detach: tokio::sync::watch::Receiver<Option<Component>>,
+    /// The profile and client information it joined with (for a handover).
+    joined_with: Option<Box<(GameProfile, ClientInfo)>>,
+    /// A player the previous server process handed over.
+    adopted: Option<Box<handover::Adopted>>,
 }
+
+mod handover;
+pub(crate) use handover::adopt;
+
+mod handshake_tap;
+#[cfg(test)]
+use handshake_tap::handshake_protocol;
+use handshake_tap::tap_handshake;
 
 /// The packet tap's verdict on a received body: one load and branch without listeners.
 #[inline]
@@ -161,55 +181,6 @@ fn tap_in(
     } else {
         tap.serverbound(peer, state, body)
     }
-}
-
-/// The handshake of a client the multi-version layer translates reaches the listeners with the
-/// server's protocol version: they see all its later packets in the server's version as well,
-/// so a listener that reads packets by the client's version (`PacketEvents`) or translates them
-/// itself (`ViaVersion`) treats it as a client of the server's version. A handshake they replace
-/// keeps the client's real version; other clients' handshakes reach them unchanged.
-#[cold]
-fn tap_handshake(
-    tap: &PacketTap,
-    peer: Peer,
-    body: &[u8],
-    accepted: &soulshale_multiversion::Accepted,
-) -> Verdict<Vec<u8>> {
-    let native = soulshale_protocol::PROTOCOL_VERSION;
-    let Some(client) =
-        handshake_protocol(body).filter(|p| *p != native && accepted.version(*p).is_some())
-    else {
-        return tap.serverbound(peer, State::Handshake, body);
-    };
-    let Some(view) = with_protocol(body, native) else {
-        return tap.serverbound(peer, State::Handshake, body);
-    };
-    match tap.serverbound(peer, State::Handshake, &view) {
-        Verdict::Replace(b) if b == view => Verdict::Pass,
-        Verdict::Replace(b) if handshake_protocol(&b) == Some(native) => {
-            with_protocol(&b, client).map_or(Verdict::Replace(b), Verdict::Replace)
-        }
-        other => other,
-    }
-}
-
-/// The protocol version of a handshake body (`id` + fields).
-fn handshake_protocol(body: &[u8]) -> Option<i32> {
-    let mut r = soulshale_protocol::Reader::new(body);
-    r.varint().ok()?;
-    r.varint().ok()
-}
-
-/// A handshake body with another protocol version.
-fn with_protocol(body: &[u8], protocol: i32) -> Option<Vec<u8>> {
-    let mut r = soulshale_protocol::Reader::new(body);
-    let id = r.varint().ok()?;
-    r.varint().ok()?;
-    let mut out = Vec::with_capacity(body.len().saturating_add(5));
-    soulshale_protocol::codec::write_varint(&mut out, id);
-    soulshale_protocol::codec::write_varint(&mut out, protocol);
-    out.extend_from_slice(r.take_rest());
-    Some(out)
 }
 
 /// Decodes a received body and returns it from `recv_packet`, unless a packet listener
@@ -246,6 +217,15 @@ async fn adapter_ready(wake: Option<&tokio::sync::Notify>) {
 /// Resolves when the last plugin that kept the connection in configuration released it.
 async fn released(holds: &Holds) {
     holds.released.notified().await;
+}
+
+/// Resolves when the connection limiter gave the connection's pending place to a newcomer;
+/// never once it joined or without a guard.
+async fn evicted(guard: Option<&ConnectionGuard>) {
+    match guard {
+        Some(guard) => guard.evicted().await,
+        None => std::future::pending().await,
+    }
 }
 
 /// Resolves when a plugin fed a packet into the connection; never without an injector.
@@ -314,6 +294,7 @@ impl Conn {
         );
         let connection = out.connection();
         let details = Arc::new(crate::player::ClientDetails::new(out.sent_log()));
+        let detach = shared.detach.subscribe();
         Self {
             deadline: now.checked_add(shared.config.status_timeout),
             shared,
@@ -332,6 +313,7 @@ impl Conn {
                 login_mark: None,
             },
             vouched,
+            standing: None,
             guard,
             memory: false,
             adapter: None,
@@ -350,6 +332,9 @@ impl Conn {
             injected: Some(Injected::new(shared_max_inbound)),
             holds: Holds::new(),
             details,
+            detach,
+            joined_with: None,
+            adopted: None,
         }
     }
 
@@ -367,8 +352,14 @@ impl Conn {
             injector,
             Arc::clone(&self.holds),
         );
+        let cleanup = crate::connections::Cleanup {
+            connections,
+            connection: self.peer.connection,
+            out: self.out.clone(),
+        };
         let end = self.drive().await;
-        connections.remove(self.peer.connection);
+        let end = self.hand_over(end).await;
+        cleanup.connections.remove(self.peer.connection);
         let end = match end {
             Ok(()) => End::Done,
             Err(e) => e,
@@ -376,16 +367,16 @@ impl Conn {
         self.report_drop(&end);
         let socket_failed = matches!(end, End::Closed(Some(_)));
         match end {
-            End::Done | End::Closed(_) => {}
+            End::Done | End::Closed(_) | End::Detach => {}
             End::Kick(reason) => {
                 let reason = *reason;
                 match &self.joined {
                     Some((_, name)) => {
-                        log::info!("{name} ({}) disconnected: {}", self.addr, reason.plain());
+                        log::info!("{name} ({}) disconnected: {}", self.shown(), reason.plain());
                     }
                     None => log::debug!(
                         "{}: disconnected in {:?}: {}",
-                        self.addr,
+                        self.shown(),
                         self.state,
                         reason.plain()
                     ),
@@ -393,11 +384,11 @@ impl Conn {
                 self.send_disconnect(&reason);
             }
             End::Timeout => {
-                log::debug!("{}: timed out in {:?}", self.addr, self.state);
+                log::debug!("{}: timed out in {:?}", self.shown(), self.state);
                 self.send_disconnect(&Component::translatable("disconnect.timeout", vec![]));
             }
             End::Protocol(e) => {
-                log::debug!("{}: protocol error in {:?}: {e}", self.addr, self.state);
+                log::debug!("{}: protocol error in {:?}: {e}", self.shown(), self.state);
                 self.send_disconnect(&Component::translatable(
                     "disconnect.genericReason",
                     vec![Component::text("Invalid packet")],
@@ -423,7 +414,7 @@ impl Conn {
     fn report_drop(&self, end: &End) {
         let cause = self.out.close_cause();
         let why = match end {
-            End::Done | End::Kick(_) => return,
+            End::Done | End::Kick(_) | End::Detach => return,
             End::Closed(None) if self.out.is_closed() => match cause {
                 Some(cause) => format!("closed by the server: {cause}"),
                 // A kick from the world, which logs its reason.
@@ -452,7 +443,7 @@ impl Conn {
                 level,
                 "{}{name} ({}) dropped {:.1}s after joining: {why}; last packets: {}",
                 if early { "Suspicious disconnect: " } else { "" },
-                self.addr,
+                self.shown(),
                 at.elapsed().as_secs_f32(),
                 sent.summary(LAST_PACKETS_ON_CLOSE, SUMMARY_KINDS)
             );
@@ -467,7 +458,7 @@ impl Conn {
                 .unwrap_or_default();
             log::debug!(
                 "{} ({:?}{}{after}): {why}; last packets sent: {}",
-                self.addr,
+                self.shown(),
                 self.state,
                 if after.is_empty() { "" } else { ", " },
                 sent.dump()
@@ -571,10 +562,7 @@ impl Conn {
                     "Player exceeded rate-limit (sent {} packets per second)",
                     r.average
                 );
-                return Err(kick(Component::translatable(
-                    "disconnect.exceeded_packet_rate",
-                    vec![],
-                )));
+                return Err(exceeded_rate());
             }
         }
         r.received = r.received.saturating_add(1);
@@ -588,6 +576,11 @@ impl Conn {
             (None, true) => self.addr.to_string(),
             (None, false) => "A client".to_owned(),
         }
+    }
+
+    /// The client's address for a log line ([`crate::logged_addr`]).
+    fn shown(&self) -> crate::LoggedAddr<SocketAddr> {
+        crate::logged_addr(self.addr, self.shared.config.log_ips)
     }
 
     /// A packet listener cancelled a received packet: it still counts against the rate
@@ -624,10 +617,7 @@ impl Conn {
             {
                 if self.bytes.as_mut().is_some_and(|b| !b.take(frame.len())) {
                     log::warn!("{} exceeded the inbound byte limit", self.who());
-                    return Err(kick(Component::translatable(
-                        "disconnect.exceeded_packet_rate",
-                        vec![],
-                    )));
+                    return Err(exceeded_rate());
                 }
                 match &mut self.adapter {
                     None => deliver!(self, decode, frame),
@@ -662,6 +652,10 @@ impl Conn {
                             if f.len() > max {
                                 return Err(Error::TooLong { what: "frame", len: f.len(), max }.into());
                             }
+                            if self.bytes.as_mut().is_some_and(|b| !b.take(f.len())) {
+                                log::warn!("{} exceeded the inbound byte limit", self.who());
+                                return Err(exceeded_rate());
+                            }
                             match &mut self.adapter {
                                 None => deliver!(self, decode, &f),
                                 Some(a) => {
@@ -678,6 +672,8 @@ impl Conn {
                 () = injected_ready(self.injected.as_deref()) => {}
                 () = adapter_ready(self.adapter_wake.as_deref()) => {}
                 () = released(&self.holds) => return Ok(None),
+                () = evicted(self.guard.as_ref()) => return Err(End::Timeout),
+                () = handover::detaching(&mut self.detach) => return Err(End::Detach),
             }
         }
     }
@@ -773,14 +769,14 @@ impl Conn {
                 self.who(),
                 cost.0
             );
-            Err(kick(Component::translatable(
-                "disconnect.exceeded_packet_rate",
-                vec![],
-            )))
+            Err(exceeded_rate())
         }
     }
 
     async fn drive(&mut self) -> Result<()> {
+        if let Some(adopted) = self.adopted.take() {
+            return self.resume(*adopted).await;
+        }
         let decode: fn(&[u8]) -> soulshale_protocol::Result<ServerboundHandshake> =
             if self.shared.config.bungee_forwarding {
                 crate::bungee::decode_handshake
@@ -795,6 +791,7 @@ impl Conn {
             Intent::Login | Intent::Transfer => {
                 self.enter(State::Login, Some(self.shared.config.login_timeout));
                 self.details.set_protocol(hs.protocol_version);
+                self.details.set_virtual_host(&hs.host, hs.port);
                 if hs.protocol_version != soulshale_protocol::PROTOCOL_VERSION
                     && let Some(adapter) = self
                         .shared
@@ -802,13 +799,7 @@ impl Conn {
                         .multiversion
                         .adapter(hs.protocol_version, State::Login)
                 {
-                    let (serverbound, clientbound) = adapter.split();
-                    let wake = Arc::new(tokio::sync::Notify::new());
-                    let notify = Arc::clone(&wake);
-                    serverbound.on_reply(move || notify.notify_one());
-                    self.adapter_wake = Some(wake);
-                    self.adapter = Some(serverbound);
-                    self.out.control(Out::Adapter(Box::new(clientbound)));
+                    self.install_adapter(adapter);
                 } else if hs.protocol_version != soulshale_protocol::PROTOCOL_VERSION {
                     let key = if hs.protocol_version < 754 {
                         "multiplayer.disconnect.outdated_client"
@@ -826,19 +817,24 @@ impl Conn {
                         vec![],
                     )));
                 }
+                let config = &self.shared.config;
                 let legacy =
-                    crate::bungee::accept(&self.shared.config, &hs.host).map_err(|text| {
-                        log::warn!("{}: {text} (BungeeCord forwarding)", self.addr);
+                    crate::bungee::accept(config, &hs.host, self.addr.ip()).map_err(|text| {
+                        log::warn!("{}: {text} (BungeeCord forwarding)", self.shown());
                         kick(Component::text(text))
                     })?;
                 if let Some(f) = &legacy {
+                    // A valid token proves a proxy, like a valid Velocity forward.
+                    if config.bungeeguard_tokens.is_some() {
+                        self.shared.limiter.trust(self.addr.ip());
+                    }
                     self.addr = SocketAddr::new(f.address, self.addr.port());
                 }
                 let (profile, overridden) = self.login(legacy).await?;
                 self.peer.player = profile.id.0;
                 self.peer.address = Some(self.addr);
                 self.out.control(Out::Player(profile.id.0, self.addr));
-                let client_info = self.configure().await?;
+                let client_info = self.configure(ClientInfo::default()).await?;
                 let transferred = hs.intent == Intent::Transfer;
                 self.play(profile, client_info, overridden, transferred)
                     .await
@@ -890,7 +886,13 @@ impl Conn {
             other => return Err(unexpected_login(&other, "expected login hello")),
         };
         // Cheap checks before any RSA or network work (SEC-18).
-        if !is_valid_player_name(&hello.name) {
+        let reasonable = |n: &str| {
+            n.bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'.')
+        };
+        if !is_valid_player_name(&hello.name)
+            || (self.shared.config.reasonable_player_names && !reasonable(&hello.name))
+        {
             return Err(kick(Component::translatable(
                 "multiplayer.disconnect.invalid_player_data",
                 vec![],
@@ -906,13 +908,14 @@ impl Conn {
                 name: hello.name,
                 properties: f.properties,
             }
-        } else if let Some((profile, link)) = self.forwarded(&hello.name).await? {
+        } else if let Some(f) = self.forwarded(&hello.name).await? {
             // A trusted Soulshale proxy relays frames unchanged if they are compressed for its
             // client: use its threshold.
-            if let Some(t) = link {
+            if let Some(t) = f.link {
                 threshold = t;
             }
-            profile
+            self.standing = f.standing;
+            f.profile
         } else if let Some(keys) = shared.keys.as_ref() {
             let challenge: [u8; 4] = rand_bytes();
             self.out.send(&login::EncryptionRequest {
@@ -944,7 +947,7 @@ impl Conn {
             let hash = server_hash("", &secret, keys.public_der());
             self.authenticate(hello.name, hash).await?
         } else {
-            log::debug!("{}: offline-mode login of {}", self.addr, hello.name);
+            log::debug!("{}: offline-mode login of {}", self.shown(), hello.name);
             GameProfile {
                 id: Uuid::offline(&hello.name),
                 name: hello.name,
@@ -969,32 +972,40 @@ impl Conn {
             ServerboundLogin::LoginAcknowledged(_) => {}
             other => return Err(unexpected_login(&other, "unexpected login packet")),
         }
-        if self.shared.config.log_ips {
-            log::info!(
-                "{} ({}) logged in from {}",
-                profile.name,
-                profile.id,
-                self.addr
-            );
-        } else {
-            log::info!(
-                "{} ({}) logged in from <ip address withheld>",
-                profile.name,
-                profile.id
-            );
-        }
+        log::info!(
+            "{} ({}) logged in from {}",
+            profile.name,
+            profile.id,
+            self.shown()
+        );
         Ok((profile, overridden))
     }
 
     /// `verifyLoginAndFinishConnectionSetup`: the server thread admits or refuses the player
     /// (`canPlayerLogin`, plugins) before `LoginFinished`, so a refusal is a login disconnect.
     async fn verify_login(&mut self, profile: &GameProfile) -> Result<bool> {
+        let verdict = self.login_check(profile)?;
+        let verdict = match self.deadline {
+            Some(deadline) => tokio::time::timeout_at(deadline, verdict)
+                .await
+                .map_err(|_| End::Timeout)?,
+            None => verdict.await,
+        };
+        login_answer(verdict)
+    }
+
+    /// Hands the login of `profile` to the server thread; its answer arrives on the receiver.
+    fn login_check(
+        &self,
+        profile: &GameProfile,
+    ) -> Result<tokio::sync::oneshot::Receiver<LoginAnswer>> {
         let (answer, verdict) = tokio::sync::oneshot::channel();
         let check = LoginCheck {
             profile: profile.clone(),
             address: self.addr,
             is_virtual: self.vouched.is_some(),
             memory: self.memory,
+            proxy: self.standing,
             connection: Arc::downgrade(&self.details),
             answer,
         };
@@ -1005,80 +1016,7 @@ impl Conn {
             )));
         }
         self.shared.wake_server();
-        let verdict = match self.deadline {
-            Some(deadline) => tokio::time::timeout_at(deadline, verdict)
-                .await
-                .map_err(|_| End::Timeout)?,
-            None => verdict.await,
-        };
-        match verdict {
-            Ok(LoginAnswer::Admit { overridden }) => Ok(overridden),
-            Ok(LoginAnswer::Refuse(reason)) => Err(End::Kick(reason)),
-            // The server dropped the check (it is stopping).
-            Err(_) => Err(kick(Component::translatable(
-                "multiplayer.disconnect.generic",
-                vec![],
-            ))),
-        }
-    }
-
-    /// Velocity modern forwarding: asks the proxy for the player's identity, and offers the
-    /// trusted link in the same round trip. `None` when forwarding is off, or for a direct
-    /// connection where those are allowed; otherwise the profile and, if the proxy accepted
-    /// the link, its compression threshold.
-    async fn forwarded(&mut self, name: &str) -> Result<Option<(GameProfile, Option<i32>)>> {
-        let Some(secret) = self.shared.config.forwarding_secret.clone() else {
-            return Ok(None);
-        };
-        let transaction_id = i32::from_be_bytes(rand_bytes()) & (i32::MAX >> 1);
-        let link_id = transaction_id.wrapping_add(1);
-        let link_request = velocity::link_request(rand_bytes());
-        self.out.send(&login::CustomQuery {
-            transaction_id,
-            channel: Identifier::new(velocity::CHANNEL)?,
-            payload: RawBytes(vec![velocity::MAX_VERSION]),
-        });
-        self.out.send(&login::CustomQuery {
-            transaction_id: link_id,
-            channel: Identifier::new(velocity::LINK_CHANNEL)?,
-            payload: RawBytes(link_request.clone()),
-        });
-        let mut answers = [None, None];
-        for (slot, id) in answers.iter_mut().zip([transaction_id, link_id]) {
-            let answer = match self.recv(ServerboundLogin::decode).await? {
-                ServerboundLogin::CustomQueryAnswer(answer) => answer,
-                other => return Err(unexpected_login(&other, "expected forwarding answer")),
-            };
-            if answer.transaction_id != id {
-                return Err(Error::Invalid("forwarding transaction").into());
-            }
-            *slot = answer.payload;
-        }
-        let [forwarding, link] = answers;
-        let Some(payload) = forwarding else {
-            // A Vanilla client does not understand the request.
-            return if self.shared.config.allow_direct_connections {
-                Ok(None)
-            } else {
-                Err(kick(Component::text(
-                    "This server only accepts connections through its proxy.",
-                )))
-            };
-        };
-        match velocity::decode(&secret, &payload.0) {
-            Ok(f) if f.profile.name == name && is_valid_player_name(&f.profile.name) => {
-                // A proxy: its players share its address, so it is exempt from the per-IP
-                // limits from now on.
-                self.shared.limiter.trust(self.addr.ip());
-                self.addr = SocketAddr::new(f.address, self.addr.port());
-                let link = link.and_then(|a| velocity::link_verify(&secret, &link_request, &a.0));
-                Ok(Some((f.profile, link)))
-            }
-            Ok(_) | Err(_) => {
-                log::warn!("{}: invalid forwarding data", self.addr);
-                Err(kick(Component::text("Unable to verify player details.")))
-            }
-        }
+        Ok(verdict)
     }
 
     async fn authenticate(&mut self, name: String, hash: String) -> Result<GameProfile> {
@@ -1114,7 +1052,19 @@ impl Conn {
         }
     }
 
-    async fn configure(&mut self) -> Result<ClientInfo> {
+    /// Translates for a client of an older version from here (multi-version layer).
+    fn install_adapter(&mut self, adapter: soulshale_multiversion::Adapter) {
+        let (serverbound, clientbound) = adapter.split();
+        let wake = Arc::new(tokio::sync::Notify::new());
+        let notify = Arc::clone(&wake);
+        serverbound.on_reply(move || notify.notify_one());
+        self.adapter_wake = Some(wake);
+        self.adapter = Some(serverbound);
+        self.out.control(Out::Adapter(Box::new(clientbound)));
+    }
+
+    /// The configuration phase; `info` until the client sends its information.
+    async fn configure(&mut self, mut info: ClientInfo) -> Result<ClientInfo> {
         self.enter(
             State::Configuration,
             Some(self.shared.config.configuration_timeout),
@@ -1127,6 +1077,12 @@ impl Conn {
             data: RawBytes(brand),
         });
         let config = &self.shared.config;
+        if !config.channels.is_empty() {
+            self.out.send(&cfg::clientbound::CustomPayload {
+                channel: Identifier::vanilla("register"),
+                data: RawBytes(config.channels.join("\0").into_bytes()),
+            });
+        }
         if !config.server_links.is_empty() {
             self.out.send(&cfg::clientbound::ServerLinks {
                 links: config.server_links.clone(),
@@ -1134,7 +1090,6 @@ impl Conn {
         }
         self.out.send_shared(&data.features);
         self.out.send_shared(&data.select_known_packs);
-        let mut info = ClientInfo::default();
         // `ServerConfigurationPacketListenerImpl`'s task queue after the registries.
         let mut task = Task::KnownPacks;
         loop {
@@ -1271,7 +1226,11 @@ impl Conn {
         transferred: bool,
     ) -> Result<()> {
         self.enter(State::Play, None);
+        if self.joined.is_none() {
+            self.shared.in_play.fetch_add(1, Ordering::AcqRel);
+        }
         self.joined = Some((Instant::now(), profile.name.clone()));
+        self.joined_with = Some(Box::new((profile.clone(), client_info.clone())));
         let (tx, rx) = soulshale_protocol::inbound_queue(self.shared.config.max_inbound_packets);
         let joined = Joined {
             profile,
@@ -1330,10 +1289,7 @@ impl Conn {
                             self.who(),
                             self.shared.config.max_inbound_packets
                         );
-                        return Err(kick(Component::translatable(
-                            "disconnect.exceeded_packet_rate",
-                            vec![],
-                        )));
+                        return Err(exceeded_rate());
                     }
                 }
             }
@@ -1356,12 +1312,35 @@ enum Task {
     Join,
 }
 
+/// The server thread's answer to a login: whether it overrode its rules to admit it.
+fn login_answer(
+    verdict: std::result::Result<LoginAnswer, tokio::sync::oneshot::error::RecvError>,
+) -> Result<bool> {
+    match verdict {
+        Ok(LoginAnswer::Admit { overridden }) => Ok(overridden),
+        Ok(LoginAnswer::Refuse(reason)) => Err(End::Kick(reason)),
+        // The server dropped the check (it is stopping).
+        Err(_) => Err(kick(Component::translatable(
+            "multiplayer.disconnect.generic",
+            vec![],
+        ))),
+    }
+}
+
 /// `ServerboundResourcePackPacket.Action.isTerminal`.
 fn is_terminal(action: ResourcePackAction) -> bool {
     !matches!(
         action,
         ResourcePackAction::Accepted | ResourcePackAction::Downloaded
     )
+}
+
+/// The kick of a client that sends too much.
+fn exceeded_rate() -> End {
+    kick(Component::translatable(
+        "disconnect.exceeded_packet_rate",
+        vec![],
+    ))
 }
 
 fn kick(reason: Component) -> End {

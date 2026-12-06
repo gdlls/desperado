@@ -11,11 +11,12 @@ use pearls::PEARLS_TAG;
 use soulshale_base::BlockPos;
 use soulshale_base::hash::FxHashSet;
 use soulshale_config::GameMode;
-use soulshale_game::entities::Entities;
 use soulshale_game::entities::PERSISTENT_DATA;
+use soulshale_game::gameplay_actions::remove_cause::PICKUP as PICKED_UP;
 use soulshale_game::hooks::GameHooks;
 use soulshale_game::item::ItemStack;
 use soulshale_game::level::Level;
+use soulshale_game::level::block_log::Cause;
 use soulshale_game::player::join;
 use soulshale_game::player::play::{PlayContext, throw_item};
 use soulshale_game::stats::{Stat, StatType, custom};
@@ -43,10 +44,11 @@ impl WorldPlayers {
         let dimension_name = dimension_name.as_str();
         // As in `handle_packets`: the players leave the level while it may change.
         let gear_hooks = level.hooks().cloned();
+        let hide_items = level.entities.item_obfuscation;
         let mut players = std::mem::take(&mut level.entities.players);
         let spectators: FxHashSet<EntityId> = players
             .iter()
-            .filter(|(_, p)| p.game_mode == GameMode::Spectator)
+            .filter(|(_, p)| p.unseen())
             .map(|(id, _)| id)
             .collect();
         let mut taken: Vec<(EntityId, EntityId, i32)> = Vec::new();
@@ -64,7 +66,7 @@ impl WorldPlayers {
             let Some(entity) = level.entities.store.get(id) else {
                 continue;
             };
-            let actor = actor_of(
+            let mut actor = actor_of(
                 &entity,
                 player.game_mode,
                 &player.survival,
@@ -72,11 +74,13 @@ impl WorldPlayers {
                 global,
                 &level.chunks,
             );
+            actor.vanished = player.vanished();
             let aabb = entity.aabb();
             let network_id = entity.network_id().0;
             let uuid = entity.uuid();
             let op = actor.permission_level > 0;
             let protected = |pos: BlockPos| protection.protects(pos, op);
+            let logged = level.log_cause_begin(|_| Cause::Player(uuid));
             {
                 let mut level = WorldLevel {
                     level: &mut *level,
@@ -104,6 +108,12 @@ impl WorldPlayers {
                     stats: Some(&mut player.stats),
                     advancements: Some(&mut player.advancements),
                     cooldowns: Some(&mut player.survival.cooldowns),
+                    attributes: Some(soulshale_game::hooks::LentAttributes {
+                        uuid,
+                        own: &player.survival.effects.modifiers,
+                        equipment: &player.survival.equipment_modifiers,
+                        input: player.connection.vehicle.input,
+                    }),
                 };
                 player.connection.play.tick(&mut play, sink.as_ref());
                 for pos in std::mem::take(&mut player.connection.paper.breaks) {
@@ -111,6 +121,7 @@ impl WorldPlayers {
                     dig.destroy_block(&mut play, pos, sink.as_ref());
                 }
             }
+            level.log_cause_end(logged);
             // `Player.aiStep` → `touch`: item entities in the box grown by (1, 0.5, 1), where
             // the player's server-side travel took it (as its push and the cubes' touch,
             // `player_ai_step_end`).
@@ -137,7 +148,8 @@ impl WorldPlayers {
                 }
                 None => own.inflate(1.0, 0.5, 1.0),
             };
-            if player.game_mode != GameMode::Spectator && player.survival.health > 0.0 {
+            // A vanished player picks nothing up (items, arrows, orbs), as vanish plugins do.
+            if !player.unseen() && player.survival.health > 0.0 {
                 let store = &level.entities.store;
                 let mut near = Vec::new();
                 store.for_each_non_player_in(&reach, |e| {
@@ -149,12 +161,11 @@ impl WorldPlayers {
                 // `AbstractArrow.playerTouch`: arrows and tridents in the ground.
                 let taken_arrows = &mut taken_projectiles;
                 soulshale_game::mob::arrow_pickup::take(level, &reach, player, id, taken_arrows);
-                let Entities { store, items, .. } = &mut level.entities;
                 for item_id in near {
-                    let Some(row) = store.get(item_id).map(|e| e.kind_row()) else {
+                    let Some(row) = level.entities.store.get(item_id).map(|e| e.kind_row()) else {
                         continue;
                     };
-                    let Some(item) = items.get_mut(row) else {
+                    let Some(item) = level.entities.items.get(row) else {
                         continue;
                     };
                     let target_ok = item.target.is_none_or(|t| t == uuid);
@@ -162,7 +173,8 @@ impl WorldPlayers {
                         continue;
                     }
                     // Bukkit's `EntityPickupItemEvent` with what fits: cancelled, the item
-                    // stays.
+                    // stays. The handlers read the world (the item entity) and the player's
+                    // inventory.
                     let hooks = crate::plugins::Hooks::of(global, dimension_name);
                     if soulshale_game::hooks::GameHooks::wants(
                         &hooks,
@@ -173,17 +185,24 @@ impl WorldPlayers {
                         } else {
                             player.inventory.room_for(&item.stack)
                         };
+                        let snbt = soulshale_game::hooks::item_snbt(&item.stack);
+                        let world = soulshale_game::hooks::HookWorld {
+                            player: Some((uuid, &player.inventory)),
+                            attributes: None,
+                            ..soulshale_game::hooks::HookWorld::of(level)
+                        };
                         if room > 0
-                            && let Some(item_uuid) = store.get(item_id).map(|e| e.uuid())
+                            && let Some(item_uuid) =
+                                level.entities.store.get(item_id).map(|e| e.uuid())
                             && soulshale_game::player::player_event(
                                 &hooks,
-                                soulshale_game::hooks::HookWorld::NONE,
+                                world,
                                 soulshale_abi::event::ENTITY_PICKUP_ITEM,
                                 uuid,
                                 |e| {
                                     e.other = item_uuid;
                                     e.other_type = "minecraft:item".to_owned();
-                                    e.item = soulshale_game::hooks::item_snbt(&item.stack);
+                                    e.item = snbt;
                                     e.value = i64::from(room);
                                 },
                             )
@@ -192,6 +211,9 @@ impl WorldPlayers {
                             continue;
                         }
                     }
+                    let Some(item) = level.entities.items.get_mut(row) else {
+                        continue;
+                    };
                     let count = item.stack.count;
                     let kind = item.stack.item;
                     let before = item.thrower.map(|t| (t, item.stack.clone()));
@@ -211,7 +233,7 @@ impl WorldPlayers {
                 }
             }
             // The rest of `touch`: one random experience orb of those the box touches.
-            if player.game_mode != GameMode::Spectator && player.survival.health > 0.0 {
+            if !player.unseen() && player.survival.health > 0.0 {
                 touch_orb(
                     level,
                     id,
@@ -265,6 +287,7 @@ impl WorldPlayers {
                         spectator: player.game_mode == GameMode::Spectator,
                         infinite: player.game_mode == GameMode::Creative,
                         disconnected: false,
+                        vanished: player.vanished(),
                     };
                     let mut drops = Vec::new();
                     menus::close(
@@ -305,7 +328,14 @@ impl WorldPlayers {
                     id,
                     SetEquipment {
                         entity_id: network_id,
-                        slots: changed,
+                        slots: if hide_items.is_off() {
+                            changed
+                        } else {
+                            changed
+                                .iter()
+                                .map(|(slot, stack)| (*slot, hide_items.apply(stack).into_owned()))
+                                .collect()
+                        },
                     },
                 ));
             }
@@ -345,7 +375,7 @@ impl WorldPlayers {
                 }
             }
             if entities.experience_orb(orb).is_some_and(|d| d.count <= 0) {
-                entities.despawn(orb);
+                entities.despawn_for(orb, PICKED_UP);
             }
         }
         for (projectile, taker) in taken_projectiles {
@@ -366,7 +396,7 @@ impl WorldPlayers {
                     p.connection.sink.send_shared(&packet);
                 }
             }
-            entities.despawn(projectile);
+            entities.despawn_for(projectile, PICKED_UP);
         }
         for (item_id, player_id, count) in taken {
             let (Some(item_net), Some(player_net)) = (
@@ -387,7 +417,7 @@ impl WorldPlayers {
             }
             let empty = entities.item(item_id).is_none_or(|i| i.stack.is_empty());
             if empty {
-                entities.despawn(item_id);
+                entities.despawn_for(item_id, PICKED_UP);
             } else if let Some(mut e) = entities.store.get_mut(item_id) {
                 e.mark_data_dirty();
             }
@@ -448,6 +478,7 @@ impl WorldPlayers {
         level.remove_root_vehicle(id);
         self.store_pearls(level, global, uuid);
         self.store.left(uuid);
+        global.plugins.player_gone(uuid);
         if let Some(p) = level.entities.player_mut(id) {
             let mut carried = std::mem::take(&mut p.survival.carried_maps);
             if let Some(maps) = level.maps() {

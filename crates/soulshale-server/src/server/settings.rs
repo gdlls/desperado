@@ -5,6 +5,19 @@ use std::thread::JoinHandle;
 
 use soulshale_config::{Config, RuleSet};
 
+/// The switches of `performance.structure-searches` of a world.
+pub(crate) fn structure_searches(
+    rules: &soulshale_config::WorldRules,
+) -> soulshale_game::level::StructureSearchSettings {
+    let s = &rules.structure_searches;
+    soulshale_game::level::StructureSearchSettings {
+        treasure_maps: s.treasure_maps,
+        trade_maps_find_discovered: s.trade_maps_find_discovered,
+        loot_maps_find_discovered: s.loot_maps_find_discovered.map(|find| find),
+        dolphin_treasure: s.dolphin_treasure,
+    }
+}
+
 /// The command parser limits from `soulshale.toml` (`commands.*`).
 pub(super) fn command_limits(config: &Config) -> soulshale_command::limits::Limits {
     let c = &config.server.commands;
@@ -48,10 +61,23 @@ pub(super) fn chat_settings(
         count_refused_commands: config.server.commands.count_refused_commands,
         book_resolution_for_everyone: config.server.commands.book_resolution_for_everyone,
         joined_parse_error: config.server.commands.joined_parse_error,
+        max_data_bytes: usize::try_from(config.server.commands.max_data_bytes).unwrap_or(0),
     }
 }
 
 impl super::Server {
+    /// Starts, restarts or stops the tunnel to match `tunnel.*` (#673).
+    pub(super) fn apply_tunnel(&mut self) {
+        if let Some(net) = &mut self.net {
+            crate::tunnel::apply(net, &self.config, &self.dir);
+        }
+    }
+
+    /// The tunnel, while it is on.
+    pub(crate) fn tunnel(&self) -> Option<&soulshale_net::tunnel::Tunnel> {
+        self.net.as_ref()?.tunnel.as_ref()
+    }
+
     /// The server folder (configuration files and worlds).
     pub(crate) fn dir(&self) -> &std::path::Path {
         &self.dir

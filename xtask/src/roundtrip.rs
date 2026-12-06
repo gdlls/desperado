@@ -652,7 +652,7 @@ fn copy_worlds(ctx: &Ctx, from: &str, to: &str) -> Result<()> {
     Ok(())
 }
 
-fn link(target: &Path, at: &Path) -> Result<()> {
+pub(crate) fn link(target: &Path, at: &Path) -> Result<()> {
     if at.symlink_metadata().is_ok() {
         return Ok(());
     }
@@ -703,7 +703,7 @@ fn soulshale_tool(ctx: &Ctx, name: &str, args: &[&str]) -> Result<()> {
 }
 
 /// No `SOULSHALE_*` setting of the caller reaches the servers: the runs set their own.
-fn clean_env(cmd: &mut Command) {
+pub(crate) fn clean_env(cmd: &mut Command) {
     for (k, _) in std::env::vars_os() {
         let k_text = k.to_string_lossy();
         if k_text.starts_with("SOULSHALE_") || k_text.starts_with("VANILLITE_") {
@@ -713,16 +713,26 @@ fn clean_env(cmd: &mut Command) {
 }
 
 /// A server with its output in `run.log`.
-struct Server {
-    child: Child,
+pub(crate) struct Server {
+    pub(crate) child: Child,
     lines: mpsc::Receiver<String>,
     log: std::fs::File,
-    seen: Vec<String>,
+    pub(crate) seen: Vec<String>,
 }
 
 impl Server {
     /// Starts the server; `console` is typed into its console at once (then the input ends).
-    fn spawn(mut cmd: Command, dir: &Path, console: Option<&str>) -> Result<Self> {
+    pub(crate) fn spawn(cmd: Command, dir: &Path, console: Option<&str>) -> Result<Self> {
+        Self::spawn_logged(cmd, dir, console, &dir.join("run.log"))
+    }
+
+    /// Like `spawn`, with the output in `log_path`.
+    pub(crate) fn spawn_logged(
+        mut cmd: Command,
+        dir: &Path,
+        console: Option<&str>,
+        log_path: &Path,
+    ) -> Result<Self> {
         let mut child = cmd
             .current_dir(dir)
             .stdin(if console.is_some() {
@@ -755,9 +765,8 @@ impl Server {
                 }
             });
         }
-        let log_path = dir.join("run.log");
         let log =
-            std::fs::File::create(&log_path).map_err(|e| format!("{}: {e}", log_path.display()))?;
+            std::fs::File::create(log_path).map_err(|e| format!("{}: {e}", log_path.display()))?;
         Ok(Self {
             child,
             lines: rx,
@@ -767,7 +776,7 @@ impl Server {
     }
 
     /// Takes the output so far; false once the server has ended.
-    fn pump(&mut self) -> bool {
+    pub(crate) fn pump(&mut self) -> bool {
         while let Ok(line) = self.lines.try_recv() {
             let _ = writeln!(self.log, "{line}");
             self.seen.push(line);
@@ -776,7 +785,7 @@ impl Server {
     }
 
     /// Waits until a line holds the word.
-    fn wait_for(&mut self, word: &str, limit: Duration) -> Result<()> {
+    pub(crate) fn wait_for(&mut self, word: &str, limit: Duration) -> Result<()> {
         let until = Instant::now() + limit;
         let mut from = 0;
         loop {
@@ -795,11 +804,11 @@ impl Server {
         }
     }
 
-    fn seen_word(&self, word: &str) -> bool {
+    pub(crate) fn seen_word(&self, word: &str) -> bool {
         self.seen.iter().any(|l| l.contains(word))
     }
 
-    fn pause(&mut self, d: Duration) {
+    pub(crate) fn pause(&mut self, d: Duration) {
         let until = Instant::now() + d;
         while Instant::now() < until {
             self.pump();
@@ -1035,13 +1044,13 @@ fn seed_commands(template: &str, bukkit: bool) -> (Vec<String>, Vec<String>) {
 }
 
 /// A minimal RCON client.
-struct Rcon {
+pub(crate) struct Rcon {
     stream: TcpStream,
     id: i32,
 }
 
 impl Rcon {
-    fn connect(port: u16, password: &str) -> Result<Self> {
+    pub(crate) fn connect(port: u16, password: &str) -> Result<Self> {
         let stream = TcpStream::connect(("127.0.0.1", port)).map_err(|e| e.to_string())?;
         stream
             .set_read_timeout(Some(Duration::from_secs(120)))
@@ -1055,7 +1064,7 @@ impl Rcon {
         Ok(r)
     }
 
-    fn send(&mut self, kind: i32, body: &str) -> Result<()> {
+    pub(crate) fn send(&mut self, kind: i32, body: &str) -> Result<()> {
         self.id += 1;
         let mut p = Vec::with_capacity(body.len() + 14);
         let size = i32::try_from(body.len() + 10).map_err(|_| "RCON: command too long")?;
@@ -1081,7 +1090,7 @@ impl Rcon {
         Ok((id, String::from_utf8_lossy(&buf[8..len - 2]).into_owned()))
     }
 
-    fn command(&mut self, cmd: &str) -> Result<String> {
+    pub(crate) fn command(&mut self, cmd: &str) -> Result<String> {
         self.send(2, cmd)?;
         Ok(self.read()?.1)
     }
@@ -1091,7 +1100,7 @@ impl Rcon {
 // Jars
 
 /// Paper's newest build of `version` from Paper's download API (SHA-256 checked), cached.
-fn paper_jar(cache: &Path, version: &str) -> Result<PathBuf> {
+pub(crate) fn paper_jar(cache: &Path, version: &str) -> Result<PathBuf> {
     let url = format!("https://fill.papermc.io/v3/projects/paper/versions/{version}/builds/latest");
     let latest = match http_json(&url) {
         Ok(v) => Some(v),

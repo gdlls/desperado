@@ -49,7 +49,7 @@ pub(super) fn tick_freezing(
     use crate::effect::attribute::Attribute;
     let freezes = player_can_freeze(player);
     let s = &mut player.survival;
-    if !s.in_powder_snow || !freezes {
+    if (!s.in_powder_snow || !freezes) && !freeze_locked(entity) {
         s.ticks_frozen = (s.ticks_frozen - 2).max(0);
     }
     // `removeFrost`, then `tryAddFrost` on a block that is not air: the speed penalty. It
@@ -85,4 +85,12 @@ pub(super) fn tick_freezing(
         let source = DamageSource::of(env.types.freeze);
         hurt(entity, player, env, source, 1.0);
     }
+}
+
+/// Paper's `freezeLocked`: a plugin keeps the game from changing the ticks the entity froze.
+pub(super) fn freeze_locked(entity: &EntityMut<'_>) -> bool {
+    entity
+        .as_ref()
+        .flags()
+        .contains(soulshale_world::entity::EntityFlags::FREEZE_LOCKED)
 }

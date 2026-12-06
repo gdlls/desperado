@@ -3,9 +3,10 @@
 /// Decorates every chunk that forcing `forced` decorates, one at a time in x, then z order,
 /// before the forcing (`ScenarioRecorder.predecorate`, #499): Vanilla runs the features steps
 /// of a snapshot's missing chunks in the order its worker threads finish their terrain, which
-/// varies from run to run (#388), and features write into the neighbours. Their terrain comes
-/// first, all at once (it does not depend on the order). Returns the tickets to remove after
-/// the forcing.
+/// varies from run to run (#388), and features write into the neighbours. The recorder brings
+/// their terrain first, all at once; the terrain does not depend on the order, and Soulshale's
+/// tickets do not reach the terrain status (`MAX_TICKET_LEVEL`): each chunk's decoration
+/// generates the terrain it needs. Returns the tickets to remove after the forcing.
 pub(crate) fn predecorate(
     level: &mut soulshale_game::level::Level,
     forced: &[soulshale_base::ChunkPos],
@@ -31,13 +32,7 @@ pub(crate) fn predecorate(
         (min_x - r..=max_x + r)
             .flat_map(move |x| (min_z - r..=max_z + r).map(move |z| ChunkPos::new(x, z)))
     };
-    let terrain: Vec<ChunkPos> = area(ring + 1).collect();
-    let (mut tickets, reached) = level
-        .chunks
-        .add_tickets_for_status(&terrain, ChunkStatus::Terrain);
-    if !reached {
-        return Err("the snapshot's chunks around the region do not get their terrain".to_owned());
-    }
+    let mut tickets = Vec::new();
     for pos in area(ring) {
         let (ticket, reached) = level
             .chunks

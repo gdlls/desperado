@@ -57,7 +57,7 @@ fn player_eye(pose: Pose, player: &PlayerData) -> f64 {
 
 /// Entity event ids (`EntityEvent`).
 mod air;
-mod client_travel;
+pub mod client_travel;
 mod defaults;
 mod freeze;
 use client_travel::{handle_on_climbable, server_step, travel_motion};
@@ -565,6 +565,8 @@ pub struct Env<'a> {
     pub game_time: i64,
     /// The world's lowest block.
     pub min_y: i32,
+    /// The world's void damage (Paper's settings).
+    pub void_damage: crate::level::VoidDamage,
     /// `logicalHeight` of the world's dimension type.
     pub logical_height: i32,
     /// The world's dimension, e.g. `minecraft:overworld`.
@@ -1712,7 +1714,7 @@ fn actually_hurt(
         let entry = CombatEntry {
             source,
             damage: remaining,
-            fall_location: fall_location(s),
+            fall_location: combat::fall_location(s),
             // `(float)this.mob.fallDistance`.
             fall_distance: s.fall_distance as f32,
             names,
@@ -2005,15 +2007,6 @@ fn apply_item_blocking(
     (blocked, (!emptied).then_some(blocks.block_sound))
 }
 
-/// `FallLocation.getCurrentFallLocation`.
-fn fall_location(s: &Survival) -> Option<FallLocation> {
-    match s.last_climbable {
-        Some(location) => Some(location),
-        None if s.fluids.in_water() => Some(FallLocation::Water),
-        None => None,
-    }
-}
-
 /// How long a player remembers the player that hurt it last (`lastHurtByPlayerMemoryTime`).
 const LAST_HURT_BY_PLAYER_MEMORY: i32 = 100;
 
@@ -2271,7 +2264,8 @@ fn take_drops(inventory: &mut crate::inventory::PlayerInventory) -> Vec<crate::i
         .items
         .iter_mut()
         .chain(std::iter::once(&mut inv.offhand))
-        .chain(inv.armor.iter_mut());
+        .chain(inv.armor.iter_mut())
+        .chain([&mut inv.body, &mut inv.saddle]);
     slots
         .map(|slot| std::mem::replace(slot, crate::item::ItemStack::EMPTY))
         .filter(|stack| !stack.is_empty() && !vanishing(stack))
@@ -2384,7 +2378,7 @@ pub fn do_tick(
     match do_tick_base(entity, player, env) {
         std::ops::ControlFlow::Break(result) => result,
         std::ops::ControlFlow::Continue(result) => {
-            let result = do_tick_ai(entity, player, env, result);
+            let result = do_tick_ai(entity, player, env, result, &[]);
             do_tick_end(entity, player, env, result)
         }
     }
@@ -2473,10 +2467,11 @@ pub fn base_tick_after_portal(
             s.fall_distance *= 0.5;
         }
     }
-    if entity.as_ref().pos().y < f64::from(env.min_y.saturating_sub(64)) {
+    let y = entity.as_ref().pos().y;
+    if let Some(amount) = env.void_damage.damage_at(y, env.min_y) {
         // `LivingEntity.onBelowWorld`.
         let source = DamageSource::of(env.types.out_of_world);
-        hurt(entity, player, env, source, 4.0);
+        hurt(entity, player, env, source, amount);
     }
     let on_fire = player.survival.fire_ticks > 0;
     entity.set_flags(EntityFlags::ON_FIRE, on_fire);
@@ -2605,10 +2600,10 @@ pub fn do_tick_ai(
     entity: &mut EntityMut<'_>,
     player: &mut PlayerData,
     env: &mut Env<'_>,
-    result: TickResult,
+    mut result: TickResult,
+    solid: &[soulshale_base::Aabb],
 ) -> TickResult {
     let spectator = player.game_mode == GameMode::Spectator;
-    let mut result = result;
     {
         // `Player.aiStep`: flying (not riding) resets the fall distance; Slow Falling and
         // Levitation do too (`LivingEntity.aiStep`).
@@ -2666,7 +2661,7 @@ pub fn do_tick_ai(
             }
         } else {
             let climbing = handle_on_climbable(entity, player, env);
-            let (step, vertical) = server_step(entity, env);
+            let (step, vertical) = server_step(entity, env, solid);
             player.survival.server_step = step;
             travel_motion(entity, player, env, vertical, climbing);
             // `Entity.move` → `setOnGroundWithMovement(verticalCollisionBelow)` when it moved
@@ -3221,12 +3216,12 @@ fn apply_block_effects(entity: &mut EntityMut<'_>, player: &mut PlayerData, env:
         if step.freeze {
             // `InsideBlockEffectType.FREEZE`.
             player.survival.in_powder_snow = true;
-            if player_can_freeze(player) {
+            if player_can_freeze(player) && !freeze::freeze_locked(entity) {
                 let s = &mut player.survival;
                 s.ticks_frozen = (s.ticks_frozen + 1).min(crate::mob::living::TICKS_TO_FREEZE);
             }
         }
-        if step.clear_freeze {
+        if step.clear_freeze && !freeze::freeze_locked(entity) {
             // `InsideBlockEffectType.CLEAR_FREEZE`.
             player.survival.ticks_frozen = 0;
         }

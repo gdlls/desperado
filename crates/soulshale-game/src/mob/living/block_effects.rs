@@ -207,13 +207,13 @@ pub(super) fn apply_effects_from_blocks(t: &mut Tick<'_, '_>) {
         if step.freeze {
             // `InsideBlockEffectType.FREEZE`.
             t.mob().in_powder_snow = true;
-            if can_freeze(t.mob_ref()) {
+            if can_freeze(t.mob_ref()) && !freeze_locked(t) {
                 let m = t.mob();
                 m.ticks_frozen = (m.ticks_frozen + 1).min(TICKS_TO_FREEZE);
                 t.core_mut().mark_data_dirty();
             }
         }
-        if step.clear_freeze && t.mob_ref().ticks_frozen != 0 {
+        if step.clear_freeze && t.mob_ref().ticks_frozen != 0 && !freeze_locked(t) {
             // `InsideBlockEffectType.CLEAR_FREEZE`.
             t.mob().ticks_frozen = 0;
             t.core_mut().mark_data_dirty();
@@ -362,7 +362,7 @@ pub(super) fn tick_freezing(t: &mut Tick<'_, '_>) {
     use crate::effect::Operation;
     use crate::effect::attribute::Attribute;
     // `canFreeze` is pure: only asked where its answer matters (it reads all armour slots).
-    if !t.mob_ref().in_powder_snow || !can_freeze(t.mob_ref()) {
+    if (!t.mob_ref().in_powder_snow || !can_freeze(t.mob_ref())) && !freeze_locked(t) {
         let m = t.mob();
         let before = m.ticks_frozen;
         m.ticks_frozen = (m.ticks_frozen - 2).max(0);
@@ -492,4 +492,11 @@ fn send_bubble_column_particles(t: &mut Tick<'_, '_>, pos: BlockPos) {
             0.2,
         );
     }
+}
+
+/// Paper's `freezeLocked`: a plugin keeps the game from changing the ticks the mob froze.
+fn freeze_locked(t: &Tick<'_, '_>) -> bool {
+    t.core()
+        .flags()
+        .contains(soulshale_world::entity::EntityFlags::FREEZE_LOCKED)
 }

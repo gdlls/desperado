@@ -1,5 +1,5 @@
 //! What the worlds need at startup: the block facts, each dimension's [`WorldInfo`], the
-//! compute pool as the chunk runtime's executor, and chunk packets for the players.
+//! compute pool as the chunk runtime's executor.
 
 #![allow(
     clippy::cast_possible_truncation,
@@ -9,17 +9,8 @@
     reason = "Vanilla's numeric casts: `as` truncates, saturates and rounds like Java's primitive conversions"
 )]
 
-use std::cell::RefCell;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-
-use soulshale_base::ChunkPos;
-use soulshale_base::hash::{FxHashMap, FxHashSet};
-use soulshale_chunk::packet::BlockEntityWire;
-use soulshale_game::player::ChunkSource;
-use soulshale_protocol::packets::play::clientbound::LevelChunkWithLight;
-use soulshale_protocol::{Packet, SharedPacket};
-use soulshale_world::chunks::Chunks;
 
 use soulshale_chunk::slots::{ChunkGenerator, ChunkGeneratorProvider, FlatGenerator, WorldInfo};
 use soulshale_datapack::LoadedPacks;
@@ -28,7 +19,16 @@ use soulshale_worldgen::settings::NoiseGeneratorSettings;
 use soulshale_worldgen::{DimensionSpec, TerrainGenerator, VanillaChunkGenerator};
 
 use crate::compute::Compute;
+
+mod debug_generator;
+mod flat_settings;
+mod nbt_json;
+mod spawn_table;
 use crate::server::StartError;
+use debug_generator::DebugGenerator;
+use nbt_json::json_to_nbt;
+pub(crate) use nbt_json::nbt_to_json;
+pub use spawn_table::spawn_table;
 
 /// Installs the per-state block facts the chunk format needs (once per process). Without data
 /// packs (tests) the heightmap tags are empty and there is one biome.
@@ -88,7 +88,7 @@ pub(crate) struct WorldGen {
     /// World seed.
     pub(crate) seed: i64,
     /// `generate_structures`.
-    generate_structures: bool,
+    pub(crate) generate_structures: bool,
     /// `bonus_chest` (Bukkit's `hasBonusChest`; this server places none).
     pub(crate) bonus_chest: bool,
     /// The dimensions in Vanilla's order (`WorldDimensions.keysInOrder`).
@@ -101,6 +101,10 @@ struct Stem {
     id: String,
     kind: String,
     generator: Option<serde_json::Value>,
+    /// The dimension's own seed: a plugin world of the default world saved with settings of
+    /// its own in its dimension folder (Paper 26 keeps the worlds it creates there); `None`
+    /// takes the world seed.
+    seed: Option<i64>,
 }
 
 impl Stem {
@@ -115,6 +119,7 @@ impl Stem {
                 .unwrap_or(id)
                 .to_owned(),
             generator: json.get("generator").cloned(),
+            seed: None,
         }
     }
 }
@@ -167,6 +172,7 @@ impl WorldGen {
                     id: id.to_owned(),
                     kind: id.to_owned(),
                     generator: None,
+                    seed: None,
                 });
             }
         }
@@ -186,10 +192,9 @@ impl WorldGen {
         crate::dimensions::Dimensions::new(
             self.stems
                 .iter()
-                .map(|s| (s.id.clone(), s.kind.clone()))
+                .map(|s| (s.id.clone(), s.kind.clone(), s.seed.unwrap_or(self.seed)))
                 .collect(),
             packs,
-            self.seed,
         )
     }
 
@@ -198,10 +203,17 @@ impl WorldGen {
         properties: &soulshale_config::ServerProperties,
         packs: Option<&LoadedPacks>,
     ) -> Result<Self, StartError> {
+        let generator_settings =
+            flat_settings::parse(&properties.generator_settings).map_err(|message| {
+                StartError::Config(soulshale_config::ConfigError {
+                    path: PathBuf::from("server.properties"),
+                    message,
+                })
+            })?;
         if let Some(world_gen) = Self::load(level_dir)? {
-            return Ok(world_gen.bake(packs));
+            return world_gen.bake(packs).with_own_seeds(level_dir);
         }
-        let seed = parse_seed(&properties.level_seed).unwrap_or_else(random_seed);
+        let seed = crate::world_format::new_world_seed(level_dir, &properties.level_seed);
         let preset = match properties.level_type.trim().to_lowercase().as_str() {
             "" | "default" | "minecraft:default" => "minecraft:normal".to_owned(),
             name if name.contains(':') => name.to_owned(),
@@ -222,6 +234,16 @@ impl WorldGen {
             }
             .bake(packs));
         };
+        let mut dimensions = dimensions;
+        if preset == "minecraft:flat"
+            && let Some(generator) = flat_settings::flat_generator(&generator_settings, &|r, id| {
+                flat_settings::registry_has(packs, r, id)
+            })
+            && let Some(serde_json::Value::Object(overworld)) =
+                dimensions.get_mut("minecraft:overworld")
+        {
+            overworld.insert("generator".to_owned(), generator);
+        }
         let mut stems = soulshale_nbt::Compound::new();
         for (key, stem) in &dimensions {
             if let soulshale_nbt::Tag::Compound(stem) = json_to_nbt(stem) {
@@ -237,6 +259,31 @@ impl WorldGen {
             .map_err(|e| StartError::io(level_dir, e))?;
         log::info!("New world: preset {preset}, seed {seed}");
         Ok(Self::from_nbt(&data).bake(packs))
+    }
+
+    /// Takes the seeds of the plugin dimensions (not `minecraft:`) that saved world settings of
+    /// their own in their dimension folder of `level_dir`: a world a plugin created there (a
+    /// data pack dimension of the same key loads it at the next start) keeps its seed.
+    fn with_own_seeds(mut self, level_dir: &Path) -> Result<Self, StartError> {
+        for stem in &mut self.stems {
+            if crate::worlds::plugin_key_dir(level_dir, &stem.id).is_none() {
+                continue;
+            }
+            let dir = soulshale_storage::dimension_dir(level_dir, &stem.id);
+            let data = soulshale_storage::read_saved_data(&dir, WORLD_GEN_SETTINGS)
+                .map_err(|e| StartError::io(&dir, e))?;
+            stem.seed = data.map(|d| Self::from_nbt(&d).seed);
+        }
+        Ok(self)
+    }
+
+    /// The seed of `dimension`: its own (`with_own_seeds`), else the world seed.
+    pub(crate) fn seed_of(&self, dimension: &str) -> i64 {
+        self.stems
+            .iter()
+            .find(|s| s.id == dimension)
+            .and_then(|s| s.seed)
+            .unwrap_or(self.seed)
     }
 
     /// The settings of an extra world: one dimension `id` of type `kind` with `generator`
@@ -299,6 +346,10 @@ impl WorldGen {
             .and_then(soulshale_nbt::Tag::as_compound)
         {
             for (key, stem) in dimensions.iter() {
+                if !soulshale_storage::valid_dimension_key(key) {
+                    log::error!("Skipping the dimension {key:?} of the world: not a valid key");
+                    continue;
+                }
                 stems.push(Stem::from_json(key, &nbt_to_json(stem)));
             }
         }
@@ -358,56 +409,6 @@ impl WorldGen {
     }
 }
 
-/// JSON as NBT the way Vanilla's codecs read it back: integers as `Int` (`Long` if too large),
-/// other numbers as `Double`, booleans as `Byte`; `null` becomes an empty compound.
-fn json_to_nbt(json: &serde_json::Value) -> soulshale_nbt::Tag {
-    use serde_json::Value;
-    use soulshale_nbt::Tag;
-    match json {
-        Value::Null => Tag::Compound(soulshale_nbt::Compound::new()),
-        Value::Bool(b) => Tag::from(*b),
-        Value::Number(n) => match n.as_i64() {
-            Some(v) => i32::try_from(v).map_or(Tag::Long(v), Tag::Int),
-            None => Tag::Double(n.as_f64().unwrap_or(0.0)),
-        },
-        Value::String(s) => Tag::String(s.clone()),
-        Value::Array(items) => {
-            Tag::List(soulshale_nbt::List(items.iter().map(json_to_nbt).collect()))
-        }
-        Value::Object(map) => {
-            let mut c = soulshale_nbt::Compound::with_capacity(map.len());
-            for (k, v) in map {
-                c.insert(k.clone(), json_to_nbt(v));
-            }
-            Tag::Compound(c)
-        }
-    }
-}
-
-/// NBT as JSON for the data-driven parsers (numbers stay numbers, `Byte` too).
-pub(crate) fn nbt_to_json(tag: &soulshale_nbt::Tag) -> serde_json::Value {
-    use serde_json::Value;
-    use soulshale_nbt::Tag;
-    match tag {
-        Tag::Byte(v) => Value::from(*v),
-        Tag::Short(v) => Value::from(*v),
-        Tag::Int(v) => Value::from(*v),
-        Tag::Long(v) => Value::from(*v),
-        Tag::Float(v) => Value::from(*v),
-        Tag::Double(v) => Value::from(*v),
-        Tag::String(s) => Value::String(s.clone()),
-        Tag::ByteArray(v) => v.iter().map(|&b| Value::from(b)).collect(),
-        Tag::IntArray(v) => v.iter().map(|&b| Value::from(b)).collect(),
-        Tag::LongArray(v) => v.iter().map(|&b| Value::from(b)).collect(),
-        Tag::List(list) => list.0.iter().map(nbt_to_json).collect(),
-        Tag::Compound(c) => Value::Object(
-            c.iter()
-                .map(|(k, v)| (k.to_owned(), nbt_to_json(v)))
-                .collect(),
-        ),
-    }
-}
-
 /// The built-in `chunk-generator` slot: Vanilla's noise generator for `minecraft:noise`
 /// dimensions, the classic flat layers for everything else.
 #[derive(Debug)]
@@ -420,6 +421,8 @@ pub(crate) struct BuiltInGenerators {
     pub(crate) extra: ExtraWorldGens,
     /// The server's structure template cache.
     pub(crate) templates: Arc<soulshale_worldgen::template::StructureTemplateManager>,
+    /// The configuration, for each world's `generation.feature-seed`.
+    pub(crate) config: Arc<soulshale_config::Config>,
 }
 
 /// The generator settings of the extra worlds by dimension key, shared with the server.
@@ -495,8 +498,9 @@ impl ChunkGeneratorProvider for BuiltInGenerators {
         // #325) and again after an empty server released it (`performance.memory`).
         let terrain = {
             let (packs, biome_source) = (Arc::clone(packs), biome_source.clone());
-            let (seed, dimension) = (world_gen.seed, world.dimension.clone());
+            let (seed, dimension) = (world_gen.seed_of(&world.dimension), world.dimension.clone());
             let templates = Arc::clone(&self.templates);
+            let feature_seed = self.config.world_rules(&dimension).generation.feature_seed;
             soulshale_worldgen::SharedTerrain::deferred(move || {
                 let started = std::time::Instant::now();
                 let spec = DimensionSpec {
@@ -532,10 +536,20 @@ impl ChunkGeneratorProvider for BuiltInGenerators {
                     "{dimension}: terrain generator built in {:.0?}",
                     started.elapsed()
                 );
+                if let Ok(terrain) = &terrain {
+                    let seed = &terrain.features().feature_seed;
+                    seed.store(feature_seed, std::sync::atomic::Ordering::Relaxed);
+                }
                 terrain
             })
         };
-        let key = soulshale_worldgen::memo_key(packs, generator, world_gen.seed, min_y, height);
+        let key = soulshale_worldgen::memo_key(
+            packs,
+            generator,
+            world_gen.seed_of(&world.dimension),
+            min_y,
+            height,
+        );
         terrain.persist_memo(world.dir.join("data").join("soulshale-memo.bin"), key);
         let generator = VanillaChunkGenerator::new(terrain, world.clone())
             .with_structures(world_gen.generate_structures);
@@ -595,74 +609,6 @@ fn flat_generator(world: &WorldInfo, settings: Option<&serde_json::Value>) -> Fl
     FlatGenerator::new(&info, &states)
 }
 
-/// `DebugLevelSource`: every block state in a grid at y 70 over a barrier floor at y 60.
-#[derive(Debug)]
-struct DebugGenerator {
-    world: WorldInfo,
-}
-
-impl DebugGenerator {
-    /// `DebugLevelSource.GRID_WIDTH` and `GRID_HEIGHT`.
-    fn grid() -> (i32, i32) {
-        let count = soulshale_data::block::STATE_COUNT;
-        let width = (count as f32).sqrt().ceil() as i32;
-        let height = (count as f32 / width as f32).ceil() as i32;
-        (width, height)
-    }
-
-    fn new(world: &WorldInfo) -> Self {
-        DebugGenerator {
-            world: world.clone(),
-        }
-    }
-
-    /// `DebugLevelSource.getBlockStateFor`.
-    fn state_at(x: i32, z: i32) -> Option<u16> {
-        if x <= 0 || z <= 0 || x % 2 == 0 || z % 2 == 0 {
-            return None;
-        }
-        let (x, z) = (x / 2, z / 2);
-        let (width, height) = Self::grid();
-        if x > width || z > height {
-            return None;
-        }
-        let index = usize::try_from(x.wrapping_mul(width).wrapping_add(z).unsigned_abs()).ok()?;
-        (index < soulshale_data::block::STATE_COUNT)
-            .then(|| u16::try_from(index).ok())
-            .flatten()
-    }
-}
-
-impl ChunkGenerator for DebugGenerator {
-    fn new_chunk(&self, pos: ChunkPos) -> soulshale_chunk::ProtoChunk {
-        let mut proto = soulshale_chunk::ProtoChunk::empty(pos, &self.world);
-        let barrier = soulshale_data::block::ids::BARRIER.default_state().0;
-        for z in 0..16u32 {
-            for x in 0..16u32 {
-                proto.chunk.set_block(x, 60, z, barrier);
-                let world_x = pos.x.wrapping_mul(16).wrapping_add_unsigned(x);
-                let world_z = pos.z.wrapping_mul(16).wrapping_add_unsigned(z);
-                if let Some(state) = Self::state_at(world_x, world_z) {
-                    proto.chunk.set_block(x, 70, z, state);
-                }
-            }
-        }
-        proto
-    }
-
-    fn generate(
-        &self,
-        _: soulshale_chunk::ChunkStatus,
-        _: &mut [soulshale_chunk::ProtoChunk],
-        _: &mut soulshale_chunk::slots::Neighbours<'_>,
-    ) {
-    }
-
-    fn spawns_original_mobs(&self) -> bool {
-        false
-    }
-}
-
 /// The [`WorldInfo`] of a dimension stored in `dir`; its height and sky light come from its
 /// dimension type `kind` (Vanilla's overworld values without data packs).
 pub(crate) fn world_info(
@@ -692,6 +638,8 @@ pub(crate) fn world_info(
     let height = int("height")
         .and_then(|v| u32::try_from(v).ok())
         .unwrap_or(256);
+    crate::dimensions::check_bounds(min_y, height)
+        .map_err(|e| StartError::Io(format!("{dimension}: dimension type {kind}: {e}")))?;
     let has_sky_light = json
         .get("has_skylight")
         .and_then(serde_json::Value::as_bool)
@@ -730,371 +678,6 @@ impl Executor for ComputeExecutor {
 
     fn blocked(&self, blocked: bool) {
         self.1.set_blocked(blocked);
-    }
-}
-
-/// Chunk packets for the players' chunk sending, encoded once per chunk and shared by every
-/// player that receives it. Entries are dropped when a chunk's blocks or light change, and at
-/// the next sweep ([`COMPACT_INTERVAL`]) once it unloaded. Once a writer built an entry's
-/// compressed frame, the entry keeps only that ([`SharedPacket::compacted`]): at the next
-/// request for it, or at the latest at the next sweep. An entry a further player asks for is compressed again at
-/// `performance.chunks.packet-recompression` by a background job and replaced by the smaller
-/// copy if the chunk did not change meanwhile ([`ChunkPackets::recompress`]): the writers keep
-/// their fast level, the players that load the chunk later get fewer bytes.
-#[derive(Debug, Default)]
-pub(crate) struct ChunkPackets {
-    cache: RefCell<FxHashMap<ChunkPos, Arc<SharedPacket>>>,
-    /// `performance.chunks.packet-recompression`: the libdeflate level, 0 = off.
-    recompress_level: u8,
-    /// Cached packets asked for again, to compress again (at most [`MAX_REUSED`]).
-    reused: RefCell<FxHashSet<ChunkPos>>,
-    /// The result of the running recompression job.
-    recompressing: Option<std::sync::mpsc::Receiver<Recompressed>>,
-    /// Calls of [`ChunkPackets::invalidate`] (once per tick) until the next sweep.
-    until_compact: u32,
-    /// `anticheat.anti-xray`, `None` when disabled.
-    anti_xray: Option<crate::anti_xray::AntiXray>,
-    /// Block changes of the tick, for Anti-Xray.
-    changes: Vec<soulshale_base::BlockPos>,
-    /// The [`Chunks::light_stamp`] of cached packets encoded while their chunk had a light
-    /// change not broadcast yet.
-    stamps: RefCell<FxHashMap<ChunkPos, u64>>,
-    /// `performance.chunks.fast-view-fill`: chunks go out once full, not once they tick.
-    when_full: bool,
-}
-
-impl ChunkPackets {
-    /// Drops the encoded chunk packets; they are encoded again when a player needs them.
-    pub(crate) fn release_memory(&mut self) {
-        *self.cache.get_mut() = FxHashMap::default();
-        *self.reused.get_mut() = FxHashSet::default();
-        *self.stamps.get_mut() = FxHashMap::default();
-        self.recompressing = None;
-        self.changes.shrink_to_fit();
-    }
-
-    /// Applies `performance.chunks.packet-recompression` and `fast-view-fill`.
-    pub(crate) fn set_rules(&mut self, rules: &soulshale_config::ChunkRules) {
-        self.when_full = rules.fast_view_fill;
-        let level = rules.packet_recompression;
-        self.recompress_level = level;
-        if level == 0 {
-            *self.reused.get_mut() = FxHashSet::default();
-            self.recompressing = None;
-        }
-    }
-
-    /// Once per tick: takes the result of the finished recompression job (the copies of
-    /// packets that are still cached replace them) and starts the next job for up to
-    /// [`RECOMPRESS_BATCH`] packets asked for again, one job per world at a time, at the
-    /// lowest background priority.
-    pub(crate) fn recompress(&mut self, compute: &Compute) {
-        let cache = self.cache.get_mut();
-        if let Some(rx) = &self.recompressing {
-            match rx.try_recv() {
-                Ok(done) => {
-                    for (pos, old, new) in done {
-                        if let Some(entry) = cache.get_mut(&pos)
-                            && Arc::ptr_eq(entry, &old)
-                        {
-                            *entry = Arc::new(new);
-                        }
-                    }
-                    self.recompressing = None;
-                }
-                Err(std::sync::mpsc::TryRecvError::Empty) => return,
-                Err(std::sync::mpsc::TryRecvError::Disconnected) => self.recompressing = None,
-            }
-        }
-        let reused = self.reused.get_mut();
-        if self.recompress_level == 0 || reused.is_empty() {
-            return;
-        }
-        let mut batch = Vec::new();
-        for pos in reused.iter().copied() {
-            if batch.len() >= RECOMPRESS_BATCH {
-                break;
-            }
-            if let Some(packet) = cache.get(&pos)
-                && !packet.is_recompressed()
-            {
-                batch.push((pos, Arc::clone(packet)));
-            }
-        }
-        if batch.len() < RECOMPRESS_BATCH {
-            reused.clear();
-        } else {
-            for (pos, _) in &batch {
-                reused.remove(pos);
-            }
-        }
-        if batch.is_empty() {
-            return;
-        }
-        let level = i32::from(self.recompress_level);
-        let (tx, rx) = std::sync::mpsc::channel();
-        self.recompressing = Some(rx);
-        compute.spawn_background(u32::MAX, move || {
-            let mut codec = soulshale_protocol::compress::Codec::owned(level);
-            let done = batch
-                .into_iter()
-                .filter_map(|(pos, old)| {
-                    let new = old.recompressed(&mut codec)?;
-                    Some((pos, old, new))
-                })
-                .collect();
-            let _ = tx.send(done);
-        });
-    }
-
-    /// Applies the world's `anticheat.anti-xray` rules; changed rules drop every packet.
-    pub(crate) fn set_anti_xray(
-        &mut self,
-        rules: &soulshale_config::AntiXrayRules,
-        dimension: &str,
-    ) {
-        let same = match &self.anti_xray {
-            Some(current) => current.built_from(rules),
-            None => rules.engine_mode == soulshale_config::AntiXrayMode::Disabled,
-        };
-        if !same {
-            self.anti_xray = crate::anti_xray::AntiXray::new(rules, dimension);
-            self.cache.get_mut().clear();
-        }
-    }
-
-    /// Drops the packets of changed and unloaded chunks. With Anti-Xray, the masked blocks
-    /// around changed blocks are added to `changed` (the tick's block updates), and changes at a
-    /// chunk border also drop the neighbour's packet (its blocks may now be exposed).
-    pub(crate) fn invalidate(
-        &mut self,
-        chunks: &mut Chunks,
-        light: &[(ChunkPos, soulshale_world::chunks::LightChange)],
-        changed: &mut FxHashMap<soulshale_base::SectionPos, soulshale_game::level::SectionChanges>,
-    ) {
-        let cache = self.cache.get_mut();
-        for (pos, _) in light {
-            cache.remove(pos);
-        }
-        // Every stamp belonged to a change taken now: its packet left the cache above.
-        self.stamps.get_mut().clear();
-        let blocks = &mut self.changes;
-        blocks.clear();
-        chunks.take_block_changes(blocks);
-        for pos in blocks.iter() {
-            cache.remove(&pos.chunk());
-        }
-        if let Some(anti_xray) = &self.anti_xray {
-            for pos in blocks.iter() {
-                let chunk = pos.chunk();
-                let dx = match pos.x & 15 {
-                    0 => -1,
-                    15 => 1,
-                    _ => 0,
-                };
-                let dz = match pos.z & 15 {
-                    0 => -1,
-                    15 => 1,
-                    _ => 0,
-                };
-                if dx != 0 {
-                    cache.remove(&ChunkPos::new(chunk.x.wrapping_add(dx), chunk.z));
-                }
-                if dz != 0 {
-                    cache.remove(&ChunkPos::new(chunk.x, chunk.z.wrapping_add(dz)));
-                }
-            }
-            anti_xray.reveal(chunks, blocks, changed);
-        }
-        if cache.len() > 4096 {
-            cache.retain(|pos, _| chunks.is_loaded_full(*pos));
-        }
-        if self.until_compact == 0 {
-            self.until_compact = COMPACT_INTERVAL;
-            // Packets of unloaded chunks go too: after a fast flight thousands of them stayed
-            // until the next cache overflow (#508).
-            cache.retain(|pos, packet| {
-                if !chunks.is_loaded_full(*pos) {
-                    return false;
-                }
-                if let Some(compacted) = packet.compacted() {
-                    *packet = Arc::new(compacted);
-                }
-                true
-            });
-            if cache.capacity() > 4 * cache.len().max(256) {
-                cache.shrink_to_fit();
-            }
-        }
-        self.until_compact -= 1;
-    }
-
-    /// Drops the packet of one chunk (its block entity data changed).
-    pub(crate) fn invalidate_chunk(&mut self, pos: ChunkPos) {
-        self.cache.get_mut().remove(&pos);
-    }
-
-    /// The source over a world's chunks and their live block entities.
-    pub(crate) fn source<'a>(
-        &'a self,
-        chunks: &'a Chunks,
-        block_entities: &'a soulshale_game::level::BlockEntities,
-    ) -> WorldChunkSource<'a> {
-        WorldChunkSource {
-            chunks,
-            block_entities,
-            cache: &self.cache,
-            stamps: &self.stamps,
-            when_full: self.when_full,
-            reused: (self.recompress_level > 0).then_some(&self.reused),
-            anti_xray: self.anti_xray.as_ref(),
-        }
-    }
-}
-
-/// Ticks between the sweeps that compact the cached chunk packets.
-const COMPACT_INTERVAL: u32 = 100;
-
-/// Most cached chunk packets waiting to be compressed again.
-const MAX_REUSED: usize = 4096;
-
-/// Most chunk packets one recompression job compresses.
-const RECOMPRESS_BATCH: usize = 64;
-
-/// A recompression job's copies: the position, the packet compressed again, its copy.
-type Recompressed = Vec<(ChunkPos, Arc<SharedPacket>, SharedPacket)>;
-
-/// [`ChunkSource`] over the full chunks of a world.
-pub(crate) struct WorldChunkSource<'a> {
-    chunks: &'a Chunks,
-    block_entities: &'a soulshale_game::level::BlockEntities,
-    cache: &'a RefCell<FxHashMap<ChunkPos, Arc<SharedPacket>>>,
-    stamps: &'a RefCell<FxHashMap<ChunkPos, u64>>,
-    /// [`ChunkPackets::when_full`].
-    when_full: bool,
-    /// [`ChunkPackets::reused`], `None` without recompression.
-    reused: Option<&'a RefCell<FxHashSet<ChunkPos>>>,
-    anti_xray: Option<&'a crate::anti_xray::AntiXray>,
-}
-
-impl ChunkSource for WorldChunkSource<'_> {
-    fn is_ready(&self, pos: ChunkPos) -> bool {
-        if self.when_full {
-            self.chunks.is_loaded_full(pos)
-        } else {
-            self.chunks.is_ready_to_send(pos)
-        }
-    }
-
-    fn light_stamp(&self, pos: ChunkPos) -> u64 {
-        self.stamps.borrow().get(&pos).copied().unwrap_or(0)
-    }
-
-    fn chunk_packet(&self, pos: ChunkPos) -> Option<Arc<SharedPacket>> {
-        if !self.is_ready(pos) {
-            return None;
-        }
-        if let Some(packet) = self.cache.borrow_mut().get_mut(&pos) {
-            if let Some(compacted) = packet.compacted() {
-                *packet = Arc::new(compacted);
-            }
-            if let Some(reused) = self.reused
-                && !packet.is_recompressed()
-            {
-                let mut reused = reused.borrow_mut();
-                if reused.len() < MAX_REUSED {
-                    reused.insert(pos);
-                }
-            }
-            return Some(Arc::clone(packet));
-        }
-        let chunk = self.chunks.chunk(pos)?;
-        // Block entities go out with their update tag (`getUpdateTag`): live ones from the
-        // level, stored ones of kinds the level does not model with their type only.
-        let mut tags: Vec<(soulshale_base::BlockPos, u32, Vec<u8>)> = Vec::new();
-        for (bpos, entity) in self.block_entities.in_chunk(pos) {
-            let Some(id) = self.chunks.block(bpos) else {
-                continue;
-            };
-            let state = soulshale_data::block::BlockState(id);
-            let kind = state.block().info().block_entity;
-            if kind == u16::MAX {
-                continue;
-            }
-            let mut nbt = Vec::new();
-            match soulshale_game::level::block_entity::update_tag(entity, state) {
-                Some(tag) => {
-                    if soulshale_nbt::write::write_network_compound(&tag, &mut nbt).is_err() {
-                        nbt = vec![0];
-                    }
-                }
-                None => nbt.push(0),
-            }
-            tags.push((bpos, u32::from(kind), nbt));
-        }
-        for be in &chunk.block_entities {
-            if tags.iter().any(|(p, _, _)| *p == be.pos) {
-                continue;
-            }
-            if let Some(kind) = be.kind {
-                tags.push((be.pos, u32::from(kind), vec![0]));
-            }
-        }
-        // Anti-Xray: one check per chunk; masked sections are copies.
-        let masked = self
-            .anti_xray
-            .and_then(|anti_xray| anti_xray.mask(self.chunks, pos, &chunk.chunk));
-        if let Some(sections) = &masked {
-            // Block entities of masked blocks would give them away.
-            let min_section = chunk.chunk.min_section();
-            tags.retain(|(bpos, _, _)| {
-                let index = usize::try_from((bpos.y >> 4).wrapping_sub(min_section)).ok();
-                match (
-                    index.and_then(|i| sections.get(i)),
-                    index.and_then(|i| chunk.chunk.sections().get(i)),
-                ) {
-                    (Some(sent), Some(real)) => {
-                        Arc::ptr_eq(sent, real) || {
-                            let (x, y, z) = (
-                                (bpos.x & 15) as u32,
-                                (bpos.y & 15) as u32,
-                                (bpos.z & 15) as u32,
-                            );
-                            sent.block(x, y, z) == real.block(x, y, z)
-                        }
-                    }
-                    _ => true,
-                }
-            });
-        }
-        let block_entities: Vec<BlockEntityWire<'_>> = tags
-            .iter()
-            .filter_map(|(bpos, kind, nbt)| {
-                Some(BlockEntityWire {
-                    packed_xz: (((bpos.x & 15) << 4) | (bpos.z & 15)) as u8,
-                    y: i16::try_from(bpos.y).ok()?,
-                    type_id: *kind,
-                    nbt,
-                })
-            })
-            .collect();
-        let mut body = Vec::with_capacity(16 * 1024);
-        soulshale_protocol::codec::write_varint(&mut body, LevelChunkWithLight::ID);
-        soulshale_chunk::packet::encode_chunk_with_sections(
-            &mut body,
-            pos.x,
-            pos.z,
-            &chunk.chunk,
-            masked.as_deref().unwrap_or(chunk.chunk.sections()),
-            &block_entities,
-        );
-        let packet = Arc::new(SharedPacket::new(body));
-        self.cache.borrow_mut().insert(pos, Arc::clone(&packet));
-        let stamp = self.chunks.light_stamp(pos);
-        if stamp != 0 {
-            self.stamps.borrow_mut().insert(pos, stamp);
-        }
-        Some(packet)
     }
 }
 
@@ -1241,10 +824,19 @@ pub fn apply_simulation_rules(
         soulshale_config::VanillaOr::Vanilla => vanilla_max_chained,
     };
     settings.exploits = exploit_settings(rules);
+    settings.item_obfuscation = (&rules.item_obfuscation).into();
+    let writing = &rules.writing;
+    let size = |v: u32| usize::try_from(v).unwrap_or(usize::MAX);
+    settings.writing = soulshale_game::level::WritingSettings {
+        book_page_max_bytes: size(writing.book_page_max_bytes),
+        book_max_bytes: size(writing.book_max_bytes),
+        sign_line_max_length: size(writing.sign_line_max_length),
+    };
     settings.hopper_transfer_cooldown = i32::from(rules.hoppers.transfer_cooldown);
     settings.hopper_check_cooldown = i32::from(rules.hoppers.check_cooldown);
     settings.xp_merge_radius = rules.items.xp_merge_radius;
     settings.exposure_cache = rules.explosions.exposure_cache;
+    settings.structure_searches = crate::server::structure_searches(rules);
 }
 
 /// The biomes of a world for the simulation: the biome registry, the seed's biome manager and
@@ -1277,46 +869,10 @@ pub(crate) fn climate(
         .unwrap_or(-63);
     Some(soulshale_game::block::weather::Climate {
         biomes,
-        manager: soulshale_worldgen::biome::BiomeManager::for_world_seed(world_gen.seed),
-        sea_level,
-    })
-}
-
-/// A `SpawnerData` (`type`, `weight`, `count`) of biome or structure spawns.
-fn spawn_entry(e: &serde_json::Value) -> Option<soulshale_game::mob::spawn::SpawnEntry> {
-    let type_id = e
-        .get("type")
-        .and_then(serde_json::Value::as_str)
-        .and_then(soulshale_data::entity::EntityTypeId::by_name)?;
-    let int = |v: Option<&serde_json::Value>| {
-        v.and_then(serde_json::Value::as_i64)
-            .and_then(|v| i32::try_from(v).ok())
-    };
-    let weight = int(e.get("weight")).unwrap_or(1);
-    // `IntProviders.CODEC`: a plain number or `constant` is a `ConstantInt`.
-    let (min, max, constant) = match e.get("count") {
-        Some(serde_json::Value::Object(o))
-            if o.get("type").and_then(serde_json::Value::as_str) == Some("minecraft:constant") =>
-        {
-            let n = int(o.get("value")).unwrap_or(1);
-            (n, n, true)
-        }
-        Some(serde_json::Value::Object(o)) => (
-            int(o.get("min_inclusive")).unwrap_or(1),
-            int(o.get("max_inclusive")).unwrap_or(1),
-            false,
+        manager: soulshale_worldgen::biome::BiomeManager::for_world_seed(
+            world_gen.seed_of(dimension),
         ),
-        other => {
-            let n = int(other).unwrap_or(1);
-            (n, n, true)
-        }
-    };
-    Some(soulshale_game::mob::spawn::SpawnEntry {
-        type_id,
-        weight,
-        min,
-        max,
-        constant,
+        sea_level,
     })
 }
 
@@ -1334,144 +890,4 @@ pub(crate) fn tree_features(
             None
         }
     }
-}
-
-/// The spawn settings of every biome from the data packs: `gameplay/natural_mob_spawns`,
-/// `gameplay/creature_world_gen_spawn_probability` and the farm animal climate tags. `None`
-/// without data packs.
-pub fn spawn_table(packs: Option<&LoadedPacks>) -> Option<soulshale_game::mob::spawn::SpawnTable> {
-    use soulshale_game::mob::kinds::FarmClimate;
-    use soulshale_game::mob::spawn::{BiomeSpawns, Category, SpawnTable};
-    let packs = packs?;
-    let registry = packs.registry("minecraft:worldgen/biome")?;
-    let tag = |name: &str| {
-        packs
-            .tag_ids("minecraft:worldgen/biome", name)
-            .unwrap_or_default()
-    };
-    // The tags of every biome, by protocol id.
-    let mut biome_tags: Vec<Vec<Box<str>>> = vec![Vec::new(); registry.entries().len()];
-    if let Some(all) = packs.tags("minecraft:worldgen/biome") {
-        for name in all.keys() {
-            for id in tag(name) {
-                if let Some(list) = usize::try_from(id).ok().and_then(|i| biome_tags.get_mut(i)) {
-                    list.push(name.as_str().into());
-                }
-            }
-        }
-    }
-    for list in &mut biome_tags {
-        list.sort();
-        list.dedup();
-    }
-    let warm = tag("minecraft:spawns_warm_variant_farm_animals");
-    let cold = tag("minecraft:spawns_cold_variant_farm_animals");
-    // An attribute value, directly or as the `argument` of a modifier.
-    fn attribute<'a>(attrs: &'a serde_json::Value, key: &str) -> Option<&'a serde_json::Value> {
-        let v = attrs.get(key)?;
-        Some(v.get("argument").unwrap_or(v))
-    }
-    let mut biomes = Vec::with_capacity(registry.entries().len());
-    for (index, entry) in registry.entries().iter().enumerate() {
-        let id = u32::try_from(index).unwrap_or(u32::MAX);
-        let json: serde_json::Value = serde_json::from_str(entry.json.get()).unwrap_or_default();
-        let attrs = json.get("attributes").cloned().unwrap_or_default();
-        let mut b = BiomeSpawns {
-            name: entry.id.as_str().into(),
-            tags: biome_tags.get(index).cloned().unwrap_or_default(),
-            temperature: json
-                .get("temperature")
-                .and_then(serde_json::Value::as_f64)
-                .unwrap_or(0.5) as f32,
-            creature_probability: 0.1,
-            patrol_spawn: attribute(&attrs, "minecraft:gameplay/can_pillager_patrol_spawn")
-                .and_then(serde_json::Value::as_bool)
-                .unwrap_or(true),
-            snow_golem_melts: attribute(&attrs, "minecraft:gameplay/snow_golem_melts")
-                .and_then(serde_json::Value::as_bool),
-            increased_fire_burnout: attribute(&attrs, "minecraft:gameplay/increased_fire_burnout")
-                .and_then(serde_json::Value::as_bool),
-            piglins_zombify: attribute(&attrs, "minecraft:gameplay/piglins_zombify")
-                .and_then(serde_json::Value::as_bool),
-            climate: if warm.contains(&id) {
-                FarmClimate::Warm
-            } else if cold.contains(&id) {
-                FarmClimate::Cold
-            } else {
-                FarmClimate::Temperate
-            },
-            ..BiomeSpawns::default()
-        };
-        if let Some(p) = attribute(
-            &attrs,
-            "minecraft:gameplay/creature_world_gen_spawn_probability",
-        )
-        .and_then(serde_json::Value::as_f64)
-        {
-            {
-                b.creature_probability = p as f32;
-            }
-        }
-        if let Some(costs) = attribute(&attrs, "minecraft:gameplay/natural_mob_spawns")
-            .and_then(|s| s.get("spawn_costs"))
-            .and_then(serde_json::Value::as_object)
-        {
-            for (name, cost) in costs {
-                let Some(type_id) = soulshale_data::entity::EntityTypeId::by_name(name) else {
-                    continue;
-                };
-                let num = |k: &str| cost.get(k).and_then(serde_json::Value::as_f64);
-                if let (Some(charge), Some(budget)) = (num("charge"), num("energy_budget")) {
-                    b.spawn_costs.push((type_id, charge, budget));
-                }
-            }
-        }
-        if let Some(by) = attribute(&attrs, "minecraft:gameplay/natural_mob_spawns")
-            .and_then(|s| s.get("spawns_by_category"))
-            .and_then(serde_json::Value::as_object)
-        {
-            for (category, list) in by {
-                let Some(c) = Category::by_name(category) else {
-                    continue;
-                };
-                let Some(list) = list.as_array() else {
-                    continue;
-                };
-                let slot = &mut b.by_category[c as usize];
-                slot.extend(list.iter().filter_map(spawn_entry));
-            }
-        }
-        biomes.push(b);
-    }
-    let mut structures = soulshale_base::hash::FxHashMap::default();
-    if let Some(registry) = packs.registry("minecraft:worldgen/structure") {
-        for entry in registry.entries() {
-            let json: serde_json::Value =
-                serde_json::from_str(entry.json.get()).unwrap_or_default();
-            let Some(overrides) = json
-                .get("spawn_overrides")
-                .and_then(serde_json::Value::as_object)
-            else {
-                continue;
-            };
-            let mut by_category: [Option<soulshale_game::mob::spawn::StructureOverride>; 7] =
-                Default::default();
-            for (category, o) in overrides {
-                let Some(c) = Category::by_name(category) else {
-                    continue;
-                };
-                let piece =
-                    o.get("bounding_box").and_then(serde_json::Value::as_str) == Some("piece");
-                let spawns = o
-                    .get("spawns")
-                    .and_then(serde_json::Value::as_array)
-                    .map(|l| l.iter().filter_map(spawn_entry).collect())
-                    .unwrap_or_default();
-                by_category[c as usize] =
-                    Some(soulshale_game::mob::spawn::StructureOverride { piece, spawns });
-            }
-            structures.insert(entry.id.as_str().into(), by_category);
-        }
-    }
-    Some(SpawnTable::new(biomes, structures))
 }

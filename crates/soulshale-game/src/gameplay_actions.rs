@@ -6,8 +6,8 @@
 
 use soulshale_abi::v2::events::event as v2;
 pub use soulshale_abi::v2::events::{
-    effect_action, effect_cause, escape_reason, gameplay_action as action, knockback_cause,
-    power_cause, remove_cause, unleash_reason,
+    effect_action, effect_cause, escape_reason, gameplay_action as action, hanging_cause,
+    knockback_cause, power_cause, remove_cause, unleash_reason,
 };
 use soulshale_base::{BlockPos, Vec3};
 
@@ -223,6 +223,39 @@ pub fn fire(
     let hooks = entities.hooks_for(kind_of(action))?;
     let a = build(Action::of(entities, action, id)?);
     Some(a.fire(&*hooks, HookWorld::entities(entities)))
+}
+
+/// Bukkit's `HangingPlaceEvent` (`HANGING_PLACE`, face 6: `SELF`) of the leash knot `knot` a
+/// player just tied to the fence at `pos`: whether it stays; a cancelled one goes again.
+pub fn knot_placed(
+    ents: &mut crate::entities::Entities,
+    knot: soulshale_world::entity::EntityId,
+    player: soulshale_world::entity::EntityId,
+    pos: BlockPos,
+) -> bool {
+    let placed = allowed(ents, action::HANGING_PLACE, knot, |a| {
+        a.other_of(ents, Some(player)).pos(pos).cause(6)
+    });
+    if !placed {
+        ents.despawn(knot);
+    }
+    placed
+}
+
+/// Who places an entity with an item and where: the subject of `HANGING_PLACE` and
+/// `ENTITY_PLACE` ([`crate::level::Level::place_event`]).
+#[derive(Clone, Copy, Debug)]
+pub struct Placing<'a> {
+    /// The player (`None` for none).
+    pub player: Option<soulshale_world::entity::EntityId>,
+    /// The block clicked.
+    pub against: BlockPos,
+    /// Its face.
+    pub face: soulshale_base::Direction,
+    /// The hand (`players::hand`).
+    pub hand: u32,
+    /// The item placed.
+    pub item: &'a ItemStack,
 }
 
 /// A status effect change for [`effect_change`].
@@ -508,6 +541,63 @@ pub fn removed_from_world(
     cause: u32,
 ) {
     fire(entities, action::REMOVE_FROM_WORLD, id, |a| a.cause(cause));
+}
+
+/// Paper's `PlayerAttackEntityCooldownResetEvent` of the player `player` attacking `target`
+/// with attack strength `strength`: whether its attack cooldown starts again.
+pub fn attack_cooldown_reset(
+    entities: &crate::entities::Entities,
+    player: soulshale_world::entity::EntityId,
+    target: soulshale_world::entity::EntityId,
+    strength: f32,
+) -> bool {
+    allowed(entities, action::ATTACK_COOLDOWN_RESET, player, |a| {
+        a.other_of(entities, Some(target))
+            .amount(f64::from(strength))
+    })
+}
+
+/// Paper's `EntityLandEvent` of `id` landing on the block `on` after falling `distance`
+/// blocks: the fall its landing counts (a plugin may change it), `None` when a plugin
+/// cancelled the landing (it does nothing).
+pub fn entity_land(
+    entities: &crate::entities::Entities,
+    id: soulshale_world::entity::EntityId,
+    on: BlockPos,
+    distance: f64,
+) -> Option<f64> {
+    match fire(entities, action::ENTITY_LAND, id, |a| {
+        a.pos(on).amount(distance)
+    }) {
+        None => Some(distance),
+        Some(f) if f.cancelled => None,
+        Some(f) => Some(f.amount),
+    }
+}
+
+/// Bukkit's `EntityPoseChangeEvent` of `id` whose pose became `pose`.
+pub fn pose_changed(
+    entities: &crate::entities::Entities,
+    id: soulshale_world::entity::EntityId,
+    pose: soulshale_world::entity::Pose,
+) {
+    fire(entities, action::POSE_CHANGE, id, |a| {
+        a.value(i64::from(pose as u8))
+    });
+}
+
+/// Bukkit's `EntityPoseChangeEvent` of the player `uuid` whose pose became `pose`.
+pub fn player_pose_changed(
+    hooks: &dyn GameHooks,
+    world: HookWorld<'_>,
+    uuid: u128,
+    pose: soulshale_world::entity::Pose,
+) {
+    if wants(hooks, action::POSE_CHANGE) {
+        Action::new(action::POSE_CHANGE, uuid, "minecraft:player")
+            .value(i64::from(pose as u8))
+            .fire(hooks, world);
+    }
 }
 
 /// Paper's `EndermanEscapeEvent` of the enderman `id` about to teleport away for `reason`

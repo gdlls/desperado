@@ -32,6 +32,18 @@ pub trait EntityTracker: Send {
         &[]
     }
 
+    /// Whether `entity` took part in the last update; one added since has no viewers yet.
+    fn tracks(&self, entity: EntityId) -> bool {
+        let _ = entity;
+        true
+    }
+
+    /// The range in blocks within which players see entities of `kind` (0: never tracked).
+    fn range(&self, kind: EntityTypeId) -> i32 {
+        let _ = kind;
+        0
+    }
+
     /// Appends the network ids of the entities `viewer` saw at the last update. A player that
     /// leaves its level without a dimension change (a respawn) keeps its client's entities, so
     /// the server removes them first (`ChunkMap.removeEntity` → `TrackedEntity.removePlayer`).

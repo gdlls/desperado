@@ -52,6 +52,13 @@ pub trait Registries {
         let _ = (registry, tag);
         true
     }
+
+    /// Whether `name` (a full identifier) is an entry of the dynamic registry `registry`, for
+    /// values that name entries (predicates in NBT). The default accepts every name.
+    fn has_entry(&self, registry: &str, name: &str) -> bool {
+        let _ = (registry, name);
+        true
+    }
 }
 
 /// Registry sizes from the static tables only (dynamic registries are unknown).
@@ -188,6 +195,7 @@ pub fn validate(type_id: u16, data: &[u8], registries: &dyn Registries) -> Resul
         depth: 0,
         refs: None,
         len: data.len(),
+        nbt_codecs: true,
     };
     v.value(type_id)?;
     if v.r.remaining() == 0 {
@@ -212,6 +220,7 @@ pub fn value_len(type_id: u16, data: &[u8]) -> Result<usize> {
         depth: 0,
         refs: None,
         len: data.len(),
+        nbt_codecs: false,
     };
     v.value(type_id)?;
     Ok(data.len().saturating_sub(v.r.remaining()))
@@ -267,6 +276,7 @@ pub fn registry_refs(type_id: u16, data: &[u8], refs: &mut Vec<Ref>) -> Result<u
         depth: 0,
         refs: Some(refs),
         len: data.len(),
+        nbt_codecs: false,
     };
     v.value(type_id)?;
     Ok(data.len().saturating_sub(v.r.remaining()))
@@ -308,6 +318,9 @@ struct Validator<'a, 'r> {
     refs: Option<&'r mut Vec<Ref>>,
     /// Length of the whole value (positions of references).
     len: usize,
+    /// Whether values that travel as NBT are checked with the client's persistent codecs
+    /// (registry names and tags); off for the trusted codec, which only needs lengths.
+    nbt_codecs: bool,
 }
 
 impl<'a> Validator<'a, '_> {
@@ -759,10 +772,18 @@ impl<'a> Validator<'a, '_> {
         })?;
         self.list("component predicates", 64, 2, |v| {
             if v.bool()? {
-                // A predicate type with a value in its persistent codec, as NBT. The codecs
-                // differ per type (compounds and lists); only the tag itself is checked.
-                v.registry_id("minecraft:data_component_predicate_type")?;
-                v.tag().map(drop)
+                // A predicate type with its value in the type's persistent codec, as NBT.
+                const TYPES: &str = "minecraft:data_component_predicate_type";
+                let id = v.registry_id(TYPES)?;
+                let tag = v.tag()?;
+                let name = Registry::by_name(TYPES)
+                    .and_then(|r| u16::try_from(id).ok().and_then(|id| r.name(id)));
+                match name {
+                    Some(name) if v.nbt_codecs => {
+                        crate::components_nbt::check_predicate(name, &tag, v.registries)
+                    }
+                    _ => Ok(()),
+                }
             } else {
                 // "Any value" of a component type: a unit map codec, an (empty) compound.
                 v.component_type()?;
@@ -1165,9 +1186,14 @@ impl<'a> Validator<'a, '_> {
             "sign_text_front" | "sign_text_back" => self.sign_text(),
 
             // Types without a stream codec: one NBT tag in the persistent codec's form.
+            // LockCode: an `ItemPredicate` record.
+            "lock" if self.nbt_codecs => {
+                let tag = self.tag()?;
+                crate::components_nbt::check_item_predicate(&tag, self.registries)
+            }
             "custom_data" | "intangible_projectile" | "lock" => {
                 // CustomData: a compound; Unit: a unit map codec, which needs a compound;
-                // LockCode: an ItemPredicate record, a compound (its fields are not checked).
+                // LockCode in the trusted codec: a compound.
                 self.compound()
             }
             "map_decorations" => {

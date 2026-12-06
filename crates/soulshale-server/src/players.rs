@@ -33,6 +33,7 @@ use soulshale_world::entity::{EntityFlags, EntityId, EntityRef, Pose};
 use soulshale_world::tracking::{EntityTracker, TrackerOutput};
 
 use crate::blocks::LevelEffects;
+use crate::chunk_packets::ChunkPackets;
 use crate::compute::Compute;
 use crate::global::Global;
 pub(crate) use crate::net_sink::NetSink;
@@ -465,14 +466,22 @@ impl WorldPlayers {
         crate::spectator::tick(entities);
     }
 
-    /// `ChunkMap.tick`: one chunk batch per player.
-    pub(crate) fn send_chunks(entities: &mut Entities, source: &dyn ChunkSource) {
-        for (_, player) in entities.players.iter_mut() {
-            let connection = &mut player.connection;
-            connection
-                .chunks
-                .send_next_chunks(source, connection.sink.as_ref());
-        }
+    /// `ChunkMap.tick`: one chunk batch per player ([`ChunkPackets::send`]).
+    pub(crate) fn send_chunks(
+        entities: &mut Entities,
+        packets: &mut ChunkPackets,
+        (chunks, block_entities): (&Chunks, &soulshale_game::level::BlockEntities),
+        compute: &Compute,
+    ) {
+        let mut players: Vec<(_, &dyn PacketSink)> = entities
+            .players
+            .iter_mut()
+            .map(|(_, player)| {
+                let connection = &mut player.connection;
+                (&mut connection.chunks, connection.sink.as_ref())
+            })
+            .collect();
+        packets.send(&mut players, chunks, block_entities, compute);
     }
 
     /// Writes what was queued for a player just placed (it may be placed between ticks). With
@@ -677,6 +686,7 @@ pub fn player_actor(
         own_mining: soulshale_game::player::play::own_mining(&effects.modifiers),
         luck: effects.attribute(soulshale_game::effect::attribute::Attribute::LUCK, 0.0) as f32,
         dead: survival.is_dead_or_dying(),
+        vanished: false,
     }
 }
 

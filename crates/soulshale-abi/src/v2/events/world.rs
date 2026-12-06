@@ -57,6 +57,17 @@ decl! {
             /// Whether it was generated now (loading).
             pub generated: Bool,
         }
+        /// `CHUNKS_SAVED`. Since 2.12.
+        pub struct ChunksSavedEvent {
+            /// Header (not cancellable).
+            pub header: EventHeader,
+            /// The world.
+            pub world: WorldHandle,
+            /// The chunks, each packed as `x & 0xffffffff | z << 32` (Vanilla's
+            /// `ChunkPos.toLong`). A capture (`chunks.capture`) taken in the handler reads
+            /// them at least as new as they were saved.
+            pub chunks: Items<i64>,
+        }
         /// `WORLD_SAVE`.
         pub struct WorldEvent {
             /// Header (not cancellable).

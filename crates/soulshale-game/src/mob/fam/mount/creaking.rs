@@ -360,7 +360,7 @@ fn is_looked_at_by(t: &Tick<'_, '_>, player: EntityId, heights: &[f64]) -> bool 
 }
 
 /// `activate(player)`.
-fn activate(t: &mut Tick<'_, '_>, player: EntityId) {
+pub fn activate(t: &mut Tick<'_, '_>, player: EntityId) {
     let c = creaking_mut(t.mob());
     c.target = Some(player);
     c.active = true;
@@ -372,7 +372,7 @@ fn activate(t: &mut Tick<'_, '_>, player: EntityId) {
 }
 
 /// `deactivate`.
-fn deactivate(t: &mut Tick<'_, '_>) {
+pub fn deactivate(t: &mut Tick<'_, '_>) {
     let c = creaking_mut(t.mob());
     c.target = None;
     c.active = false;

@@ -1,5 +1,7 @@
 //! The watchdog: detects a hanging server, warns early and stops the process at the hard limit
-//! (`max-tick-time`), like Vanilla's `ServerWatchdog` with Paper-style early warnings.
+//! (`max-tick-time`), like Vanilla's `ServerWatchdog` with Paper-style early warnings. Before
+//! it stops the process it writes a crash report and saves what still responds, bounded in
+//! time.
 
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError, Sender};
@@ -27,13 +29,19 @@ impl Heartbeat {
     }
 
     /// Starts a unit of work.
+    /// Starts a unit of work. On the working thread: a watchdog kill blames the plugins this
+    /// thread is in.
     pub fn enter(&self, clock: &Clock) {
-        self.busy_since.store(clock.now(), Ordering::Relaxed);
+        if self.busy_since.swap(clock.now(), Ordering::Relaxed) == 0 {
+            soulshale_plugin_host::crash::tick_enter();
+        }
     }
 
-    /// Ends the unit of work.
+    /// Ends the unit of work, on the thread that started it.
     pub fn leave(&self) {
-        self.busy_since.store(0, Ordering::Relaxed);
+        if self.busy_since.swap(0, Ordering::Relaxed) != 0 {
+            soulshale_plugin_host::crash::tick_leave();
+        }
     }
 }
 
@@ -82,7 +90,7 @@ impl WatchState {
             .push(heartbeat);
     }
 
-    fn report_busy(&self, now: u64, log: fn(&str)) {
+    fn report_busy(&self, now: u64, mut log: impl FnMut(&str)) {
         let heartbeats = self
             .heartbeats
             .lock()
@@ -111,11 +119,14 @@ pub struct Watchdog {
 }
 
 impl Watchdog {
-    /// Starts the watchdog. `max_tick_millis <= 0` disables the hard limit (Vanilla).
+    /// Starts the watchdog. `max_tick_millis <= 0` disables the hard limit (Vanilla). At the
+    /// hard limit `emergency` gets the hang report and `emergency_time` to save what it can.
     pub fn start(
         state: Arc<WatchState>,
         clock: Clock,
         max_tick_millis: i64,
+        emergency: Box<dyn FnOnce(&str) + Send>,
+        emergency_time: Duration,
     ) -> std::io::Result<Watchdog> {
         let (stop, stopped) = mpsc::channel::<()>();
         let hard_limit = u64::try_from(max_tick_millis)
@@ -131,7 +142,11 @@ impl Watchdog {
                         Err(RecvTimeoutError::Timeout) => {}
                         Ok(()) | Err(RecvTimeoutError::Disconnected) => return,
                     }
-                    check(&state, &clock, hard_limit, &mut last_warning);
+                    if let Some(details) = check(&state, &clock, hard_limit, &mut last_warning) {
+                        run_emergency(emergency, details, emergency_time);
+                        log::logger().flush();
+                        std::process::exit(1);
+                    }
                 }
             })?;
         Ok(Watchdog {
@@ -149,32 +164,59 @@ impl Watchdog {
     }
 }
 
-fn check(state: &WatchState, clock: &Clock, hard_limit: Option<u64>, last_warning: &mut u64) {
+/// Runs the emergency save on its own thread (it may block on what the hang holds) and waits
+/// for it at most `time`.
+fn run_emergency(emergency: Box<dyn FnOnce(&str) + Send>, details: String, time: Duration) {
+    let (done, finished) = mpsc::channel::<()>();
+    let spawned = std::thread::Builder::new()
+        .name("Emergency save".to_owned())
+        .spawn(move || {
+            emergency(&details);
+            let _ = done.send(());
+        });
+    if spawned.is_ok() && finished.recv_timeout(time).is_err() {
+        log::error!("The emergency save did not finish in time");
+    }
+}
+
+/// Checks the tick progress; at the hard limit returns the hang report for the crash report.
+fn check(
+    state: &WatchState,
+    clock: &Clock,
+    hard_limit: Option<u64>,
+    last_warning: &mut u64,
+) -> Option<String> {
     let progress = state.progress.load(Ordering::Relaxed);
     let now = clock.now();
     if progress == 0 || now <= progress {
-        return;
+        return None;
     }
     let behind = now - progress;
     if let Some(limit) = hard_limit
         && behind > limit
     {
-        log::error!(
+        let headline = format!(
             "A single server tick took {:.2} seconds (should be max {:.2})",
             behind as f64 / 1e9,
             0.05
         );
-        state.report_busy(now, |line| log::error!("{line}"));
+        log::error!("{headline}");
+        let mut details = headline;
+        state.report_busy(now, |line| {
+            log::error!("{line}");
+            details.push('\n');
+            details.push_str(line);
+        });
         let plugins = soulshale_plugin_host::crash::record_crash();
         if !plugins.is_empty() {
             log::error!(
-                "The hang is attributed to plugin(s) {}; if they crash the server again \
+                "The hang is attributed to plugin(s) {} on the ticking thread(s); if they crash the server again \
                  right after the next start, the start after that goes without them once",
                 plugins.join(", ")
             );
         }
         log::error!("Considering it to be crashed, server will forcibly shutdown.");
-        std::process::exit(1);
+        return Some(details);
     }
     let early = state.early_warning.load(Ordering::Relaxed);
     let interval = state.warning_interval.load(Ordering::Relaxed);
@@ -186,4 +228,5 @@ fn check(state: &WatchState, clock: &Clock, hard_limit: Option<u64>, last_warnin
         );
         state.report_busy(now, |line| log::warn!("{line}"));
     }
+    None
 }

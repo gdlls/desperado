@@ -72,7 +72,8 @@ fn pinned(target: &str) -> Option<Archive> {
 }
 
 /// Whether the Bukkit jars in `plugins` may run: always without `plugins.bukkit.pins`, else only
-/// when every jar's SHA-256 is pinned. Logs the jars that are not.
+/// when every jar's SHA-256 is pinned. Logs the jars that are not. Checked at the start and
+/// before every `soulshale plugins` operation that loads jars.
 pub(crate) fn jars_allowed(plugins: &Path, rules: &BukkitRules) -> bool {
     let pins: Vec<String> = rules
         .pins
@@ -94,8 +95,8 @@ pub(crate) fn jars_allowed(plugins: &Path, rules: &BukkitRules) -> bool {
         let sha256 = sha256_file(&jar).unwrap_or_default();
         if !pins.contains(&sha256) {
             log::error!(
-                "{} (SHA-256 {sha256}) is not in plugins.bukkit.pins: the Bukkit layer does not \
-                 start, no Paper/Spigot plugin is loaded",
+                "{} (SHA-256 {sha256}) is not in plugins.bukkit.pins: no Paper/Spigot plugin is \
+                 loaded",
                 jar.display()
             );
             allowed = false;
@@ -121,6 +122,10 @@ fn recover(plugins: &Path) {
 
 /// Installs what the Paper and Spigot plugins in `plugins` need, as far as `rules` allow.
 /// Failures are logged; the server starts anyway (the layer then reports what is missing).
+///
+/// Downloads run one after another (side by side they slow each other down far more than
+/// they gain), the unpacking beside them: the Java runtime downloads first, then the layer
+/// while the runtime unpacks.
 pub(crate) fn prepare(plugins: &Path, rules: &BukkitRules) {
     let jars = loader::bukkit_jars(plugins);
     if jars.is_empty() {
@@ -130,7 +135,9 @@ pub(crate) fn prepare(plugins: &Path, rules: &BukkitRules) {
     let layer = plugins.join("bukkit");
     let installed = layer.join("plugin.toml").is_file();
     let outdated = if installed { outdated(&layer) } else { None };
-    let java = installed && java_found(&layer);
+    // The layer's archive holds no runtime and no `config.toml`: a layer installed now finds
+    // the same Java as before.
+    let java = java_found(&layer);
     if installed && java && outdated.is_none() {
         return;
     }
@@ -143,76 +150,111 @@ pub(crate) fn prepare(plugins: &Path, rules: &BukkitRules) {
         "Found {} Paper/Spigot plugin(s) ({names}). They run on the Bukkit layer (soulshale-bukkit).",
         jars.len()
     );
+    let pinned = pinned(loader::TARGET);
+    let will_have_layer = installed || (rules.auto_setup && pinned.is_some());
+    let runtime = layer.join("runtime");
+    let java_job = (!java && will_have_layer && rules.auto_setup).then(|| {
+        log::info!(
+            "No Java {JAVA} runtime found: downloading Eclipse Temurin {JAVA} into {} (once) ...",
+            runtime.display()
+        );
+        let staging = plugins.join(".cache").join("java-runtime");
+        let (done, fetched) = std::sync::mpsc::channel();
+        let job = std::thread::Builder::new()
+            .name("Java runtime".into())
+            .spawn(move || {
+                let downloaded = move || {
+                    let _ = done.send(());
+                };
+                fetch_java(&staging, downloaded).map(|name| (name, staging))
+            });
+        // Ends with the download (or the thread).
+        let _ = fetched.recv();
+        job
+    });
     if let Some((old, archive)) = outdated {
         update(plugins, rules, &old, &archive);
-        if java {
-            return;
-        }
+    } else if !installed {
+        install(plugins, rules, pinned);
     }
-    if !installed {
-        let Some(archive) = pinned(loader::TARGET) else {
-            log::warn!(
-                "There is no released Bukkit layer for this Soulshale version on {} yet. Build it \
-                 (https://github.com/hthoene/soulshale-bukkit, scripts/build.sh) and copy \
-                 build/dist/plugins/bukkit/ to {}.",
-                loader::TARGET,
-                layer.display()
-            );
-            return;
-        };
-        if !rules.auto_setup {
-            log::warn!(
-                "The Bukkit layer is not installed and plugins.bukkit.auto-setup is off. Download \
-                 {} (SHA-256 {}) and put it into {}; the next start unpacks it.",
-                archive.url,
-                archive.sha256,
-                plugins.display()
-            );
-            return;
-        }
-        log::info!("Installing the Bukkit layer {} ...", archive.version);
-        match install_layer(plugins, &archive) {
-            Ok(()) => log::info!(
-                "Bukkit layer {} installed in {}.",
-                archive.version,
-                layer.display()
-            ),
-            Err(e) => {
-                log::error!(
-                    "Cannot install the Bukkit layer: {e}. Download {} (SHA-256 {}) and put it \
-                     into {}; the next start unpacks it.",
-                    archive.url,
-                    archive.sha256,
-                    plugins.display()
-                );
-                return;
-            }
-        }
-        if java_found(&layer) {
-            return;
-        }
-    }
-    let runtime = layer.join("runtime");
-    if !rules.auto_setup {
-        log::warn!(
-            "No Java {JAVA} runtime for the Bukkit layer and plugins.bukkit.auto-setup is off. \
-             Unpack a Java {JAVA} runtime (e.g. Eclipse Temurin from https://adoptium.net) into \
-             {}, or set JAVA_HOME or jvm.java-home in {}.",
-            runtime.display(),
-            layer.join("config.toml").display()
-        );
+    if java {
         return;
     }
-    log::info!(
-        "No Java {JAVA} runtime found: downloading Eclipse Temurin {JAVA} into {} (once) ...",
-        runtime.display()
-    );
-    match install_java(&runtime) {
-        Ok(name) => log::info!("Java runtime {name} installed in {}.", runtime.display()),
+    let Some(job) = java_job else {
+        if will_have_layer {
+            log::warn!(
+                "No Java {JAVA} runtime for the Bukkit layer and plugins.bukkit.auto-setup is \
+                 off. Unpack a Java {JAVA} runtime (e.g. Eclipse Temurin from \
+                 https://adoptium.net) into {}, or set JAVA_HOME or jvm.java-home in {}.",
+                runtime.display(),
+                layer.join("config.toml").display()
+            );
+        }
+        return;
+    };
+    let fetched = job
+        .map_err(|e| e.to_string())
+        .and_then(|job| {
+            job.join()
+                .unwrap_or_else(|_| Err("the download panicked".into()))
+        })
+        .and_then(|(name, staging)| {
+            if !layer.join("plugin.toml").is_file() {
+                // The layer could not be installed: its runtime is not kept either.
+                let _ = remove_dir(&staging);
+                return Ok(None);
+            }
+            remove_dir(&runtime)?;
+            fs::rename(&staging, &runtime).map_err(|e| format!("{}: {e}", runtime.display()))?;
+            Ok(Some(name))
+        });
+    match fetched {
+        Ok(Some(name)) => log::info!("Java runtime {name} installed in {}.", runtime.display()),
+        Ok(None) => {}
         Err(e) => log::error!(
             "Cannot download a Java {JAVA} runtime: {e}. Unpack a Java {JAVA} runtime into {}, \
              or set JAVA_HOME.",
             runtime.display()
+        ),
+    }
+}
+
+/// Installs the pinned layer `archive` into `plugins/bukkit/`, as far as `rules` allow.
+fn install(plugins: &Path, rules: &BukkitRules, archive: Option<Archive>) {
+    let layer = plugins.join("bukkit");
+    let Some(archive) = archive else {
+        log::warn!(
+            "There is no released Bukkit layer for this Soulshale version on {} yet. Build it \
+             (https://github.com/hthoene/soulshale-bukkit, scripts/build.sh) and copy \
+             build/dist/plugins/bukkit/ to {}.",
+            loader::TARGET,
+            layer.display()
+        );
+        return;
+    };
+    if !rules.auto_setup {
+        log::warn!(
+            "The Bukkit layer is not installed and plugins.bukkit.auto-setup is off. Download \
+             {} (SHA-256 {}) and put it into {}; the next start unpacks it.",
+            archive.url,
+            archive.sha256,
+            plugins.display()
+        );
+        return;
+    }
+    log::info!("Installing the Bukkit layer {} ...", archive.version);
+    match install_layer(plugins, &archive) {
+        Ok(()) => log::info!(
+            "Bukkit layer {} installed in {}.",
+            archive.version,
+            layer.display()
+        ),
+        Err(e) => log::error!(
+            "Cannot install the Bukkit layer: {e}. Download {} (SHA-256 {}) and put it into {}; \
+             the next start unpacks it.",
+            archive.url,
+            archive.sha256,
+            plugins.display()
         ),
     }
 }
@@ -284,19 +326,26 @@ fn update(plugins: &Path, rules: &BukkitRules, old: &str, archive: &Archive) {
 /// `plugins/.cache/`) into `plugins/`: it holds `bukkit/`.
 fn install_layer(plugins: &Path, archive: &Archive) -> Result<()> {
     let local = plugins.join(&archive.file);
-    let path = if local.is_file() {
-        local
+    let (path, actual) = if local.is_file() {
+        (local, None)
     } else {
         let cache = plugins.join(".cache");
         fs::create_dir_all(&cache).map_err(|e| format!("{}: {e}", cache.display()))?;
         let path = cache.join(&archive.file);
-        if sha256_file(&path).ok().as_deref() != Some(archive.sha256.as_str()) {
-            log::info!("Downloading {}", archive.url);
-            download(&archive.url, &path)?;
-        }
-        path
+        let cached = sha256_file(&path).ok();
+        let actual = if cached.as_deref() == Some(archive.sha256.as_str()) {
+            cached
+        } else {
+            log::debug!("Downloading {}", archive.url);
+            let what = format!("the Bukkit layer {}", archive.version);
+            Some(download(&archive.url, &path, &what)?)
+        };
+        (path, actual)
     };
-    let actual = sha256_file(&path)?;
+    let actual = match actual {
+        Some(actual) => actual,
+        None => sha256_file(&path)?,
+    };
     if actual != archive.sha256 {
         return Err(format!(
             "{}: SHA-256 is {actual}, expected {}",
@@ -413,9 +462,11 @@ fn pinned_runtime(pins: &str, target: &str) -> Result<(String, String, String, S
     Err(format!("no pinned Java {JAVA} runtime for {target}"))
 }
 
-/// Downloads the pinned Eclipse Temurin (JRE) for this machine into `runtime/<name>/`; returns
-/// the name.
-fn install_java(runtime: &Path) -> Result<String> {
+/// Downloads the pinned Eclipse Temurin (JRE) for this machine and unpacks it into
+/// `staging/<name>/` (emptied first); returns the name. The archive is checked against its
+/// pinned SHA-256 (hashed while it downloads) before it is unpacked. `downloaded` is called
+/// when the download is through.
+fn fetch_java(staging: &Path, downloaded: impl FnOnce()) -> Result<String> {
     let (version, name, link, sha256) = pinned_runtime(RUNTIME_PINS, loader::TARGET)?;
     // Windows runtimes come as .zip, the others as .tar.gz.
     let Some(base) = name
@@ -427,22 +478,29 @@ fn install_java(runtime: &Path) -> Result<String> {
             "{name}: only .tar.gz and .zip runtimes are unpacked"
         ));
     };
-    log::info!("Java runtime: Eclipse Temurin {version}");
-    let staging = runtime.with_extension("part");
-    let archive = runtime.with_file_name(&name);
-    log::info!("Downloading {link}");
-    download(&link, &archive)?;
-    let actual = sha256_file(&archive)?;
-    if actual != sha256 {
-        let _ = fs::remove_file(&archive);
-        return Err(format!("{name}: SHA-256 is {actual}, expected {sha256}"));
+    let cache = staging.parent().unwrap_or(staging);
+    fs::create_dir_all(cache).map_err(|e| format!("{}: {e}", cache.display()))?;
+    let archive = cache.join(&name);
+    log::debug!("Downloading {link}");
+    let fetched = download(
+        &link,
+        &archive,
+        &format!("Eclipse Temurin {version} (Java runtime)"),
+    );
+    downloaded();
+    let checked = fetched.and_then(|actual| {
+        if actual == sha256 {
+            Ok(())
+        } else {
+            Err(format!("{name}: SHA-256 is {actual}, expected {sha256}"))
+        }
+    });
+    let unpacked = checked.and_then(|()| unpack(&archive, staging));
+    let _ = fs::remove_file(&archive);
+    if unpacked.is_err() {
+        let _ = remove_dir(staging);
     }
-    let unpacked = unpack(&archive, &staging);
-    fs::remove_file(&archive).map_err(|e| format!("{}: {e}", archive.display()))?;
-    unpacked?;
-    remove_dir(runtime)?;
-    fs::rename(&staging, runtime).map_err(|e| format!("{}: {e}", runtime.display()))?;
-    Ok(base)
+    unpacked.map(|()| base)
 }
 
 /// Whether the layer in `layer` finds a Java runtime the way it searches: `jvm.java-home` of
@@ -531,23 +589,42 @@ fn agent() -> ureq::Agent {
         .into()
 }
 
-/// Downloads `url` to `to` (through `<to>.part`).
-fn download(url: &str, to: &Path) -> Result<()> {
+/// Downloads `url` (the download `what`, for the log) to `to` (through `<to>.part`); returns
+/// its SHA-256 (hex), hashed while it downloads.
+fn download(url: &str, to: &Path, what: &str) -> Result<String> {
     let part = to.with_extension("part");
     let result = (|| {
-        let mut file = fs::File::create(&part).map_err(|e| format!("{}: {e}", part.display()))?;
-        let mut reader = agent()
-            .get(url)
-            .call()
-            .map_err(|e| format!("{url}: {e}"))?
+        let mut file = std::io::BufWriter::with_capacity(
+            256 * 1024,
+            fs::File::create(&part).map_err(|e| format!("{}: {e}", part.display()))?,
+        );
+        let response = agent().get(url).call().map_err(|e| format!("{url}: {e}"))?;
+        let total = response
+            .headers()
+            .get("content-length")
+            .and_then(|v| v.to_str().ok()?.parse().ok());
+        let body = response
             .into_body()
             .into_with_config()
             .limit(1 << 30)
             .reader();
-        std::io::copy(&mut reader, &mut file).map_err(|e| format!("{url}: {e}"))?;
+        let mut reader = soulshale_datapack::download::Progress::new(body, what, total);
+        let mut hasher = Sha256::new();
+        let mut buf = vec![0u8; 64 * 1024];
+        loop {
+            let n = reader.read(&mut buf).map_err(|e| format!("{url}: {e}"))?;
+            let Some(chunk) = buf.get(..n).filter(|c| !c.is_empty()) else {
+                break;
+            };
+            hasher.update(chunk);
+            file.write_all(chunk)
+                .map_err(|e| format!("{}: {e}", part.display()))?;
+        }
         file.flush()
             .map_err(|e| format!("{}: {e}", part.display()))?;
-        fs::rename(&part, to).map_err(|e| format!("{}: {e}", to.display()))
+        drop(file);
+        fs::rename(&part, to).map_err(|e| format!("{}: {e}", to.display()))?;
+        Ok(hex(&hasher.finalize()))
     })();
     if result.is_err() {
         let _ = fs::remove_file(&part);
@@ -565,10 +642,37 @@ fn unpack(archive: &Path, dir: &Path) -> Result<()> {
             .and_then(|mut zip| zip.extract(dir))
             .map_err(|e| format!("{}: {e}", archive.display()));
     }
-    let mut tar = tar::Archive::new(flate2::read::GzDecoder::new(std::io::BufReader::new(file)));
-    tar.set_preserve_permissions(true);
-    tar.unpack(dir)
-        .map_err(|e| format!("{}: {e}", archive.display()))
+    // One thread inflates, this one writes the files: side by side they take about half as
+    // long as one after the other.
+    let fail = |e: std::io::Error| format!("{}: {e}", archive.display());
+    let (reader, writer) = std::io::pipe().map_err(fail)?;
+    std::thread::scope(|scope| {
+        let inflate = scope.spawn(move || {
+            let mut gz = flate2::read::GzDecoder::new(std::io::BufReader::new(file));
+            let mut out = std::io::BufWriter::with_capacity(1 << 20, writer);
+            std::io::copy(&mut gz, &mut out)?;
+            out.flush()
+        });
+        let mut tar = tar::Archive::new(std::io::BufReader::with_capacity(1 << 20, reader));
+        tar.set_preserve_permissions(true);
+        let unpacked = match tar.unpack(dir) {
+            // The padding after the last entry is read too, so the inflating thread ends.
+            Ok(()) => std::io::copy(&mut tar.into_inner(), &mut std::io::sink()).map(drop),
+            Err(e) => {
+                // Stops the inflating thread.
+                drop(tar);
+                Err(e)
+            }
+        };
+        let inflated = inflate
+            .join()
+            .unwrap_or_else(|_| Err(std::io::Error::other("the inflating thread panicked")));
+        match (inflated, unpacked) {
+            // The inflating thread stopped because the files could not be written.
+            (Err(i), Err(u)) if i.kind() == std::io::ErrorKind::BrokenPipe => Err(fail(u)),
+            (inflated, unpacked) => inflated.and(unpacked).map_err(fail),
+        }
+    })
 }
 
 fn remove_dir(dir: &Path) -> Result<()> {
@@ -593,11 +697,15 @@ fn sha256_file(path: &Path) -> Result<String> {
         }
         hasher.update(&buf[..n]);
     }
-    Ok(hasher
-        .finalize()
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect())
+    Ok(hex(&hasher.finalize()))
+}
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().fold(String::with_capacity(64), |mut s, b| {
+        use std::fmt::Write as _;
+        let _ = write!(s, "{b:02x}");
+        s
+    })
 }
 
 #[cfg(test)]

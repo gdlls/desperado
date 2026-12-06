@@ -771,10 +771,7 @@ fn defend_can_use(t: &mut Tick<'_, '_>, candidate: &mut Option<EntityId>) -> boo
     let Some(c) = *candidate else {
         return false;
     };
-    !t.ents.player(c).is_some_and(|p| {
-        matches!(
-            p.game_mode,
-            soulshale_config::GameMode::Spectator | soulshale_config::GameMode::Creative
-        )
-    })
+    !t.ents
+        .player(c)
+        .is_some_and(crate::player::PlayerData::unseen_or_creative)
 }

@@ -8,7 +8,6 @@
 
 use soulshale_base::random::RandomSource;
 use soulshale_base::{BlockPos, Vec3};
-use soulshale_config::GameMode;
 use soulshale_data::block::{BlockId, BlockState, ids};
 use soulshale_nbt::{Compound, Tag};
 use soulshale_world::entity::EntityId;
@@ -269,7 +268,7 @@ pub fn try_warn(level: &mut Level, pos: BlockPos, trigger: EntityId) -> Option<i
         .entities
         .players
         .iter()
-        .filter(|(_, p)| p.game_mode != GameMode::Spectator && !p.survival.is_dead_or_dying())
+        .filter(|(_, p)| !p.unseen() && !p.survival.is_dead_or_dying())
         .filter_map(|(id, _)| {
             let e = level.entities.store.get(id)?;
             (e.pos().distance_to_sqr(origin) < 16.0 * 16.0).then_some(id)

@@ -3,10 +3,194 @@
 The changes of each Soulshale release for players and server owners; the GitHub release of a
 version shows its section.
 
+## 0.1.0-beta.14
+
+### New
+
+- Built-in proximity voice chat for players with the Simple Voice Chat mod: groups (also with a
+  password), whispering, range per world, encrypted voice packets. Off by default (it needs an
+  extra UDP port); turn it on in `[voice]` of `soulshale.toml` and check it with `/soul voice`.
+  Vanished players are only heard by those who may see them. Plugins get events when a player
+  connects, disconnects and speaks.
+- `/soul trim`: removes chunks nobody really used (generated but hardly visited), with a preview
+  and a confirmation. Chunks where players built, stayed or filled chests, named or tamed
+  animals and the area around spawn, beds and portals are always kept. Trimmed chunks go to a
+  trash first and come back with `/soul trim undo`.
+- `/soul schedule`: planned restarts, backups, announcements and commands (`[schedule]` in
+  `soulshale.toml`; daily times, weekdays, intervals or cron lines), with a countdown before a
+  restart and commands to list, add, run, skip and pause tasks.
+- `/soul fork`: a test copy of a running world in seconds, with the same seed and generator,
+  optionally in creative mode; teleport into it, reset or delete it with one click. Backups skip
+  forks.
+- `generator-settings` in `server.properties` works for new flat worlds as in Vanilla (for
+  example a void world).
+- Worlds in Soulshale's own format get a short `README-SOULSHALE.txt` that explains how to
+  export them for Vanilla, Paper or Spigot.
+
+### Server and plugins
+
+- Paper and Spigot plugins: the Bukkit layer 0.1.23. Many more Paper API methods work (item and
+  block properties, registry tags, enchantments, potion effects, mob states of foxes, pandas,
+  wolves, bees, the wither and more, game rule and effect values, loom and stonecutter menus),
+  many values and events now match Paper, Vanilla commands are checked with the
+  `minecraft.command.*` permissions like on Paper, listeners a plugin registers while the
+  server runs get their events, and chat, command and click handlers can read the world.
+- Plugin messages keep their colours in the console, as on Paper.
+- NoCheatPlus works again: its checks no longer fail and it catches cheats as on Paper.
+- Broken `bukkit.yml`, `spigot.yml` or Paper configuration files are reported with file, line
+  and column instead of being ignored silently; the server then uses the defaults.
+- Iris and other world generator plugins pre-generate faster (about 6 %).
+- Player commands such as `/clear`, `/give` or `/effect` reach players in another dimension at
+  once.
+
+### Performance
+
+- The tile mode (natural spawning and random ticks of a world spread over several cores) is now
+  on in the default `paper` profile. It helps servers with many players spread out, costs
+  nothing on a single core or when players are close together, and keeps mob caps as without
+  it. The `vanilla` profile keeps Vanilla's exact order.
+- Chunks are sent to players on several cores when many players are online; every player gets
+  the same packets in the same order as before.
+
+### Fixes
+
+- A player who steps over a hole keeps falling on the server as in Vanilla, so items are picked
+  up in the same tick as in Vanilla.
+- Items dropped while moving fly from where the player was when they were dropped.
+- Deleted or damaged world files and settings are handled more gracefully: a missing
+  `level.dat` gives a warning, a broken `server.properties` is kept as a backup, and leftover
+  empty dimension folders are removed.
+
+## 0.1.0-beta.13
+
+### Server and plugins
+
+- Paper and Spigot plugins: the Bukkit layer 0.1.22. Iris worlds keep their own seed after a
+  restart, Iris finds the Spigot and Paper settings it looks for, WorldGuard no longer fails on
+  lightning, joins, teleports and game mode changes no longer stop every world for a moment,
+  and plugins loaded while the server runs answer their commands at once.
+- A failing world generator of a plugin no longer stops the server: only that world generates
+  no new chunks until the next start, nothing half-generated is saved, its saved chunks still
+  load and the other worlds go on. Operators get a message in game, the plugin shows red in
+  `/plugins`, and players in that world get a short notice.
+- Multiverse and other plugins get the Nether's and the End's own spawn instead of the
+  overworld's.
+- Faster start with Paper and Spigot plugins in small containers: the layer's class cache is
+  now written with much less free memory (about 2.5 s faster with nine common plugins in a
+  1.5 GiB container); with very little memory a partial cache is written.
+- Every `/soulshale plugins` command answers: `load`, `enable`, `disable` and `reload` confirm
+  what they start and report the result with the plugin's version, and `load` without a file
+  lists the jars to pick. `/soulshale` commands that answer later now answer over RCON too.
+- Deleting `soulshale.toml` no longer makes Soulshale treat its own folder as a Spigot server:
+  it writes the default file, and the Nether and the End stay where they are.
+- Windows: `/soulshale config set` and `/soulshale tunnel on` can change `soulshale.toml`
+  again (they failed with "access denied").
+
+## 0.1.0-beta.12
+
+### Server and plugins
+
+- A vanished player (`/soulshale vanish`) gives itself away nowhere in the world any more, in
+  every game mode: mobs ignore it, it triggers no pressure plates, tripwires, sculk or turtle
+  eggs, does not count for sleeping, pushes and picks up nothing, projectiles pass through it,
+  it opens containers silently, and its sounds, death and advancement messages reach only
+  players who see vanished players. `@a`, `@p` and the other selectors of players who do not
+  see it skip it.
+- Backups store only what changed: every backup is still a complete snapshot, but files that did
+  not change since an earlier backup, such as most region files, are stored once
+  (`backup.format = "incremental"`, the new default; `"zip"` keeps one archive per backup).
+  Rotation (`backup.keep`) deletes only data no remaining backup needs.
+- `/soulshale backup restore <backup>` restores a backup at the next start after a
+  confirmation, keeping the current worlds as a backup first; `soulshale backup restore` does
+  it from the command line, in place or into a new folder. `/soulshale backup export` and
+  `soulshale backup export` write a backup as one zip archive.
+- Backups can be copied to S3-compatible storage (AWS S3, MinIO, Backblaze B2, Cloudflare R2) in
+  the background after each backup (`backup.remote`).
+- Built-in lag finder: `/soulshale lag` (also `/soul lag`) measures for a few seconds which
+  chunks, entity types, hoppers, redstone and other blocks, worlds and plugins take the tick
+  time, ranked with milliseconds per tick and share of the tick. A click on a chunk teleports
+  there, every ranking has pages, and nothing is measured while it is not running.
+- Play with friends without port forwarding: `/soulshale tunnel on` connects the server to the
+  default public relay, and friends join the address `/soulshale tunnel` shows (a click copies
+  it). The address stays the same, `/soulshale tunnel name <name>` picks an own one, and
+  `tunnel.relay` points the server at an own relay. Players keep their real addresses for bans
+  and the whitelist; off, nothing runs.
+- The tunnel picks the best relay by itself: when the relay address stands for several relays,
+  the server measures the way to each and how busy it is, connects to the best one with room and
+  moves to the next one when its relay is down or full; `tunnel.relay-pin` keeps it on one relay.
+  `/soulshale tunnel` shows the relay in use, and says clearly when a relay gives generated
+  names only (with a button back to the generated name).
+- A built-in block log to undo griefing, like CoreProtect but without a plugin or database:
+  `/soulshale inspect` shows who changed a block and when, `/soulshale blocklog lookup` searches
+  by player, time, radius, action and block, and `/soulshale rollback` and `restore` undo and
+  redo changes after a preview, without stalling the server. It records blocks players break,
+  place and change, container items, sign texts, explosions, fire, flowing water and lava,
+  pistons and mobs, and keeps entries 30 days. On in every profile but `vanilla` and
+  `technical` (`blocklog.enabled`).
+- Updates and restarts without kicking anyone: on Linux, `/soulshale restart` (`/soul restart`)
+  keeps the players connected (`restart.keep-players`, on by default). The server saves, starts
+  its program again in the same process (a new binary at the same path, or one placed next to
+  it as `<name>.new`) and hands it the connections; the players only see the world reload for a
+  moment. Plugins are disabled and loaded again as in a normal restart. Elsewhere the server
+  exits with `restart.exit-code` as before.
+- Weak hardware no longer caps view distance, chunk work or mobs while the server has time to
+  spare: it only lowers the packet compression level and turns on the overload regulator, which
+  sheds load while ticks are slow and gives it back afterwards. The fixed caps are now a setting
+  for small machines: `performance.hardware.fixed-savings = true` (off by default).
+- Paper and Spigot plugins: the Bukkit layer 0.1.21. Plugins receive many more of the events
+  Paper fires (item pickups, statistics, landing, pose changes, attack cooldown resets,
+  projectile launches, block drops, login checks, the old synchronous chat events and closing
+  the own inventory), almost every remaining Paper API method is implemented, many methods
+  return the same values as on Paper, entities that are gone or read from another thread no
+  longer throw errors, and the player inventory has the body and saddle slots. Iris works:
+  `iris create` is faster than on Paper and no longer hangs the server.
+- A sleeping server: an empty, paused server sleeps after 30 minutes without players and uses
+  almost no memory or CPU; the first player to join wakes it within about a second
+  (`performance.sleep`; plugins keep it awake unless `with-plugins` is set).
+- Install with one line on Linux: `scripts/install.sh` downloads and checks the release,
+  installs it to `/opt/soulshale` with a system user and a systemd service; run it again to
+  update.
+- The server answers the server list right after a start with a new world, before the spawn
+  is ready, and starts faster with plugins.
+
+### Performance and memory
+
+- New chunks generate faster, most of all on ARM (about 6 % on a Raspberry Pi Zero 2 W),
+  with the same terrain as Vanilla.
+- Less memory with one player (Linux) thanks to a tuned memory allocator.
+- Many spread-out players cost less: `performance.spawning.skip-out-of-reach` skips spawn
+  attempts players can never reach (on in the `paper`, `performance` and `crowd` profiles).
+- Creating a world through a plugin stops the other worlds for a much shorter time.
+
+### Gameplay
+
+- Getting off a boat, horse or donkey puts the player where Vanilla does, and players arriving
+  through a Nether portal stand in its middle.
+- Tamed wolves show their full health at once, Endermen spawn in the End again as in Vanilla,
+  the Ender Dragon no longer pushes players away while it sits, and Endermen get angry only
+  after being looked at for a moment, with the eye height of a sneaking player.
+
+### Downloads
+
+- The Linux and macOS archives are now `.tar.xz` instead of `.tar.gz` and much smaller (Linux
+  x86_64 about 24 MB instead of 62 MB, Linux ARM64 14 instead of 38, macOS 11–13 instead of
+  19–20); unpack them with `tar -xf`. The Windows zip is packed a little tighter. The programs
+  inside are the same and just as fast.
+
 ## 0.1.0-beta.11
 
 ### Server and plugins
 
+- A vanished player can no longer be found by players who do not see it: it is missing from
+  `/list`, name suggestions, player names in commands such as `/msg` and `/soulshale ping`, and
+  the locator bar.
+- `/soulshale pregen start` pregenerates the chunks of a square or circle around a position,
+  the spawn or the whole world border, with the radius in blocks or chunks. It shows the chunks
+  and the disk space they will take before `/soulshale pregen confirm` starts it, skips chunks
+  that exist without loading them, and reports chunks per second, time left and disk space used
+  to its starter and the console; `status` has buttons to pause, continue and cancel. Memory
+  stays flat and players do not lag. `pregen.idle` (off by default) pregenerates around the
+  spawn while nobody is online.
 - `/soulshale config` views and changes every setting of `soulshale.toml` in game and in the
   console: browse the sections with each value and where it comes from, `get`, `set`, `reset`
   and `search` keys, with tab completion for keys and values. Changes are written into the file
@@ -26,6 +210,19 @@ version shows its section.
 - `/soulshale` and its commands share one clear, coloured style.
 - `/version` thanks the community that helped build Soulshale.
 - One download for every platform: a zip with the server binaries of all platforms.
+
+### Performance and memory
+
+- The Linux x86-64 builds (release archives and Docker image) use the jemalloc allocator instead
+  of mimalloc: about 15-35 MiB less memory with players online at the same or better tick and
+  chunk generation speed. Its options can be changed with `_RJEM_MALLOC_CONF`.
+- Sleep mode for empty servers (Linux and other Unix systems, on by default): after 30 minutes
+  without players (`performance.sleep.after`, `"disabled"` turns it off) a paused empty server
+  saves everything and shrinks to a small listener of a few MiB in the same process. It still
+  answers the server list, and the first player who joins (or a console command) wakes it in
+  about a second; the login simply waits. RCON, Query, the Bedrock frontend and plugins keep the
+  server awake (`performance.sleep.with-plugins` lets it sleep with plugins). The startup log
+  says whether and when the server sleeps, or why not.
 
 ### Gameplay
 
@@ -47,6 +244,12 @@ version shows its section.
   (off by default), with a warning before the limit is reached.
 - `soulshale-proxy` upgrades without disconnecting players (`proxy upgrade`).
 - `/world` and `/lobby` have a full command tree with tab completion and coloured answers.
+- Proxy admins (`admins` in `proxy.toml`, off by default): they join every personal world
+  without an invite, follow any player with `/world follow <player>` as an unseen spectator,
+  are operators on the Soulshale servers behind the proxy while they play there (not saved in
+  `ops.json`), and their `/soulshale vanish` holds on every server, also set from the proxy
+  console with `vanish <player>` while they are offline. Vanished admins are left out of the
+  proxy's server list, `glist` and player lists too.
 
 ## 0.1.0-beta.10
 

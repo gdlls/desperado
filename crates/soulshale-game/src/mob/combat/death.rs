@@ -446,6 +446,7 @@ pub(super) fn die(
     if let Some(mut e) = ents.store.get_mut(target) {
         e.set_pose(Pose::Dying);
     }
+    crate::gameplay_actions::pose_changed(ents, target, Pose::Dying);
 }
 
 /// `LivingEntity.createWitherRose`: a victim of the wither leaves a wither rose, planted

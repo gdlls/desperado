@@ -75,6 +75,11 @@ pub(crate) fn plan_in(
     let level_dir = dir.join(level_name);
     let wanted = configured(config);
     let error = |e: std::io::Error| StartError::Io(format!("world \"{level_name}\": {e}"));
+    for folder in std::iter::once(&level_dir)
+        .chain(dimension_dirs.iter().filter(|d| !d.starts_with(&level_dir)))
+    {
+        soulshale_storage::files::refuse_links(folder).map_err(error)?;
+    }
     let backup = convert_settings(config, dir, 1).backup;
     if let format::Interrupted::Pending(to) =
         format::finish_interrupted(dir, &level_dir, dimension_dirs, backup.as_deref())
@@ -125,6 +130,7 @@ pub(crate) fn plan_in(
             }
         }
     };
+    format::sync_hint(&level_dir, plan.format).map_err(error)?;
     if plan.format == WorldFormat::Soulshale {
         let stray: usize = dimension_dirs
             .iter()
@@ -138,6 +144,25 @@ pub(crate) fn plan_in(
         }
     }
     Ok(plan)
+}
+
+/// The seed of new world generation settings (`level-seed`, else random). An existing world
+/// without `world_gen_settings.dat` gets them too: say so, Vanilla stays silent (#713).
+pub(crate) fn new_world_seed(level_dir: &Path, level_seed: &str) -> i64 {
+    let seed =
+        crate::world_setup::parse_seed(level_seed).unwrap_or_else(crate::world_setup::random_seed);
+    if level_dir.join("dimensions").is_dir() || level_dir.join("region").is_dir() {
+        log::warn!(
+            "{} is missing, but the world has saved chunks: it gets new world generation \
+             settings with seed {seed}, and new chunks will not match the existing terrain. \
+             Restore the file from a backup, or stop the server, delete it again and set \
+             level-seed in server.properties to the world's old seed.",
+            level_dir
+                .join("data/minecraft/world_gen_settings.dat")
+                .display()
+        );
+    }
+    seed
 }
 
 /// The conversion settings of the configuration.
@@ -184,14 +209,14 @@ pub(crate) fn convert_on_start(
 }
 
 /// What the offline commands need: the configuration, the locked world and the dimensions.
-struct Offline {
-    config: Config,
-    level_name: String,
-    infos: Vec<WorldInfo>,
+pub(crate) struct Offline {
+    pub(crate) config: Config,
+    pub(crate) level_name: String,
+    pub(crate) infos: Vec<WorldInfo>,
     _lock: std::fs::File,
 }
 
-fn open_offline(dir: &Path) -> Result<Offline, StartError> {
+pub(crate) fn open_offline(dir: &Path) -> Result<Offline, StartError> {
     let config = Config::load(dir)?;
     let level_name = config.properties.level_name.clone();
     let level_dir = dir.join(&level_name);

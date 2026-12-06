@@ -67,8 +67,8 @@ fn on_entity(
 ) -> bool {
     let global = env.global;
     let dimension = global.dimensions.name_or_overworld(target.world);
-    if let Some(id) = target.entity {
-        f(&mut env.level.entities, id, env.global, dimension);
+    if let Some((level, id)) = env.target_level(target) {
+        f(&mut level.entities, id, global, dimension);
         return true;
     }
     let Some(global) = env.global.arc() else {
@@ -205,13 +205,16 @@ fn effect_give(
         .as_ref()
         .filter(|e| e.world == env.world)
         .and_then(|e| e.id);
+    let home = env.world;
     let mut tracker = Tracker::<Component>::default();
     for target in &targets {
         if !is_living(target) {
             continue;
         }
-        let changed = match target.entity {
-            Some(id) => add_queued_from(&mut env.level.entities, id, instance.clone(), by),
+        // The source's entity id only holds in its own world.
+        let by = by.filter(|_| target.world == home);
+        let changed = match env.target_level(target) {
+            Some((level, id)) => add_queued_from(&mut level.entities, id, instance.clone(), by),
             // An entity of another world: applied on its world's thread; counted as changed
             // when its kind can be affected.
             None => {
@@ -285,8 +288,8 @@ fn effect_clear(
             continue;
         }
         let only = effect.as_ref().map(|(e, _)| *e);
-        let changed = match target.entity {
-            Some(id) => remove_effects(&mut env.level.entities, id, only),
+        let changed = match env.target_level(target) {
+            Some((level, id)) => remove_effects(&mut level.entities, id, only),
             None => {
                 on_entity(env, target, move |entities, id, _, _| {
                     remove_effects(entities, id, only);

@@ -246,10 +246,33 @@ pub fn tick(
             return;
         }
     }
-    if !survives(level, ents, id) {
+    if !survives(level, ents, id) && physics_break(level, ents, env, id) {
         kill(level, ents, env, cx, id);
         drop_item(level, ents, env, cx, id, None);
     }
+}
+
+/// Whether `id` is a painting or an item frame (Bukkit's `Hanging`).
+fn hanging_kind(ents: &Entities, id: EntityId) -> bool {
+    ents.store.get(id).is_some_and(|e| {
+        matches!(
+            e.kind(),
+            ids::PAINTING | ids::ITEM_FRAME | ids::GLOW_ITEM_FRAME
+        )
+    })
+}
+
+/// `HANGING_BREAK` of a painting or item frame that no longer survives where it hangs: a
+/// block in its place obstructs it, else it lost its support. Whether it may break.
+fn physics_break(level: &Level, ents: &Entities, env: &Env<'_>, id: EntityId) -> bool {
+    if !hanging_kind(ents, id) {
+        return true;
+    }
+    let obstructed = ents.store.get(id).is_some_and(|e| {
+        let p = e.pos();
+        !level.block(BlockPos::containing(p.x, p.y, p.z)).is_air()
+    });
+    crate::mob::combat::hanging_break(ents, env, id, None, obstructed)
 }
 
 /// `ticksSinceLastCheck++ >= 100`, resetting it.
@@ -346,6 +369,7 @@ pub fn hurt(
     cx: &mut MobContext,
     id: EntityId,
     source: &DamageSource,
+    amount: f32,
 ) -> bool {
     if cx.discarded.contains(&id) {
         return false;
@@ -372,9 +396,9 @@ pub fn hurt(
         return false;
     }
     if kind == 0 {
-        return hanging::hurt_frame(level, ents, env, cx, id, source);
+        return hanging::hurt_frame(level, ents, env, cx, id, source, amount);
     }
-    hurt_attached(level, ents, env, cx, id, source)
+    hurt_attached(level, ents, env, cx, id, source, amount)
 }
 
 /// `BlockAttachedEntity.hurtServer`.
@@ -385,6 +409,7 @@ pub(crate) fn hurt_attached(
     cx: &mut MobContext,
     id: EntityId,
     source: &DamageSource,
+    amount: f32,
 ) -> bool {
     let Some(d) = ents.decor(id) else {
         return false;
@@ -394,6 +419,13 @@ pub(crate) fn hurt_attached(
     }
     let mob_cause = source.cause.is_some_and(|c| ents.mob(c).is_some());
     if mob_cause && !env.rules.bool(crate::survival::rules::Rule::MOB_GRIEFING) {
+        return false;
+    }
+    // Bukkit's `EntityDamageEvent`, then `HangingBreakByEntityEvent` of paintings and frames.
+    if crate::mob::combat::plugin_damage(Some(level), ents, env, id, source, amount).is_none()
+        || (hanging_kind(ents, id)
+            && !crate::mob::combat::hanging_break(ents, env, id, Some(source), false))
+    {
         return false;
     }
     kill(level, ents, env, cx, id);
@@ -442,7 +474,7 @@ pub fn attack(
             }
             let source =
                 crate::mob::combat::entity_source(ents, env.types.player_attack, player, player);
-            hurt(level, ents, env, cx, id, &source);
+            hurt(level, ents, env, cx, id, &source, 0.0);
             true
         }
         _ => true,

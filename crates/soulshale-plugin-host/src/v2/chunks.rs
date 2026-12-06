@@ -56,6 +56,69 @@ impl ChunksHost for crate::v2::HostCall<'_> {
             .request_chunk(self.inner, self.plugin, world, (x, z), generate, spec)
             .map_err(crate::v2::Error::from)
     }
+
+    fn capture_queued(
+        &self,
+        world: WorldHandle,
+        chunks: &[i64],
+        out: &mut [u64],
+    ) -> crate::v2::Result<()> {
+        use crate::v2::Error;
+        if chunks.len() > chunk_limits::MAX_CAPTURE_BATCH as usize {
+            return Err(Error::new(
+                soulshale_abi::v2::status::LIMIT,
+                "too many chunks for one capture batch",
+            ));
+        }
+        if out.len() != chunks.len() {
+            return Err(Error::invalid("a capture batch needs one handle per chunk"));
+        }
+        if chunks.is_empty() {
+            return Ok(());
+        }
+        let positions = chunks.to_vec();
+        let handles = crate::v1::batch::run_on_owner(
+            self.plugin.abi_id,
+            std::ptr::null_mut(),
+            world.index,
+            move |w| {
+                if !w.owns(&crate::v2::Subject::World(world)) {
+                    return Err(Error::not_found("the world handle is stale"));
+                }
+                let mut handles = Vec::with_capacity(positions.len());
+                for &packed in &positions {
+                    let (x, z) = unpack(packed);
+                    match crate::v2::ChunksRead::capture(&*w, world, x, z) {
+                        Ok(handle) => handles.push(handle),
+                        Err(e) => {
+                            for handle in handles {
+                                drop(take_capture(handle));
+                            }
+                            return Err(e);
+                        }
+                    }
+                }
+                Ok(handles)
+            },
+        )?;
+        out.copy_from_slice(&handles);
+        Ok(())
+    }
+
+    fn release_capture(&self, capture: u64) -> crate::v2::Result<()> {
+        drop(take_capture(capture));
+        Ok(())
+    }
+}
+
+/// A chunk position packed as Vanilla's `ChunkPos.toLong`: x in the low 32 bits, z in the
+/// high ones.
+#[allow(
+    clippy::cast_possible_truncation,
+    reason = "each half of the packed value is one coordinate"
+)]
+const fn unpack(packed: i64) -> (i32, i32) {
+    (packed as i32, (packed >> 32) as i32)
 }
 
 /// Runs a batch call on the world's owner from a plugin thread, waiting for it.

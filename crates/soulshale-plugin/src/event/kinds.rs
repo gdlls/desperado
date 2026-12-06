@@ -514,6 +514,53 @@ impl EventKind for UnknownCommand {
     type Event<'a> = UnknownCommandEvent<'a>;
 }
 
+///  Since 2.10. A player who authenticated is about to log in, before the server's
+///  own checks (Bukkit's `AsyncPlayerPreLoginEvent`;
+///  `LoginEvent`, `reason` `ALLOWED`). Runs on a login
+///  thread, not on an owner: handlers may wait (a database, a lookup) and touch no
+///  world. Cancellable: the player is refused with `message_out`, for good.
+#[derive(Debug)]
+pub enum PlayerPreLogin {}
+
+impl EventKind for PlayerPreLogin {
+    const KIND: u32 = abi::events::event::PLAYER_PRE_LOGIN;
+    type Event<'a> = LoginEvent<'a>;
+}
+
+///  Since 2.13. A player's voice chat connection is up: the built-in voice chat
+///  (`voice.enabled`, Simple Voice Chat clients) authenticated it
+///  (`VoiceEvent`). Runs on the voice thread, not on an
+///  owner: touch no world, keep it short.
+#[derive(Debug)]
+pub enum VoiceConnected {}
+
+impl EventKind for VoiceConnected {
+    const KIND: u32 = abi::events::event::VOICE_CONNECTED;
+    type Event<'a> = VoiceEvent<'a>;
+}
+
+///  Since 2.13. A player's voice chat connection is gone: timeout, leave or quit
+///  (`VoiceEvent`). Runs on the voice thread.
+#[derive(Debug)]
+pub enum VoiceDisconnected {}
+
+impl EventKind for VoiceDisconnected {
+    const KIND: u32 = abi::events::event::VOICE_DISCONNECTED;
+    type Event<'a> = VoiceEvent<'a>;
+}
+
+///  Since 2.13. A player speaks into the voice chat, per audio frame (about 50 a
+///  second) (`VoiceEvent`); cancellable: the frame
+///  is dropped (muting). Runs on the voice thread; only fired while a handler is
+///  subscribed.
+#[derive(Debug)]
+pub enum VoiceSpeak {}
+
+impl EventKind for VoiceSpeak {
+    const KIND: u32 = abi::events::event::VOICE_SPEAK;
+    type Event<'a> = VoiceEvent<'a>;
+}
+
 ///  An entity is about to take damage (`EntityDamageEvent`); cancellable.
 #[derive(Debug)]
 pub enum EntityDamage {}

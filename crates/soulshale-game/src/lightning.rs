@@ -218,7 +218,7 @@ pub fn find_target_around(level: &mut Level, column: BlockPos) -> BlockPos {
 /// the top block of its column (`WORLD_SURFACE`). A rod can only pass that test on top of its
 /// column, so the columns' tops of the loaded chunks are searched; ties go to the first in
 /// Vanilla's chunk order (`ChunkPos.rangeClosed`: x fastest).
-fn find_lightning_rod(level: &Level, center: BlockPos) -> Option<BlockPos> {
+pub fn find_lightning_rod(level: &Level, center: BlockPos) -> Option<BlockPos> {
     let chunk_radius = ROD_RADIUS.div_euclid(16) + 1;
     let c = center.chunk();
     let mut best: Option<(i64, BlockPos)> = None;

@@ -470,9 +470,7 @@ pub fn ambient_sound_at(t: &mut Tick<'_, '_>) -> &'static str {
         let ents = &*t.ents;
         let mut near = false;
         ents.store.for_each_in(&area, true, |id| {
-            near |= ents
-                .player(id)
-                .is_some_and(|p| p.game_mode != soulshale_config::GameMode::Spectator);
+            near |= ents.player(id).is_some_and(|p| !p.unseen());
         });
         if !near {
             return "minecraft:entity.fox.screech";
@@ -766,12 +764,7 @@ fn alertable(t: &Tick<'_, '_>) -> bool {
             }
             found = !e.flags().contains(EntityFlags::CROUCHING);
         } else if let Some(pd) = ents.player(id) {
-            if pd.survival.is_dead_or_dying()
-                || matches!(
-                    pd.game_mode,
-                    soulshale_config::GameMode::Creative | soulshale_config::GameMode::Spectator
-                )
-            {
+            if pd.survival.is_dead_or_dying() || pd.unseen_or_creative() {
                 return;
             }
             let uuid = e.uuid();

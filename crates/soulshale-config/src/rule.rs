@@ -169,6 +169,16 @@ impl RuleInfo {
         }
     }
 
+    /// An error about a value of this rule as it may appear in a log: without the value for a
+    /// secret rule (the messages name the value they reject).
+    pub fn redact_error(&self, error: String) -> String {
+        if self.secret {
+            "the value (<redacted>) is not valid for this rule".to_owned()
+        } else {
+            error
+        }
+    }
+
     /// Checks a value against the rule's range.
     pub fn check_range(&self, value: Option<f64>) -> Result<(), String> {
         match (self.range, value) {
@@ -518,6 +528,36 @@ impl RuleValue for WorldFormat {
     }
 }
 
+/// How backups are stored (`backup.format`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
+pub enum BackupFormat {
+    /// A manifest per backup; unchanged files are stored once for all backups.
+    #[default]
+    Incremental,
+    /// A zip archive per backup with every file.
+    Zip,
+}
+
+impl RuleValue for BackupFormat {
+    const SHAPE: ValueShape = ValueShape::one_of(&["incremental", "zip"]);
+    fn from_toml(value: &toml::Value) -> Result<Self, String> {
+        match value.as_str().map(str::trim) {
+            Some(s) if s.eq_ignore_ascii_case("incremental") => Ok(BackupFormat::Incremental),
+            Some(s) if s.eq_ignore_ascii_case("zip") => Ok(BackupFormat::Zip),
+            _ => Err(format!(
+                "expected \"incremental\" or \"zip\", found {value}"
+            )),
+        }
+    }
+    fn to_toml(&self) -> toml::Value {
+        let name = match self {
+            BackupFormat::Incremental => "incremental",
+            BackupFormat::Zip => "zip",
+        };
+        toml::Value::String(name.to_owned())
+    }
+}
+
 /// How the built-in generator computes new chunks (`generation.engine`). Room for a faster
 /// engine that is not bit-exact; only Vanilla's exact one exists so far.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
@@ -832,16 +872,35 @@ macro_rules! rules {
 
         $(
             $(#[doc = $gdoc])*
-            #[derive(Clone, Debug, PartialEq)]
+            #[derive(Clone, PartialEq)]
             $vis struct $gty {
                 $(
                     $(#[doc = $doc])*
                     pub $field: $ty,
                 )*
             }
+
+            /// The values of secret rules show as `<redacted>`.
+            impl ::core::fmt::Debug for $gty {
+                fn fmt(&self, f: &mut ::core::fmt::Formatter<'_>) -> ::core::fmt::Result {
+                    let mut s = f.debug_struct(stringify!($gty));
+                    $(
+                        if $crate::__rules_pick!($($secret)? ; false) {
+                            s.field(stringify!($field), &"<redacted>");
+                        } else {
+                            s.field(stringify!($field), &self.$field);
+                        }
+                    )*
+                    s.finish()
+                }
+            }
         )*
 
         impl $crate::RuleSet for $name {
+            #[allow(
+                clippy::large_stack_arrays,
+                reason = "a constant table in static memory, never on the stack"
+            )]
             const RULES: &'static [$crate::RuleInfo] = &[
                 $($(
                     $crate::RuleInfo {
@@ -893,8 +952,11 @@ macro_rules! rules {
                 let mut index = 0;
                 $($(
                     if key == Self::RULES[index].key {
-                        let parsed: $ty = $crate::RuleValue::from_toml(value)?;
-                        Self::RULES[index].check_range($crate::RuleValue::numeric(&parsed))?;
+                        let rule = &Self::RULES[index];
+                        let parsed: $ty = $crate::RuleValue::from_toml(value)
+                            .map_err(|e| rule.redact_error(e))?;
+                        rule.check_range($crate::RuleValue::numeric(&parsed))
+                            .map_err(|e| rule.redact_error(e))?;
                         self.$group.$field = parsed;
                         return Ok(true);
                     }

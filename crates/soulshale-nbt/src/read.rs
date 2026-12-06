@@ -10,6 +10,8 @@ use crate::{Compound, Error, List, Result, Tag, TagType, mutf8};
 pub const NETWORK_QUOTA: u64 = 2_097_152;
 /// Vanilla's quota for uncompressed files: 100 MiB.
 pub const FILE_QUOTA: u64 = 104_857_600;
+/// The most a record is charged per input byte (a list of empty compounds: 52 per byte).
+pub const RECORD_CHARGE_PER_BYTE: u64 = 64;
 /// Vanilla's maximum nesting depth.
 pub const MAX_DEPTH: u32 = 512;
 
@@ -41,6 +43,19 @@ impl Budget {
     /// The file default: 100 MiB, depth 512.
     pub const fn file() -> Self {
         Self::new(FILE_QUOTA, MAX_DEPTH)
+    }
+
+    /// The budget of a record the server wrote itself (a chunk, entities or player record of
+    /// `len` uncompressed bytes): depth 512 and a quota no record of that length can exceed, at
+    /// least the file quota. Every charged element takes at least one input byte and is
+    /// charged at most [`RECORD_CHARGE_PER_BYTE`] per byte, so whatever the server writes it
+    /// reads back, while allocations stay proportional to the input. Vanilla reads these
+    /// records without a quota.
+    pub fn record(len: usize) -> Self {
+        let scaled = u64::try_from(len)
+            .unwrap_or(u64::MAX)
+            .saturating_mul(RECORD_CHARGE_PER_BYTE);
+        Self::new(scaled.max(FILE_QUOTA), MAX_DEPTH)
     }
 
     /// Estimated bytes charged so far.

@@ -56,11 +56,12 @@ pub(crate) fn item(
     let mut selected = 0usize;
     let mut tracker = Tracker::<Component>::default();
     for target in &targets {
-        let Some(id) = target.entity else {
+        let display = target.display(env.global);
+        let Some((level, id)) = env.target_level(target) else {
             continue;
         };
         provider.index = 0;
-        let entities = &mut env.level.entities;
+        let entities = &mut level.entities;
         let here: Vec<EntitySlot> = slots
             .iter()
             .filter_map(|&i| entity_slot(entities, id, i))
@@ -78,7 +79,7 @@ pub(crate) fn item(
         if changed > 0 {
             sync_inventory(entities, id);
         }
-        tracker.track(&target.display(env.global), changed);
+        tracker.track(&display, changed);
     }
     if selected == 0 {
         return Err(error(
@@ -302,10 +303,13 @@ pub(crate) fn enchant(
             }
             continue;
         }
-        // Only players of this world hold items.
-        let entities = &mut env.level.entities;
-        let Some(player) = target.entity.and_then(|id| entities.player_mut(id)) else {
-            if single && target.entity.is_some() {
+        // Only players of the worlds at hand hold items.
+        let Some((world, player_id)) = env.target_level(target) else {
+            continue;
+        };
+        let entities = &mut world.entities;
+        let Some(player) = entities.player_mut(player_id) else {
+            if single {
                 return Err(error(
                     "commands.enchant.failed.itemless",
                     vec![ErrArg::Str(display.plain())],
@@ -360,9 +364,7 @@ pub(crate) fn enchant(
             }
             stack.set_component(component, bytes.into());
         }
-        if let Some(id) = target.entity {
-            sync_inventory(entities, id);
-        }
+        sync_inventory(entities, player_id);
         tracker.track(&display, 1);
     }
     let description = info

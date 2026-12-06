@@ -258,8 +258,8 @@ impl VwrFile {
         Ok(Some(region))
     }
 
-    /// Rebuilds the free space from the entries; checks that records lie inside the file and
-    /// do not overlap.
+    /// Rebuilds the free space from the entries; checks that records lie inside the file, do
+    /// not overlap and are not larger than a record may be.
     fn rebuild_free(&mut self, length: u64) -> io::Result<()> {
         let mut used: Vec<(u64, u64, u64)> = self
             .entries
@@ -271,6 +271,10 @@ impl VwrFile {
         let mut at = DATA_START;
         self.free.clear();
         for (start, space, len) in used {
+            // The writer never stores more than a record may hold.
+            if len > MAX_DECOMPRESSED as u64 {
+                return Err(invalid(format!("{}: record of {len} bytes", self.name)));
+            }
             if start < at || start % ALIGN != 0 || start + len > length {
                 return Err(invalid(format!("{}: overlapping records", self.name)));
             }

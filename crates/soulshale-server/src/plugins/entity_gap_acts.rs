@@ -97,7 +97,7 @@ pub(super) fn act(
 
 /// Runs `f` with the world's entities lent to a survival environment; `INVALID_ARGUMENT` when
 /// it returns false.
-fn in_world(
+pub(super) fn in_world(
     w: &mut PluginWorld<'_>,
     entity: u128,
     f: impl FnOnce(

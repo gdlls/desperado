@@ -460,6 +460,26 @@ fn select_in_range(
             }
         }
     }
+    #[cfg(target_arch = "aarch64")]
+    {
+        use std::arch::aarch64::{
+            vandq_u32, vbslq_f32, vcgeq_f32, vcltq_f32, vdupq_n_f32, vld1q_f32, vst1q_f32,
+        };
+        // SAFETY: NEON is part of every aarch64 target; every access covers `i..i + 4` with
+        // `i + 4 <= len`, the length of all three slices.
+        unsafe {
+            let (min, max) = (vdupq_n_f32(min_inclusive), vdupq_n_f32(max_exclusive));
+            while i + 4 <= len {
+                let x = vld1q_f32(input.as_ptr().add(i));
+                // All ones where `x >= min && x < max` (false for NaN, as the scalar test).
+                let keep = vandq_u32(vcgeq_f32(x, min), vcltq_f32(x, max));
+                let kept = vld1q_f32(out.as_ptr().add(i));
+                let taken = vld1q_f32(other.as_ptr().add(i));
+                vst1q_f32(out.as_mut_ptr().add(i), vbslq_f32(keep, kept, taken));
+                i += 4;
+            }
+        }
+    }
     for i in i..len {
         if !in_range(input[i], min_inclusive, max_exclusive) {
             out[i] = other[i];

@@ -58,7 +58,7 @@ fn count(arg: i64) -> Result<i64> {
 
 /// Runs the action of `spec` on the mob `entity`.
 pub(super) fn act(w: &mut impl MobAccess, entity: u128, spec: &ActionSpec) -> Result<Value> {
-    if (spec.size as usize) < size_of::<ActionSpec>() {
+    if (spec.size as usize) < std::mem::offset_of!(ActionSpec, data) {
         return Err(status::INVALID_ARGUMENT);
     }
     let spec = *spec;

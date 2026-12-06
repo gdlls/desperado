@@ -2,7 +2,7 @@
 //! `ServerPlayer.broadcastToPlayer` reads of them.
 
 use soulshale_config::GameMode;
-use soulshale_world::entity::EntityFlags;
+use soulshale_world::entity::{EntityFlags, EntityId};
 use soulshale_world::tracking::Viewer;
 
 use super::ServerWorld;
@@ -68,5 +68,46 @@ impl ServerWorld {
             return Some(true);
         }
         None
+    }
+}
+
+impl ServerWorld {
+    /// The players `entity` is shown to now: those of the last tracker update, or for an
+    /// entity added since (`ChunkMap.addEntity` pairs it with the players at once) the players
+    /// within its tracking range whose view holds its chunk.
+    pub(crate) fn viewers_now(&self, entity: EntityId) -> Vec<EntityId> {
+        if self.tracker.tracks(entity) {
+            return self.tracker.seen_by(entity).to_vec();
+        }
+        let ents = &self.level.entities;
+        let Some(e) = ents.store.get(entity) else {
+            return Vec::new();
+        };
+        let range = f64::from(self.tracker.range(e.kind()));
+        if range <= 0.0 || e.flags().contains(EntityFlags::HIDDEN_BY_DEFAULT) {
+            return Vec::new();
+        }
+        let pos = e.pos();
+        #[allow(clippy::cast_possible_truncation, reason = "block coordinates")]
+        let chunk =
+            soulshale_base::ChunkPos::new((pos.x.floor() as i32) >> 4, (pos.z.floor() as i32) >> 4);
+        ents.players
+            .iter()
+            .filter(|&(id, player)| {
+                let view = Viewer {
+                    entity: id,
+                    view_center: player.chunk_view.center,
+                    view_distance: player.chunk_view.view_distance,
+                    sent_radius: 0,
+                };
+                id != entity
+                    && view.sees_chunk(chunk)
+                    && ents.store.get(id).is_some_and(|p| {
+                        let (dx, dz) = (p.pos().x - pos.x, p.pos().z - pos.z);
+                        dx * dx + dz * dz <= range * range
+                    })
+            })
+            .map(|(id, _)| id)
+            .collect()
     }
 }

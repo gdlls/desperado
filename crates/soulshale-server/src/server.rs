@@ -190,11 +190,6 @@ fn put<T>(slots: &mut Vec<Option<T>>, id: WorldId, value: T) {
     slots[id.index()] = Some(value);
 }
 
-struct WorldThread {
-    sender: Sender<WorldMsg>,
-    handle: JoinHandle<()>,
-}
-
 /// Configures and starts a server. Slots are filled here before startup; whatever is not
 /// filled gets the built-in implementation.
 #[derive(Debug)]
@@ -216,6 +211,12 @@ pub struct ServerBuilder {
     wrap_generator: Option<GeneratorWrap>,
     memory_release: Option<fn()>,
     thread_memory_release: Option<fn()>,
+    /// [`ServerBuilder::sleep`].
+    sleep: bool,
+    /// [`ServerBuilder::inherit`].
+    inherited: Option<soulshale_net::Inherited>,
+    /// [`ServerBuilder::adopt`].
+    handed: Option<soulshale_net::handover::Package>,
 }
 
 /// A wrapper around the provider that fills the `chunk-generator` slot.
@@ -246,6 +247,9 @@ impl ServerBuilder {
             wrap_generator: None,
             memory_release: None,
             thread_memory_release: None,
+            sleep: false,
+            inherited: None,
+            handed: None,
             version: format!(
                 "Soulshale {} (Minecraft {})",
                 env!("CARGO_PKG_VERSION"),
@@ -269,6 +273,21 @@ impl ServerBuilder {
         self
     }
 
+    /// Lets the server sleep (`performance.sleep`): [`Server::run_or_sleep`] then ends with
+    /// [`Ended::Sleep`] once the paused empty server is due, and the caller keeps the listener
+    /// until a player logs in. The server binary sets it.
+    pub fn sleep(&mut self, on: bool) -> &mut Self {
+        self.sleep = on;
+        self
+    }
+
+    /// The listening socket (and the connection that woke the server) of a server that slept
+    /// in this process, taken over instead of binding.
+    pub fn inherit(&mut self, inherited: soulshale_net::Inherited) -> &mut Self {
+        self.inherited = Some(inherited);
+        self
+    }
+
     /// The version shown in the startup log (default: `Soulshale <version> (Minecraft <id>)`);
     /// the server binary adds its commit.
     pub fn version(&mut self, version: impl Into<String>) -> &mut Self {
@@ -287,6 +306,13 @@ impl ServerBuilder {
     /// extract the pack wins (the parity harness runs a server per scenario).
     pub fn cache_dir(&mut self, cache: impl Into<PathBuf>) -> &mut Self {
         self.cache = Some(cache.into());
+        self
+    }
+
+    /// The listening socket and players a previous server process handed over
+    /// ([`soulshale_net::handover::Package::inherited`]).
+    pub fn adopt(&mut self, package: soulshale_net::handover::Package) -> &mut Self {
+        self.handed = Some(package);
         self
     }
 
@@ -341,6 +367,7 @@ impl ServerBuilder {
 
     /// Loads the configuration, starts the threads and creates the worlds.
     pub fn start(self) -> Result<Server, StartError> {
+        crash::install_hook();
         let started = Instant::now();
         let mut phases = crate::startup::StartupPhases::new();
         log::info!("Starting {}", self.version);
@@ -375,8 +402,13 @@ impl ServerBuilder {
         }
         phases.lap("config");
 
-        // Plugins load first: they register commands, events and slot providers.
-        let plugins = crate::plugins::load(&dir, &cache, &config, &self.vanilla_pack);
+        // Plugins load first: they register commands, events and slot providers. The Vanilla
+        // data pack (downloaded and unpacked on the first start) is prepared meanwhile, once
+        // the Bukkit layer and its Java runtime are installed.
+        let (plugins, vanilla) =
+            crate::plugins::load(&dir, &cache, &config, &self.vanilla_pack, || {
+                crate::net::VanillaRoot::start(&self.vanilla_pack, &cache)
+            });
         phases.lap("plugins");
         let parallel = config.server.tick.parallel_dimensions;
         // One worker per core at a lower OS priority: the tick threads take a core whenever they
@@ -423,7 +455,7 @@ impl ServerBuilder {
 
         let level_name = config.properties.level_name.clone();
         let level_dir = dir.join(&level_name);
-        let session_lock = lock_world(&level_dir)?;
+        let session_lock = backup::lock_and_restore(&dir, &level_dir, &config)?;
         let layout = crate::world_format::layout(&config);
         let writer = FileWriter::start().map_err(|e| StartError::io(&level_dir, e))?;
         let player_store = PlayerDataStore::new(&level_dir).with_writer(writer.clone());
@@ -439,7 +471,7 @@ impl ServerBuilder {
             &dir,
             &cache,
             &level_dir,
-            &self.vanilla_pack,
+            (&self.vanilla_pack, vanilla),
             &player_store,
             &mut phases,
         )?;
@@ -589,6 +621,7 @@ impl ServerBuilder {
             let created = Arc::clone(&terrains);
             let extra = Arc::clone(&extra_gens);
             let templates = Arc::clone(&templates);
+            let config = Arc::new(config.clone());
             move || -> Box<dyn ChunkGeneratorProvider> {
                 Box::new(crate::world_setup::BuiltInGenerators {
                     packs,
@@ -596,6 +629,7 @@ impl ServerBuilder {
                     created,
                     extra: Arc::clone(&extra),
                     templates: Arc::clone(&templates),
+                    config: Arc::clone(&config),
                 })
             }
         };
@@ -682,6 +716,7 @@ impl ServerBuilder {
             ),
             handle: std::sync::OnceLock::new(),
             connections: std::sync::OnceLock::new(),
+            voice: std::sync::OnceLock::new(),
             bedrock: std::sync::OnceLock::new(),
             commands: std::sync::RwLock::new(Arc::new(commands)),
             online_mode: config.properties.online_mode,
@@ -753,6 +788,48 @@ impl ServerBuilder {
         let (sender, receiver) = mpsc::channel();
         phases.lap("watchdog state");
 
+        // The port opens before the worlds are built and a new world searches its spawn: the
+        // server list answers at once, and a client that connects meanwhile waits in the login
+        // until the first tick, which runs after the spawn is ready, the plugins are enabled and
+        // queued commands and `#minecraft:load` wait, all in the order of a start without it.
+        let net = NetState::start(
+            &config,
+            &dir,
+            prepared.configuration,
+            (self.network, self.inherited),
+            global.chat.enforce_secure,
+            Arc::clone(&global.language),
+            Arc::clone(global.plugins.packet_tap()),
+            match config.server.threads.network {
+                0 => budget.limits().default_network_threads(),
+                n => usize::from(n),
+            },
+            budget.thread_release().is_some().then(|| {
+                let budget = Arc::clone(&budget);
+                soulshale_net::IdleHook(Arc::new(move || budget.release_thread_memory()))
+            }),
+            self.handed,
+        )?;
+        let _ = global.connections.set(net.network.connections());
+        if budget.thread_release().is_some() {
+            budget.add_idle_waker(net.network.idle_waker());
+        }
+        if !config.properties.online_mode {
+            log::warn!("**** SERVER IS RUNNING IN OFFLINE/INSECURE MODE!");
+        }
+        if let Some((frontend, _)) = &net.bedrock {
+            let forms = frontend.forms();
+            forms.set_handler(Arc::new(crate::plugins::BedrockForms(Arc::downgrade(
+                &global,
+            ))));
+            let _ = global.bedrock.set(forms);
+        }
+        let wake = sender.clone();
+        net.network.set_arrival_waker(Box::new(move || {
+            let _ = wake.send(ServerMsg::Arrivals);
+        }));
+        phases.lap("network");
+
         log::info!("Preparing level \"{level_name}\"");
         let factory = crate::worlds::WorldFactory {
             trees: {
@@ -793,7 +870,7 @@ impl ServerBuilder {
                 .and_then(|name| crate::generator_choice::bukkit_yml(&dir, &name));
             let (generator, store) = crate::generator_choice::resolve(
                 dimension,
-                global.level.generator(dimension),
+                crate::generator_choice::stored(&global.level, &level_dir, dimension),
                 crate::generator_choice::configured(&generation, None, bukkit.as_deref()),
                 !spawn_known,
                 generation.switch,
@@ -805,7 +882,7 @@ impl ServerBuilder {
             }
             let place = crate::worlds::WorldPlace {
                 dir: layout.dimension_dir(&dir, &level_name, dimension),
-                seed,
+                seed: world_gen.seed_of(dimension),
                 format: world_format,
                 upgrades: Arc::clone(&upgrades),
                 world_gen: &world_gen,
@@ -821,10 +898,10 @@ impl ServerBuilder {
             global.level.save_level_dat();
         }
         if !spawn_known {
-            initial_spawn(&mut worlds, &global, world_gen.flat_spawn_height());
+            startup::initial_spawn(&mut worlds, &global, world_gen.flat_spawn_height());
         }
         phases.lap("initial spawn");
-        prepare_levels(&mut worlds);
+        startup::prepare_dimensions(&mut worlds, &global);
         phases.lap("prepare levels");
         let mut owned = if parallel {
             log::info!("Dimensions tick in parallel");
@@ -842,45 +919,14 @@ impl ServerBuilder {
         let worlds = owned;
         phases.lap("attach worlds");
 
-        let net = NetState::start(
-            &config,
-            &dir,
-            prepared.configuration,
-            self.network,
-            global.chat.enforce_secure,
-            Arc::clone(&global.language),
-            Arc::clone(global.plugins.packet_tap()),
-            match config.server.threads.network {
-                0 => budget.limits().default_network_threads(),
-                n => usize::from(n),
-            },
-            budget.thread_release().is_some().then(|| {
-                let budget = Arc::clone(&budget);
-                soulshale_net::IdleHook(Arc::new(move || budget.release_thread_memory()))
-            }),
-        )?;
-        let _ = global.connections.set(net.network.connections());
-        if budget.thread_release().is_some() {
-            budget.add_idle_waker(net.network.idle_waker());
-        }
-        if !config.properties.online_mode {
-            log::warn!("**** SERVER IS RUNNING IN OFFLINE/INSECURE MODE!");
-        }
-        if let Some((frontend, _)) = &net.bedrock {
-            let forms = frontend.forms();
-            forms.set_handler(Arc::new(crate::plugins::BedrockForms(Arc::downgrade(
-                &global,
-            ))));
-            let _ = global.bedrock.set(forms);
-        }
-        let wake = sender.clone();
-        net.network.set_arrival_waker(Box::new(move || {
-            let _ = wake.send(ServerMsg::Arrivals);
-        }));
-        phases.lap("network");
-
-        let watchdog = Watchdog::start(Arc::clone(&watch), clock, config.properties.max_tick_time)
-            .map_err(|e| StartError::io(&dir, e))?;
+        let watchdog = Watchdog::start(
+            Arc::clone(&watch),
+            clock,
+            config.properties.max_tick_time,
+            crash::emergency_save(Arc::clone(&routes), Arc::clone(&global)),
+            crash::EMERGENCY_SAVE_TIME,
+        )
+        .map_err(|e| StartError::io(&dir, e))?;
 
         let mut server = Server {
             dir,
@@ -899,6 +945,7 @@ impl ServerBuilder {
             empty_ticks: 0,
             memory_settle_ticks: 0,
             generators_released: true,
+            sleep: idle::Sleep::new(self.sleep && self.network),
             last_join_hint: None,
             warmed_up: false,
             ticks_until_autosave: 0,
@@ -906,6 +953,7 @@ impl ServerBuilder {
             last_tick_nanos: 0,
             tick_log: open_tick_log(),
             running: true,
+            crashed: None,
             heartbeat,
             watch,
             watchdog: Some(watchdog),
@@ -915,6 +963,7 @@ impl ServerBuilder {
             plugin_reload: None,
             dupe_waiting: Vec::new(),
             joins_this_tick: 0,
+            pre_logins: None,
             layout,
             player_store,
             factory,
@@ -926,24 +975,19 @@ impl ServerBuilder {
             io,
             _session_lock: session_lock,
         };
-        server.next_backup = server.backup_due_after();
+        server.init_backups();
         server.ticks_until_autosave = server.autosave_interval();
         let _ = server.global.handle.set(server.handle());
         if let Some(net) = &server.net {
             crate::admin::start_rcon(&server.config, &net.network, server.handle());
             crate::admin::start_query(&server.config, &net.network, Arc::clone(&net.query));
         }
-        for world in &server.config.extra_worlds.clone() {
-            let opened = crate::worlds::WorldSpec::from_config(world)
-                .and_then(|spec| server.open_world(&spec, true).map_err(|e| e.to_string()));
-            if let Err(e) = opened {
-                log::error!("Cannot load the extra world {:?}: {e}", world.name);
-            }
-        }
+        server.open_extra_worlds();
         let global = Arc::clone(&server.global);
         global
             .plugins
             .enable_all(&mut lent::LentWorlds::new(&mut server));
+        crate::voice::start(&server.config, &global);
         phases.lap("extra worlds, plugins");
         let bots = server.config.server.debug.test_bots;
         if bots > 0
@@ -986,96 +1030,6 @@ pub(crate) fn lock_world(level_dir: &Path) -> Result<File, StartError> {
     Ok(file)
 }
 
-fn spawn_world_thread(
-    mut world: ServerWorld,
-    compute: &Compute,
-    budget: &Arc<Budget>,
-    global: &Arc<Global>,
-    server: Sender<ServerMsg>,
-    heartbeat: Arc<Heartbeat>,
-) -> Result<WorldThread, StartError> {
-    let (sender, receiver) = mpsc::channel::<WorldMsg>();
-    let wake = sender.clone();
-    world.set_chunk_waker(Arc::new(move || {
-        let _ = wake.send(WorldMsg::Task(Box::new(ServerWorld::pump_chunks)));
-    }));
-    // A paused world gets no ticks: a no-op task lets its thread hand back memory.
-    let idle = sender.clone();
-    budget.add_idle_waker(Box::new(move || {
-        let _ = idle.send(WorldMsg::Task(Box::new(|_| {})));
-    }));
-    let name = format!("World {}", world.dimension());
-    let id = world.id();
-    let thread_compute = compute.clone();
-    let global = Arc::clone(global);
-    let budget = Arc::clone(budget);
-    let body = move || {
-        let result = panic::catch_unwind(AssertUnwindSafe(|| {
-            world_loop(
-                &mut world,
-                &receiver,
-                &server,
-                &thread_compute,
-                &budget,
-                &global,
-                &heartbeat,
-            );
-        }));
-        if result.is_err() {
-            let _ = server.send(ServerMsg::WorldCrashed(id));
-        }
-    };
-    let handle = compute
-        .scheduler()
-        .spawn_thread(name, Box::new(body))
-        .map_err(|e| StartError::Io(format!("cannot start a world thread: {e}")))?;
-    Ok(WorldThread { sender, handle })
-}
-
-/// The loop of a world thread: ticks on command and runs the world's tasks in between.
-fn world_loop(
-    world: &mut ServerWorld,
-    receiver: &Receiver<WorldMsg>,
-    server: &Sender<ServerMsg>,
-    compute: &Compute,
-    budget: &Budget,
-    global: &Global,
-    heartbeat: &Heartbeat,
-) {
-    for msg in receiver {
-        heartbeat.enter(&global.clock);
-        match msg {
-            WorldMsg::Tick {
-                tick,
-                runs_normally,
-                deadline,
-            } => {
-                let mut outbox = Vec::new();
-                let mut ctx = TickContext::new(
-                    world.id(),
-                    tick,
-                    runs_normally,
-                    deadline,
-                    compute,
-                    global,
-                    &mut outbox,
-                );
-                world.tick(&mut ctx);
-                let _ = server.send(ServerMsg::WorldTicked(world.id(), outbox));
-            }
-            WorldMsg::Task(task) => task(world),
-            WorldMsg::Lend(reply) => lent::lend(world, reply, || heartbeat.leave()),
-            WorldMsg::Stop { save } => {
-                world.stop(global, save);
-                heartbeat.leave();
-                return;
-            }
-        }
-        heartbeat.leave();
-        budget.release_thread_memory();
-    }
-}
-
 /// A handle to a running server, usable from any thread (console, network, signals).
 #[derive(Clone)]
 pub struct ServerHandle {
@@ -1105,8 +1059,7 @@ impl ServerHandle {
         let _ = self.sender.send(ServerMsg::Global(Box::new(task)));
     }
 
-    /// Runs work on a world between its ticks. Returns `false` for an unknown world or a
-    /// stopped server.
+    /// Runs work on a world between its ticks; `false` for an unknown world or a stopped server.
     pub fn run_in_world(
         &self,
         world: WorldId,
@@ -1150,6 +1103,8 @@ pub struct Server {
     memory_settle_ticks: u32,
     /// The worlds' generators are not built (yet or again): the next login builds them ahead.
     generators_released: bool,
+    /// `performance.sleep`.
+    sleep: idle::Sleep,
     /// The tick of the last server-list ping that built ahead what a join needs.
     last_join_hint: Option<u64>,
     /// [`Server::warm_up`] ran after the start.
@@ -1162,6 +1117,8 @@ pub struct Server {
     /// tick. A stand-in for the metrics endpoint of architecture 3.8.
     tick_log: Option<io::BufWriter<File>>,
     running: bool,
+    /// The world whose thread crashed: the process ends with code 1.
+    crashed: Option<WorldId>,
     heartbeat: Arc<Heartbeat>,
     watch: Arc<WatchState>,
     watchdog: Option<Watchdog>,
@@ -1178,6 +1135,8 @@ pub struct Server {
     /// Joins taken into the game since the tick started (`security.max-joins-per-tick`
     /// counts the tick and the time after it).
     joins_this_tick: u32,
+    /// The login threads of the plugins' pre-login event, once one listens.
+    pre_logins: Option<pre_login::PreLogins>,
     layout: WorldLayout,
     /// Player data files, written in the background.
     player_store: PlayerDataStore,
@@ -1284,14 +1243,58 @@ impl Server {
     }
 
     /// Runs the tick loop until the server is stopped, then shuts down. Returns the process's
-    /// exit code: 0, or `restart.exit-code` after `/soulshale restart`.
-    pub fn run(mut self) -> u8 {
+    /// exit code: 0, or `restart.exit-code` after `/soulshale restart`, 1 after a crash.
+    pub fn run(self) -> u8 {
+        match self.run_or_sleep() {
+            Ended::Exit(code) | Ended::KeepPlayers(code, _) => code,
+            Ended::Sleep(_) => 0,
+        }
+    }
+
+    /// [`Server::run`] that ends with [`Ended::Sleep`] when the server went to sleep
+    /// ([`ServerBuilder::sleep`]): it stopped like `/stop`, but the listener stays open; and
+    /// with [`Ended::KeepPlayers`] after a restart with `restart.keep-players`.
+    pub fn run_or_sleep(mut self) -> Ended {
+        self.sleep.prepare(&self.config, &self.global);
         let clock = self.global.clock;
         self.next_tick = clock.now();
         self.last_tick_nanos = self.next_tick;
-        let mut last_overload_warning = self.next_tick;
         self.take_startup_messages();
-        crate::operator::pregen::resume(&mut self);
+        crate::operator::resume(&mut self);
+        // A panic of the server thread (sequential worlds included) ends the ticks; the stop
+        // still saves every world, like Vanilla's `runServer` after a crashed tick.
+        let ticked = panic::catch_unwind(AssertUnwindSafe(|| self.tick_loop()));
+        let crashed = match ticked {
+            Ok(()) => self.crashed.is_some(),
+            Err(payload) => {
+                let description = "Exception in server tick loop";
+                crash::report(
+                    &self.dir,
+                    &self.global.version,
+                    description,
+                    payload.as_ref(),
+                );
+                true
+            }
+        };
+        let code = if crashed {
+            1
+        } else {
+            self.global.operator.restart.exit_code()
+        };
+        let handover = self.sleep.handover.take().filter(|_| !crashed);
+        let package = self.shutdown_keeping(!crashed && handover.is_none());
+        match (handover, package) {
+            (Some(handover), _) => Ended::Sleep(handover),
+            (None, Some(package)) => Ended::KeepPlayers(code, package),
+            (None, None) => Ended::Exit(code),
+        }
+    }
+
+    /// The ticks of [`Server::run`] until the server stops.
+    fn tick_loop(&mut self) {
+        let clock = self.global.clock;
+        let mut last_overload_warning = self.next_tick;
         while self.running {
             let now = clock.now();
             let (sprint_tick, finished, nanos_per_tick) = {
@@ -1339,9 +1342,6 @@ impl Server {
                 idle,
             ]);
         }
-        let code = self.global.operator.restart.exit_code();
-        self.shutdown();
-        code
     }
 
     /// Vanilla's `tickServer`: pause check, global pre-phase, world phase, global post-phase.
@@ -1353,6 +1353,7 @@ impl Server {
         self.watch.progress.store(started, Ordering::Relaxed);
 
         self.count_empty_tick();
+        crate::operator::pregen::idle(self);
         self.release_memory_when_empty();
         if !self.warmed_up && self.tick_count + 1 >= START_RELEASE_TICKS {
             // After the start's release: what the first joins need comes back at once.
@@ -1371,25 +1372,13 @@ impl Server {
                     self.ticks_until_autosave = self.autosave_interval();
                     self.save_everything(true, false, None);
                 }
+                self.sleep_when_paused(threshold);
                 // The console stays responsive while paused, like Vanilla.
-                self.global_pre_phase();
-                self.joins_this_tick = 0;
-                self.accept_joins();
-                if self.global.diagnostics.profiler.is_active() {
-                    // A profile ends while paused too; the paused ticks run no world.
-                    let spent = Duration::from_nanos(clock.now().saturating_sub(started));
-                    self.profile_tick(crate::profiler::ServerLaps {
-                        before: spent,
-                        worlds: Duration::ZERO,
-                        after: Duration::ZERO,
-                        total: spent,
-                    });
-                }
-                self.heartbeat.leave();
-                self.budget.leave_tick(clock.now().saturating_sub(started));
-                self.watch.progress.store(clock.now(), Ordering::Relaxed);
-                return;
+                return self.held_tick(started, true);
             }
+        }
+        if self.plugin_reload.is_some() {
+            return self.held_tick(started, false);
         }
 
         self.tick_count += 1;
@@ -1397,6 +1386,9 @@ impl Server {
         // `/soulshale profile`: the laps are taken only while a profile runs.
         let profiling = self.global.diagnostics.profiler.is_active();
         self.global_pre_phase();
+        if self.plugin_reload.is_some() {
+            return self.leave_held_tick(started);
+        }
         self.tick_replay();
         self.tick_clocks();
         // Joins left over from the last tick's limit (others are taken between ticks, see
@@ -1455,8 +1447,7 @@ impl Server {
             .spawn_background(MEMORY_RELEASE_PRIORITY, move || budget.release_memory());
     }
 
-    /// G1: console commands and global tasks, with `&mut` to everything because no world is
-    /// ticking.
+    /// G1: console commands and global tasks, with `&mut` to everything (no world is ticking).
     fn global_pre_phase(&mut self) {
         while let Some(msg) = self.global_queue.pop_front() {
             match msg {
@@ -1520,15 +1511,7 @@ impl Server {
             self.last_join_hint = Some(self.tick_count);
             self.warm_up();
         }
-        while let Some(check) = self.net.as_ref().and_then(NetState::next_login) {
-            if std::mem::take(&mut self.generators_released) {
-                // Built while the client configures, before its first chunks need them.
-                for id in self.loaded_worlds() {
-                    self.run_in_world(id, Box::new(ServerWorld::prepare_generator));
-                }
-            }
-            self.verify_login(check);
-        }
+        self.take_logins();
         for (joined, since) in std::mem::take(&mut self.dupe_waiting) {
             self.accept_waiting(joined, since);
         }
@@ -1560,8 +1543,7 @@ impl Server {
             self.accept(joined);
         } else if self.tick_count.saturating_sub(since) >= 600 {
             let properties = &self.config.properties;
-            let (_, sink) =
-                crate::net::arrival(joined, None, properties.gamemode, properties.force_gamemode);
+            let (_, sink) = crate::net::arrival(joined, None, properties.gamemode, properties);
             sink.kick(soulshale_protocol::text::Component::translatable(
                 "multiplayer.disconnect.slow_login",
                 vec![],
@@ -1591,8 +1573,7 @@ impl Server {
         let default_mode = crate::players::game_mode_by_id(self.global.level.default_game_type())
             .unwrap_or(properties.gamemode);
         let overridden = joined.login_overridden;
-        let (mut arrival, sink) =
-            crate::net::arrival(joined, saved, default_mode, properties.force_gamemode);
+        let (mut arrival, sink) = crate::net::arrival(joined, saved, default_mode, properties);
         // `handleConfigurationFinished` checks `canPlayerLogin` again (a ban or a full server
         // since the login); a plugin's earlier override stands.
         if !overridden
@@ -1614,33 +1595,6 @@ impl Server {
         arrival.advancements = json(JsonFile::Advancements);
         crate::plugins::spawn_location(&self.global, &mut arrival);
         self.place_new_player(arrival, ip);
-    }
-
-    /// `ServerLoginPacketListenerImpl.verifyLoginAndFinishConnectionSetup`: refuses the login
-    /// (a login disconnect) or lets it finish; `PLAYER_LOGIN` plugins may change the result.
-    fn verify_login(&mut self, check: soulshale_net::LoginCheck) {
-        crate::systems::GameSystems::prefetch_advancements(&self.global, &self.compute);
-        let uuid = check.profile.id.0;
-        let connection = check.connection.clone();
-        let ip = check.address.ip().to_string();
-        let (reason, refusal) = self.can_player_login(uuid, &ip, check.memory);
-        let decided = if self
-            .global
-            .plugins
-            .wants(soulshale_abi::event::PLAYER_LOGIN)
-        {
-            let name = check.profile.name.clone();
-            crate::plugins::login(&self.global, uuid, &name, &ip, reason, refusal.clone())
-        } else {
-            refusal.clone()
-        };
-        match decided {
-            Some(reason) => check.refuse(reason),
-            None => {
-                check.admit(refusal.is_some());
-                self.prepare_spawn(uuid, connection);
-            }
-        }
     }
 
     /// `PrepareSpawnTask.start`: the chunks around where an admitted player will appear start
@@ -1724,6 +1678,7 @@ impl Server {
             .and_then(|d| self.global.dimensions.world(d))
             .unwrap_or(WorldId(0));
         players.add(PlayerEntry::joining(&arrival, world, ip));
+        crate::voice::join(&self.global, &arrival);
         let global = Arc::clone(&self.global);
         self.run_in_world(
             world,
@@ -1805,6 +1760,7 @@ impl Server {
         let properties = &self.config.properties;
         if let Some(net) = self.net.as_mut() {
             net.set_online(online);
+            net.set_max_players(self.global.players.max_players());
             let motd = self
                 .global
                 .motd
@@ -1836,10 +1792,12 @@ impl Server {
                 }
                 if properties.enable_query {
                     net.query.set(players.into_iter().map(|p| p.name).collect());
+                    let mut plugins = self.global.plugins.list();
+                    plugins.retain(|_| self.config.server.admin.query_plugins);
                     net.query
                         .set_plugins(crate::commands::plugins_cmd::query_plugins(
                             &self.global.version,
-                            &self.global.plugins.list(),
+                            &plugins,
                         ));
                 }
             }
@@ -1852,7 +1810,7 @@ impl Server {
         if self.config.server.backup.interval.get().is_some() && Instant::now() >= self.next_backup
         {
             self.next_backup = self.backup_due_after();
-            self.start_backup();
+            self.start_backup(None);
         }
         crate::operator::tick(self, self.tick_count);
     }
@@ -1954,6 +1912,7 @@ impl Server {
             self.global.dimensions.name(id).unwrap_or("?")
         );
         self.running = false;
+        self.crashed = Some(id);
     }
 
     /// Runs a task on a world: directly in sequential mode, between its ticks on its thread in
@@ -1978,7 +1937,7 @@ impl Server {
 
     /// A console command: `soulshale plugin reload <id>` here, everything else (also
     /// `soulshale reload config`) through the command tree on the overworld.
-    fn run_console_command(&mut self, line: &str) {
+    pub(crate) fn run_console_command(&mut self, line: &str) {
         let command = line.trim().trim_start_matches('/');
         if let Some(id) = command.strip_prefix("soulshale plugin reload ") {
             match self.global.plugins.reload(id.trim()) {
@@ -2008,7 +1967,7 @@ impl Server {
     pub(crate) fn run_rcon_command(&mut self, line: String, reply: Box<dyn FnOnce(String) + Send>) {
         let global = Arc::clone(&self.global);
         self.run_on_overworld(move |w, others| {
-            reply(crate::commands::run_rcon_command(w, others, &global, &line));
+            crate::commands::run_rcon_command(w, others, &global, &line, reply);
         });
     }
 
@@ -2064,6 +2023,7 @@ impl Server {
         };
         new.properties = self.config.properties.clone();
         self.hardware.adapt(&mut new);
+        crate::hardware::fixed_savings(&mut new, self.config.server.hardware.fixed_savings);
         let mut report = ReloadReport::default();
         changed_rules(&self.config.server, &new.server, None, &mut report);
         for dimension in self.global.dimensions.names() {
@@ -2088,6 +2048,7 @@ impl Server {
             self.run_in_world(world, Box::new(move |w| w.set_rules(rules, max_chained)));
         }
         self.config = new;
+        self.apply_tunnel();
         log::info!("Reloaded {SOULSHALE_FILE}");
         Ok(report)
     }
@@ -2144,16 +2105,24 @@ impl Server {
     /// A server tick of a running profile ended: its laps go to the profile; a finished
     /// profile collects the worlds' parts and reports.
     fn profile_tick(&mut self, laps: crate::profiler::ServerLaps) {
-        let Some(finished) = self.global.diagnostics.profiler.server_tick(laps) else {
+        let Some(mut finished) = self.global.diagnostics.profiler.server_tick(laps) else {
             return;
         };
+        finished.plugins = self.global.plugins.stop_timings();
         let global = Arc::clone(&self.global);
         let dir = self.dir.join("profiles");
         self.gather_worlds(
             |w| w.take_profile(),
             move |worlds| {
                 let worlds: Vec<_> = worlds.into_iter().flatten().collect();
-                crate::commands::profile_finished(&global, &dir, &finished, &worlds);
+                match finished.kind {
+                    crate::profiler::Kind::Profile => {
+                        crate::commands::profile_finished(&global, &dir, &finished, &worlds);
+                    }
+                    crate::profiler::Kind::Lag => {
+                        crate::commands::lag_finished(&global, &finished, &worlds);
+                    }
+                }
                 global.diagnostics.profiler.collected();
             },
         );
@@ -2302,9 +2271,7 @@ impl Server {
                     .is_some_and(|f| f.to_string_lossy().eq_ignore_ascii_case(name))
             });
         if taken {
-            return Err(StartError::Io(format!(
-                "{name} is a folder of the default world"
-            )));
+            return Err(StartError::Io(format!("{name} is a default world folder")));
         }
         let place = crate::worlds::world_folder(&self.dir, level_name, name, &key);
         let folder = place.path.clone();
@@ -2318,7 +2285,8 @@ impl Server {
             }
             None => {
                 let used = fs::read_dir(&folder).is_ok_and(|mut d| d.next().is_some());
-                if used && !folder.join("level.dat").exists() {
+                // A default-world dimension folder has no level.dat (a plugin may have put data).
+                if used && !place.in_default && !folder.join("level.dat").exists() {
                     return Err(StartError::Io(format!("{name}/ exists and holds no world")));
                 }
                 fs::create_dir_all(&folder).map_err(|e| StartError::io(&folder, e))?;
@@ -2326,7 +2294,7 @@ impl Server {
                     .generator_json(packs.as_deref(), &self.world_gen)
                     .map_err(StartError::Io)?;
                 let seed = spec.seed.unwrap_or_else(crate::world_setup::random_seed);
-                let kind = spec.environment.kind();
+                let kind = spec.kind(packs.as_deref()).map_err(StartError::Io)?;
                 let world_gen = crate::world_setup::WorldGen::create_single(
                     &folder,
                     (&key, kind),
@@ -2336,7 +2304,7 @@ impl Server {
                 )?;
                 log::info!(
                     "New world {name}: {}, generator {}, seed {seed}",
-                    spec.environment.name(),
+                    spec.type_name(),
                     spec.generator
                 );
                 (kind.to_owned(), world_gen, key.clone())
@@ -2353,7 +2321,8 @@ impl Server {
             .insert(key.clone(), world_gen.clone());
         if place.in_default {
             log::info!(
-                "World {name} is a world Paper created: opened in place, in {}",
+                "World {name} is a dimension of the default world: {} in place, in {}",
+                if new_world { "created" } else { "opened" },
                 place.relative(&self.dir)
             );
         }
@@ -2365,10 +2334,13 @@ impl Server {
             &world_gen,
             (&spec.generator, new_world),
         );
-        let (mut world, prep) = match built {
+        let (mut world, mut prep) = match built {
             Ok(built) => built,
             Err(e) => return self.finish_open(id, &key, lock, Err(e)),
         };
+        if let Some(new) = prep.spawn.as_mut() {
+            new.fixed = spec.spawn;
+        }
         if !background || !prep.has_work(&world) {
             let prepared = prep.run(&mut world).map(|()| world);
             return self.finish_open(id, &key, lock, prepared);
@@ -2585,6 +2557,7 @@ impl Server {
                 level_data: level_data
                     .unwrap_or_else(|| soulshale_storage::level_dat::LevelData::new(&name)),
                 folder: folder.to_owned(),
+                fixed: None,
             }),
         };
         Ok((world, prep))
@@ -2652,69 +2625,6 @@ impl Server {
         log::info!("Unloaded world {name} ({key})");
         Ok(())
     }
-
-    /// Vanilla's `stopServer`: save everything with flush, stop the threads, release the world.
-    fn shutdown(mut self) {
-        // Saving may take long; the watchdog must not kill the process now.
-        self.watch.progress.store(0, Ordering::Relaxed);
-        log::info!("Stopping server");
-        self.global.operator.pregen.save(self.global.operator.dir());
-        self.global.plugins.disable_all();
-        let message = crate::operator::restart::kick_message(&self.global).unwrap_or_else(|| {
-            soulshale_protocol::text::Component::translatable(
-                "multiplayer.disconnect.server_shutdown",
-                vec![],
-            )
-        });
-        for player in self.global.players.snapshot() {
-            player.sink.kick(message.clone());
-        }
-        log::info!("Saving players");
-        log::info!("Saving worlds");
-        let level = &self.config.properties.level_name;
-        match self.worlds {
-            Worlds::Sequential(mut worlds) => {
-                for world in worlds.iter_mut().flatten() {
-                    log::info!("Saving chunks for level '{level}'/{}", world.dimension());
-                    world.stop(&self.global, true);
-                }
-            }
-            Worlds::Parallel(threads) => {
-                for (index, thread) in threads.iter().enumerate() {
-                    let Some(thread) = thread else {
-                        continue;
-                    };
-                    let dimension = u16::try_from(index)
-                        .ok()
-                        .and_then(|i| self.global.dimensions.name(WorldId(i)))
-                        .unwrap_or("?");
-                    log::info!("Saving chunks for level '{level}'/{dimension}");
-                    let _ = thread.sender.send(WorldMsg::Stop { save: true });
-                }
-                for thread in threads.into_iter().flatten() {
-                    let _ = thread.handle.join();
-                }
-            }
-        }
-        self.global.systems.save(&self.global.level.data);
-        self.global.level.save();
-        self.global.level.writer().flush();
-        self.io.shutdown();
-        log::info!("All dimensions are saved");
-        if let Some(backup) = self.backup.take()
-            && !backup.is_finished()
-        {
-            log::info!("Waiting for the running backup to finish");
-            let _ = backup.join();
-        }
-        if let Some(net) = self.net.take() {
-            net.shutdown();
-        }
-        self.compute.scheduler().shutdown();
-        if let Some(watchdog) = self.watchdog.take() {
-            watchdog.stop();
-        }
-    }
 }
 
 /// What a config reload changed (`/soulshale reload config`).
@@ -2724,103 +2634,6 @@ pub(crate) struct ReloadReport {
     pub(crate) applied: Vec<String>,
     /// Keys that take effect after a restart.
     pub(crate) restart: Vec<String>,
-}
-
-/// Opens the tick log named by `SOULSHALE_TICK_LOG` (relative to the working directory), if set.
-fn open_tick_log() -> Option<io::BufWriter<File>> {
-    let path = std::env::var_os("SOULSHALE_TICK_LOG")?;
-    match File::create(&path) {
-        Ok(file) => Some(io::BufWriter::new(file)),
-        Err(e) => {
-            log::warn!(
-                "Cannot create the tick log {}: {e}",
-                Path::new(&path).display()
-            );
-            None
-        }
-    }
-}
-
-/// What a built extra world still does before it ticks: a new world searches its spawn
-/// (`MinecraftServer.setInitialSpawn`) and writes it to `level.dat`, then the chunks of the
-/// saved tickets load (`prepareLevels`).
-struct WorldPrep {
-    spawn: Option<NewSpawn>,
-}
-
-/// The spawn search of a new extra world.
-struct NewSpawn {
-    /// The flat layers' height (`getSpawnHeight`).
-    flat_height: Option<i32>,
-    /// The dimension key the spawn is stored for.
-    key: String,
-    /// Its `level.dat`, written with the spawn into `folder`.
-    level_data: soulshale_storage::level_dat::LevelData,
-    folder: PathBuf,
-}
-
-impl WorldPrep {
-    /// Whether preparing `world` loads chunks.
-    fn has_work(&self, world: &ServerWorld) -> bool {
-        self.spawn.is_some() || world.has_saved_tickets()
-    }
-
-    fn run(self, world: &mut ServerWorld) -> Result<(), StartError> {
-        if let Some(new) = self.spawn {
-            let pos = world.search_initial_spawn(new.flat_height);
-            world.players.level.spawn = (
-                soulshale_base::Vec3::new(
-                    f64::from(pos.x) + 0.5,
-                    f64::from(pos.y),
-                    f64::from(pos.z) + 0.5,
-                ),
-                0.0,
-            );
-            let mut data = new.level_data;
-            data.spawn = Some(soulshale_storage::level_dat::Spawn {
-                dimension: new.key,
-                pos: [pos.x, pos.y, pos.z],
-                yaw: 0.0,
-                pitch: 0.0,
-            });
-            data.add_brand("soulshale", true);
-            data.write(&new.folder)
-                .map_err(|e| StartError::io(&new.folder, e))?;
-        }
-        prepare_levels(std::slice::from_mut(world));
-        Ok(())
-    }
-}
-
-/// `MinecraftServer.setInitialSpawn` of a new world: the generator's origin chunk (the noise
-/// spawn search), then the first chunk with a respawn column in a spiral of 11 × 11 chunks
-/// around it. `flat_height` is the flat generator's layer height (`getSpawnHeight`).
-fn initial_spawn(worlds: &mut [ServerWorld], global: &Global, flat_height: Option<i32>) {
-    let Some(world) = worlds.first_mut() else {
-        return;
-    };
-    let spawn = world.search_initial_spawn(flat_height);
-    log::info!(
-        "Spawn of the new world: {}, {}, {}",
-        spawn.x,
-        spawn.y,
-        spawn.z
-    );
-    global.level.set_spawn(soulshale_storage::level_dat::Spawn {
-        dimension: "minecraft:overworld".to_owned(),
-        pos: [spawn.x, spawn.y, spawn.z],
-        yaw: 0.0,
-        pitch: 0.0,
-    });
-    let at = soulshale_base::Vec3::new(
-        f64::from(spawn.x) + 0.5,
-        f64::from(spawn.y),
-        f64::from(spawn.z) + 0.5,
-    );
-    global.systems.set_spawn(at);
-    for world in worlds.iter_mut() {
-        world.players.level.spawn = (at, 0.0);
-    }
 }
 
 /// A score for the parity harness: objective, holder, value, locked.
@@ -2968,8 +2781,7 @@ impl Server {
         (scores, storage)
     }
 
-    /// Sets the game time of the server and every world (`setGameTime` of the overworld's
-    /// data).
+    /// Sets the game time of the server and every world (the overworld data's `setGameTime`).
     pub fn set_game_time(&mut self, time: i64) {
         self.global
             .level
@@ -3060,9 +2872,12 @@ impl Server {
 }
 
 #[path = "server/backup.rs"]
-mod backup;
+pub(crate) mod backup;
+pub(crate) mod fork;
 #[path = "server/idle.rs"]
 mod idle;
+mod shutdown;
+pub use idle::Ended;
 use idle::START_RELEASE_TICKS;
 
 #[path = "server/lent.rs"]
@@ -3070,21 +2885,32 @@ mod lent;
 
 #[path = "server/settings.rs"]
 mod settings;
+pub(crate) use settings::structure_searches;
 use settings::{changed_rules, chat_settings, command_limits};
 
 #[path = "server/startup.rs"]
 mod startup;
-use startup::prepare_levels;
+use startup::{open_tick_log, prepare_levels};
 
 #[path = "server/plugin_reload.rs"]
 mod plugin_reload;
+#[path = "server/pre_login.rs"]
+mod pre_login;
 #[path = "server/replay.rs"]
 mod replay;
 
+#[path = "server/crash.rs"]
+mod crash;
 #[path = "server/start_error.rs"]
 mod start_error;
+#[path = "server/world_prep.rs"]
+mod world_prep;
+#[path = "server/world_thread.rs"]
+mod world_thread;
 pub(crate) use replay::is_control_item;
 pub use start_error::StartError;
+use world_prep::{NewSpawn, WorldPrep};
+use world_thread::{WorldThread, spawn_world_thread};
 
 #[cfg(test)]
 #[path = "server/extra_worlds_tests.rs"]

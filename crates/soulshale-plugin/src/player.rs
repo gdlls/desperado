@@ -1,7 +1,7 @@
 //! Players: [`Player`] for what any thread may do, [`PlayerMut`] on the player's owner.
 
 use soulshale_abi::v2::players::{
-    ClientInfo, ParticleSpec, PlayerInfo, PlayerState, SoundSpec, TitleSpec,
+    ClientInfo, ParticleSpec, PlayerInfo, PlayerPosition, PlayerState, SoundSpec, TitleSpec,
 };
 use soulshale_abi::v2::{self as abi, Location, Uuid, Vec3};
 
@@ -180,6 +180,28 @@ impl Player {
     /// Sends it a message on a plugin channel.
     pub fn plugin_message(&self, channel: &str, data: &[u8]) -> Result<()> {
         raw::network::send_plugin_message(self.0, channel, data)
+    }
+
+    /// Tells its client the channels the plugin receives on (a `minecraft:register` plugin
+    /// message), as Bukkit servers do when a player joins: mod clients such as Fabric's send
+    /// on a channel only once the server announced it. Call it in
+    /// [`PlayerJoin`](crate::event::PlayerJoin) with the channels of
+    /// [`Load::channel`](crate::Load::channel).
+    pub fn announce_channels(&self, channels: &[&str]) -> Result<()> {
+        let names = channels.join("\0");
+        raw::network::send_plugin_message(self.0, "minecraft:register", names.as_bytes())
+    }
+
+    /// Where it is (world, position, eye, rotation, alive, spectator): what its world
+    /// published at the end of its last tick. From any thread and without waiting for the
+    /// world, so cheap enough for a voice chat's audio threads.
+    pub fn position(&self) -> Result<PlayerPosition> {
+        raw::players::position(self.0)
+    }
+
+    /// [`Player::position`] of every online player in a world, in one call.
+    pub fn positions() -> Result<Vec<PlayerPosition>> {
+        raw::values(raw::players::positions)
     }
 
     /// Sends it a packet body (id as `VarInt`, then the fields).

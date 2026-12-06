@@ -160,7 +160,9 @@ pub(crate) fn start(t: &mut Tick<'_, '_>, g: &mut Goal) {
         } => {
             *aggro_time = reduced(5);
             *teleport_time = 0;
-            kinds::set_creepy(t, true);
+            // `setBeingStaredAt`: only `DATA_STARED_AT`; the screaming face (`DATA_CREEPY`)
+            // comes with the target once the player kept staring for the aggro time (#699).
+            kinds::set_stared_at(t, true);
         }
         Goal::Float => {}
         Goal::Guardian(g) => boss::guardian::goal_start(t, g),

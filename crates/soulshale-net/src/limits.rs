@@ -4,7 +4,8 @@ use crate::config::RateLimit;
 use soulshale_protocol::Bucket;
 use std::collections::HashMap;
 use std::net::{IpAddr, Ipv6Addr};
-use std::sync::{Arc, Mutex};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
 
 /// Limits of a [`ConnectionLimiter`].
@@ -42,16 +43,167 @@ impl ConnectionLimits {
 const THROTTLE_TRACKED: usize = 16_384;
 /// Addresses exempt from the per-address limits at most ([`ConnectionLimiter::trust`]).
 const MAX_TRUSTED: usize = 16;
+/// Pending connections an IPv6 /48 may hold, as a multiple of the per-group (/64) limit: one
+/// site usually holds a whole /48, so its /64s do not count as unrelated clients.
+const WIDE_FACTOR: u32 = 4;
+/// A pending connection younger than this is never evicted for a newcomer, so a slow but
+/// honest login is not cut off.
+const MIN_EVICT_AGE: Duration = Duration::from_secs(2);
+
+/// A network of addresses: one address or a CIDR block such as `10.0.0.0/8`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct IpNet {
+    addr: IpAddr,
+    prefix: u8,
+}
+
+impl IpNet {
+    /// Parses `"192.0.2.7"`, `"192.0.2.0/24"`, `"2001:db8::/48"`.
+    pub fn parse(text: &str) -> Option<Self> {
+        let (addr, prefix) = match text.trim().split_once('/') {
+            Some((a, p)) => (a.parse::<IpAddr>().ok()?, Some(p.parse::<u8>().ok()?)),
+            None => (text.trim().parse::<IpAddr>().ok()?, None),
+        };
+        let addr = canonical(addr);
+        let max = if addr.is_ipv4() { 32 } else { 128 };
+        let prefix = prefix.unwrap_or(max);
+        (prefix <= max).then_some(Self { addr, prefix })
+    }
+
+    /// Whether `ip` is in the network.
+    pub fn contains(&self, ip: IpAddr) -> bool {
+        match (self.addr, canonical(ip)) {
+            (IpAddr::V4(net), IpAddr::V4(ip)) => {
+                let mask = u32::MAX
+                    .checked_shl(32u32.saturating_sub(u32::from(self.prefix)))
+                    .unwrap_or(0);
+                u32::from(net) & mask == u32::from(ip) & mask
+            }
+            (IpAddr::V6(net), IpAddr::V6(ip)) => {
+                let mask = u128::MAX
+                    .checked_shl(128u32.saturating_sub(u32::from(self.prefix)))
+                    .unwrap_or(0);
+                u128::from(net) & mask == u128::from(ip) & mask
+            }
+            _ => false,
+        }
+    }
+}
+
+/// An IPv4-mapped IPv6 address as IPv4, every other address as it is.
+fn canonical(ip: IpAddr) -> IpAddr {
+    match ip {
+        IpAddr::V6(v6) => v6.to_ipv4_mapped().map_or(ip, IpAddr::V4),
+        IpAddr::V4(_) => ip,
+    }
+}
+
+/// The IPv6 /48 of an address, `None` for IPv4.
+fn wide_key(ip: IpAddr) -> Option<IpAddr> {
+    match canonical(ip) {
+        IpAddr::V6(v6) => {
+            let [a, b, c, ..] = v6.segments();
+            Some(IpAddr::V6(Ipv6Addr::new(a, b, c, 0, 0, 0, 0, 0)))
+        }
+        IpAddr::V4(_) => None,
+    }
+}
+
+/// A pending connection as the limiter sees it: it can be told to give up its place
+/// ([`ConnectionGuard::evicted`]).
+#[derive(Debug)]
+struct Pending {
+    key: IpAddr,
+    wide: Option<IpAddr>,
+    since: Instant,
+    /// The pending counts were given back (joined, dropped or evicted); set under the lock.
+    released: AtomicBool,
+    evict: tokio::sync::Notify,
+}
 
 #[derive(Debug)]
 struct LimiterState {
     total: usize,
     pending: usize,
     per_ip: HashMap<IpAddr, u32>,
+    /// Pending connections per IPv6 /48.
+    per_wide: HashMap<IpAddr, u32>,
+    /// The pending connections, oldest first (released ones are pruned now and then).
+    queue: Vec<Weak<Pending>>,
     /// Connections per address group in the current throttle window: (window start, count).
     recent: AddressMap<(Instant, u32)>,
     /// Address groups proven to be a trusted proxy.
     trusted: Vec<IpAddr>,
+    /// Networks configured as trusted (proxies, NAT gateways).
+    configured: Vec<IpNet>,
+}
+
+impl LimiterState {
+    /// Gives back the pending counts of `p` once.
+    fn release(&mut self, p: &Pending) {
+        if p.released.swap(true, Ordering::Relaxed) {
+            return;
+        }
+        self.pending = self.pending.saturating_sub(1);
+        decrement(&mut self.per_ip, p.key);
+        if let Some(wide) = p.wide {
+            decrement(&mut self.per_wide, wide);
+        }
+    }
+
+    /// Makes room for a connection of address group `key` in a full pool: evicts the oldest
+    /// pending connection of the group that holds the most, if that group holds more than
+    /// `key`'s and the connection is older than [`MIN_EVICT_AGE`]. Address groups that stall
+    /// many connections lose them to clients that hold few.
+    fn evict_for(&mut self, key: IpAddr, now: Instant) -> bool {
+        let own = self.per_ip.get(&key).copied().unwrap_or(0);
+        let mut victim: Option<(u32, Arc<Pending>)> = None;
+        for p in self.queue.iter().filter_map(Weak::upgrade) {
+            if p.released.load(Ordering::Relaxed)
+                || now.saturating_duration_since(p.since) < MIN_EVICT_AGE
+                || self.trusted.contains(&p.key)
+            {
+                continue;
+            }
+            let held = self.per_ip.get(&p.key).copied().unwrap_or(0);
+            if held > own && victim.as_ref().is_none_or(|(most, _)| held > *most) {
+                victim = Some((held, p));
+            }
+        }
+        let Some((_, p)) = victim else {
+            return false;
+        };
+        self.release(&p);
+        p.evict.notify_one();
+        true
+    }
+}
+
+fn decrement(map: &mut HashMap<IpAddr, u32>, key: IpAddr) {
+    if let Some(c) = map.get_mut(&key) {
+        *c = c.saturating_sub(1);
+        if *c == 0 {
+            map.remove(&key);
+        }
+    }
+}
+
+/// The pending connections an address group may hold while `pending` of `max_pending` are
+/// taken: the full `per_ip` up to half the pool, then less and less down to one, so a few
+/// address groups cannot fill the pool.
+fn allowance(per_ip: u32, pending: usize, max_pending: usize) -> u32 {
+    let half = max_pending / 2;
+    if pending <= half || half == 0 {
+        return per_ip;
+    }
+    let free = max_pending.saturating_sub(pending);
+    let scaled = u64::from(per_ip)
+        .saturating_mul(u64::try_from(free).unwrap_or(u64::MAX))
+        .checked_div(u64::try_from(half).unwrap_or(1))
+        .unwrap_or(0);
+    u32::try_from(scaled)
+        .unwrap_or(per_ip)
+        .clamp(1, per_ip.max(1))
 }
 
 /// Counts open connections in total and pending (not yet playing) connections in total and
@@ -76,10 +228,21 @@ impl ConnectionLimiter {
                 total: 0,
                 pending: 0,
                 per_ip: HashMap::new(),
+                per_wide: HashMap::new(),
+                queue: Vec::new(),
                 recent: AddressMap::new(limits.throttle_window, THROTTLE_TRACKED),
                 trusted: Vec::new(),
+                configured: Vec::new(),
             }),
         })
+    }
+
+    /// Networks whose addresses are exempt from the per-address limits and the throttle
+    /// (proxies, NAT gateways): every client behind them shares their address.
+    pub fn set_trusted_networks(&self, networks: Vec<IpNet>) {
+        if let Ok(mut g) = self.state.lock() {
+            g.configured = networks;
+        }
     }
 
     /// Admits a connection or refuses it.
@@ -88,16 +251,26 @@ impl ConnectionLimiter {
         let key = ip_key(ip);
         let mut g = self.state.lock().ok()?;
         let s = &mut *g;
-        if s.total >= limits.max_total || s.pending >= limits.max_pending {
+        let now = Instant::now();
+        if s.total >= limits.max_total {
             return None;
         }
-        let trusted = s.trusted.contains(&key);
+        let trusted = s.trusted.contains(&key) || s.configured.iter().any(|n| n.contains(ip));
         let count = s.per_ip.get(&key).copied().unwrap_or(0);
-        if !trusted && count >= limits.max_pending_per_ip {
+        let allowed = allowance(limits.max_pending_per_ip, s.pending, limits.max_pending);
+        if !trusted && count >= allowed {
+            return None;
+        }
+        let wide = wide_key(ip).filter(|_| !trusted);
+        if let Some(w) = wide
+            && s.per_wide.get(&w).copied().unwrap_or(0) >= allowed.saturating_mul(WIDE_FACTOR)
+        {
+            return None;
+        }
+        if s.pending >= limits.max_pending && !s.evict_for(key, now) {
             return None;
         }
         if limits.max_new_per_ip > 0 && !trusted && !ip.is_loopback() && !is_mapped_loopback(ip) {
-            let now = Instant::now();
             let window = limits.throttle_window;
             let (since, n) = s.recent.entry(key, now, || (now, 0));
             if now.saturating_duration_since(*since) >= window {
@@ -110,14 +283,31 @@ impl ConnectionLimiter {
             *n = n.saturating_add(1);
         }
         s.per_ip.insert(key, count.saturating_add(1));
+        if let Some(w) = wide {
+            let c = s.per_wide.entry(w).or_insert(0);
+            *c = c.saturating_add(1);
+        }
         s.pending = s.pending.saturating_add(1);
         s.total = s.total.saturating_add(1);
+        let pending = Arc::new(Pending {
+            key,
+            wide,
+            since: now,
+            released: AtomicBool::new(false),
+            evict: tokio::sync::Notify::new(),
+        });
+        if s.queue.len() >= limits.max_pending.saturating_mul(2).max(64) {
+            s.queue.retain(|p| {
+                p.upgrade()
+                    .is_some_and(|p| !p.released.load(Ordering::Relaxed))
+            });
+        }
+        s.queue.push(Arc::downgrade(&pending));
         Some(ConnectionGuard {
             slot: Arc::new(Slot {
                 limiter: Arc::clone(self),
             }),
-            ip: key,
-            pending: true,
+            pending: Some(pending),
         })
     }
 
@@ -133,6 +323,22 @@ impl ConnectionLimiter {
                 g.trusted.remove(0);
             }
             g.trusted.push(key);
+        }
+    }
+}
+
+impl ConnectionLimiter {
+    /// A slot for a player that a previous server process handed over: it counts against the
+    /// total but no pending or per-address limit (it joined long ago).
+    pub(crate) fn admit_joined(self: &Arc<Self>) -> ConnectionGuard {
+        if let Ok(mut g) = self.state.lock() {
+            g.total = g.total.saturating_add(1);
+        }
+        ConnectionGuard {
+            slot: Arc::new(Slot {
+                limiter: Arc::clone(self),
+            }),
+            pending: None,
         }
     }
 }
@@ -262,16 +468,24 @@ impl Drop for Slot {
 #[derive(Debug)]
 pub struct ConnectionGuard {
     slot: Arc<Slot>,
-    ip: IpAddr,
-    pending: bool,
+    /// While the connection counts as pending.
+    pending: Option<Arc<Pending>>,
 }
 
 impl ConnectionGuard {
     /// The connection reached play: it no longer counts against the pending limits.
     pub fn joined(&mut self) {
-        if self.pending {
-            self.pending = false;
-            self.release_pending();
+        if let Some(p) = self.pending.take() {
+            self.release_pending(&p);
+        }
+    }
+
+    /// Completes when the limiter took the connection's pending place for a newcomer (a
+    /// full pool, [`ConnectionLimiter::admit`]); never once the connection joined.
+    pub async fn evicted(&self) {
+        match &self.pending {
+            Some(p) => p.evict.notified().await,
+            None => std::future::pending().await,
         }
     }
 
@@ -280,23 +494,17 @@ impl ConnectionGuard {
         Arc::clone(&self.slot)
     }
 
-    fn release_pending(&self) {
+    fn release_pending(&self, p: &Pending) {
         if let Ok(mut g) = self.slot.limiter.state.lock() {
-            g.pending = g.pending.saturating_sub(1);
-            if let Some(c) = g.per_ip.get_mut(&self.ip) {
-                *c = c.saturating_sub(1);
-                if *c == 0 {
-                    g.per_ip.remove(&self.ip);
-                }
-            }
+            g.release(p);
         }
     }
 }
 
 impl Drop for ConnectionGuard {
     fn drop(&mut self) {
-        if self.pending {
-            self.release_pending();
+        if let Some(p) = self.pending.take() {
+            self.release_pending(&p);
         }
     }
 }

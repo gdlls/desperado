@@ -15,6 +15,7 @@ use soulshale_worldgen::behaviour::StateExt;
 
 use super::Level;
 use super::game_event::{GameEventListeners, Listener};
+use super::timings::{BlockCost, Timer, Untimed};
 use crate::block::bell::Bell;
 use crate::block::lectern::Lectern;
 use crate::block::piston::MovingPiston;
@@ -54,6 +55,8 @@ pub enum BlockEntity {
     EnderChest {
         /// Players that have it open.
         openers: i32,
+        /// A plugin keeps the lid open (Paper's `openersCounter.opened`; not saved).
+        plugin_open: bool,
     },
     /// Furnaces, blast furnaces and smokers.
     Furnace(Box<crate::block::furnace::Furnace>),
@@ -155,6 +158,9 @@ pub type TickerFn = fn(&mut Level, BlockPos, BlockState);
 #[derive(Debug)]
 struct Entry {
     entity: BlockEntity,
+    /// Which block entity instance this is: kept while the entry is replaced in place, new
+    /// when one is added where there was none (what Vanilla compares by object identity).
+    id: u32,
     /// The ticker slot of this block entity, if it ticks.
     ticker: Option<u32>,
     /// What the block entity keeps without using it; boxed, so a block entity without any costs
@@ -214,6 +220,8 @@ pub struct BlockEntities {
     /// `pendingBlockEntityTickers`.
     pending: Vec<(BlockPos, u32)>,
     next_ticker: u32,
+    /// The next [`Entry::id`].
+    next_id: u32,
     /// Game event listeners, of block entities and (later) entities.
     pub(super) listeners: GameEventListeners,
     /// The number of loaded End gateways: entities look for gateways around them only while
@@ -237,6 +245,13 @@ impl BlockEntities {
     #[inline]
     pub fn get(&self, pos: BlockPos) -> Option<&BlockEntity> {
         self.entry(pos).map(|e| &e.entity)
+    }
+
+    /// The identity of the block entity at `pos` (`getBlockEntity(pos) == this`): stays the
+    /// same while that block entity lives, changes when another one takes its place.
+    #[inline]
+    pub fn identity(&self, pos: BlockPos) -> Option<u32> {
+        self.entry(pos).map(|e| e.id)
     }
 
     /// The block entity at `pos`, mutably.
@@ -288,6 +303,12 @@ impl BlockEntities {
         self.touched.insert(chunk);
         let entries = self.chunks.entry(chunk).or_default();
         let old_ticker = entries.get(&pos).and_then(|e| e.ticker);
+        let id = if let Some(old) = entries.get(&pos) {
+            old.id
+        } else {
+            self.next_id = self.next_id.wrapping_add(1);
+            self.next_id
+        };
         let ticker = match (ticks, old_ticker) {
             (true, Some(id)) => Some(id),
             (true, None) => {
@@ -305,6 +326,7 @@ impl BlockEntities {
             pos,
             Entry {
                 entity,
+                id,
                 ticker,
                 kept: None,
             },
@@ -698,6 +720,12 @@ impl Level {
         self.block_entities.get(pos)
     }
 
+    /// The identity of the block entity at `pos` ([`BlockEntities::identity`]).
+    #[inline]
+    pub fn block_entity_identity(&self, pos: BlockPos) -> Option<u32> {
+        self.block_entities.identity(pos)
+    }
+
     /// `getBlockEntity(pos)`, mutably.
     #[inline]
     pub fn block_entity_mut(&mut self, pos: BlockPos) -> Option<&mut BlockEntity> {
@@ -798,6 +826,16 @@ impl Level {
     /// `tickBlockEntities`: pending tickers join, then every live ticker in a block ticking
     /// chunk runs if its block still fits its block entity; removed ones leave the list.
     pub fn tick_block_entities(&mut self) {
+        match self.timings.take() {
+            Some(mut timings) => {
+                self.tick_block_entities_with(&mut *timings);
+                self.timings = Some(timings);
+            }
+            None => self.tick_block_entities_with(&mut Untimed),
+        }
+    }
+
+    fn tick_block_entities_with<T: Timer>(&mut self, timer: &mut T) {
         let store = &mut self.block_entities;
         let pending = std::mem::take(&mut store.pending);
         store.tickers.extend(pending);
@@ -826,7 +864,11 @@ impl Level {
                 .get(pos)
                 .is_some_and(|entity| is_valid(entity, state))
             {
+                let mark = timer.start();
                 ticker(self, pos, state);
+                timer.record(pos, mark, || {
+                    BlockCost::BlockEntity(state.block().info().block_entity)
+                });
             }
         }
         self.block_entities.tickers.truncate(kept);
@@ -883,7 +925,7 @@ impl Level {
             .filter(|d| d.kind == Some(kind))
             .and_then(|d| {
                 let mut input = &d.nbt[..];
-                let mut budget = soulshale_nbt::Budget::file();
+                let mut budget = soulshale_nbt::Budget::record(input.len());
                 match soulshale_nbt::read::read_network(&mut input, &mut budget) {
                     Ok(Some(Tag::Compound(c))) => Some(c),
                     _ => None,
@@ -984,7 +1026,7 @@ impl Level {
                 continue;
             }
             let mut input = &data.nbt[..];
-            let mut budget = soulshale_nbt::Budget::file();
+            let mut budget = soulshale_nbt::Budget::record(input.len());
             let Ok(Some(Tag::Compound(nbt))) =
                 soulshale_nbt::read::read_network(&mut input, &mut budget)
             else {

@@ -113,6 +113,10 @@ fn convert_and_export_keep_every_chunk() {
     assert_eq!(detect(&level, &dims).unwrap(), Some(WorldFormat::Soulshale));
     assert_eq!(count_files(&level, WorldFormat::Anvil), 0);
     assert_eq!(count_files(&backup.join("world"), WorldFormat::Anvil), 4);
+    // A deleted `soulshale/` folder does not turn the world into a new Anvil world (#713).
+    fs::remove_dir_all(level.join("soulshale")).unwrap();
+    assert_eq!(detect(&level, &dims).unwrap(), Some(WorldFormat::Soulshale));
+    assert!(marker_path(&level).exists());
     assert!(
         level
             .join("soulshale")

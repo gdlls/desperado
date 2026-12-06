@@ -70,7 +70,7 @@ impl Digging {
                 // `mayInteract` refuses: Vanilla answers with the build limit message.
                 build_limit_message(sink, true, max_y);
             } else if !ctx.hooks.player_interact(
-                ctx.level.hook_world(),
+                ctx.hook_world(),
                 ctx.actor.uuid,
                 soulshale_abi::interact::USE_ON_BLOCK,
                 hand_index(p.hand),
@@ -83,6 +83,11 @@ impl Digging {
                         .and_then(|i| u32::try_from(i).ok())
                         .unwrap_or(0),
                     ctx.level.block(pos),
+                    Some(soulshale_base::Vec3::new(
+                        f64::from(p.cursor_x),
+                        f64::from(p.cursor_y),
+                        f64::from(p.cursor_z),
+                    )),
                 )),
             ) {
                 // A plugin cancelled the use: the block updates below correct the client.
@@ -436,7 +441,14 @@ impl Digging {
             return done;
         }
         if used == soulshale_data::item::ids::END_CRYSTAL {
-            if !ctx.level.use_end_crystal(pos, ctx.actor.entity) {
+            let placing = crate::gameplay_actions::Placing {
+                player: ctx.actor.entity,
+                against: pos,
+                face,
+                hand: hand_index(hand),
+                item: &stack,
+            };
+            if !ctx.level.use_end_crystal(pos, &placing) {
                 return false;
             }
             if !ctx.actor.creative() {
@@ -617,6 +629,7 @@ impl Digging {
                 player,
                 creative,
                 &spectators,
+                hand_index(hand),
             ) {
                 Placed::Success
             } else {
@@ -628,7 +641,15 @@ impl Digging {
             )
         } else {
             crate::decoration::hanging::use_on(
-                level, kind, pos, face, &mut held, player, true, creative,
+                level,
+                kind,
+                pos,
+                face,
+                &mut held,
+                player,
+                true,
+                creative,
+                hand_index(hand),
             )
         };
         if result == Placed::Success {
@@ -714,7 +735,7 @@ impl Digging {
                 state: Some(ctx.level.block(target)),
                 ..crate::hooks::Event::new(soulshale_abi::event::BLOCK_IGNITE)
             };
-            ctx.hooks.event(ctx.level.hook_world(), &mut ev);
+            ctx.hooks.event(ctx.hook_world(), &mut ev);
             if ev.cancelled {
                 return false;
             }

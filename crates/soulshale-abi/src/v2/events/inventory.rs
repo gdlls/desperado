@@ -35,6 +35,9 @@ decl! {
         pub mod menu_flag: u32 {
             /// The menu was opened by a plugin (`inventories.open_menu`).
             PLUGIN = 1,
+            /// Since 2.11. `INVENTORY_CLOSE`: the player closed it itself (its client); without
+            /// it the server closed it.
+            CLIENT = 2,
         }
         /// Recipe books, Vanilla's `RecipeBookType` ids.
         pub mod recipe_book: u32 {

@@ -38,6 +38,9 @@ pub struct BlockInfo {
     pub max_horizontal_offset: f32,
     pub max_vertical_offset: f32,
     pub dynamic_shape: bool,
+    /// Using it can do something: its class (or the class it extends) declares `useWithoutItem`
+    /// or `useItemOn`.
+    pub interactable: bool,
     /// Item id, or `u16::MAX` if the block has no item.
     pub item: u16,
     /// Block entity type id, or `u16::MAX` if the block has none.

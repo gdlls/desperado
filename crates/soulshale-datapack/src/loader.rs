@@ -520,8 +520,12 @@ fn read_tags(
     Ok(tags)
 }
 
-/// Resolves nested tags. A tag with missing required references (or a cycle) fails with the
-/// list of what is missing, like Vanilla's tag loader.
+/// Deepest chain of tags referring to tags that is resolved; deeper ones fail instead of
+/// exhausting the stack.
+const MAX_TAG_NESTING: usize = 512;
+
+/// Resolves nested tags. A tag with missing required references (or a cycle, or nesting deeper
+/// than [`MAX_TAG_NESTING`]) fails with the list of what is missing, like Vanilla's tag loader.
 fn resolve_tags(
     raw: &BTreeMap<String, Vec<TagValue>>,
     exists: impl Fn(&str) -> bool,
@@ -538,6 +542,13 @@ fn resolve_tags(
         }
         if stack.iter().any(|t| t == tag) {
             done.insert(tag.to_owned(), Err(vec![format!("#{tag} (cycle)")]));
+            return;
+        }
+        if stack.len() >= MAX_TAG_NESTING {
+            done.insert(
+                tag.to_owned(),
+                Err(vec![format!("#{tag} (nested too deep)")]),
+            );
             return;
         }
         stack.push(tag.to_owned());

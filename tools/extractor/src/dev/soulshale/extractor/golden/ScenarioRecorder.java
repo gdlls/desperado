@@ -320,7 +320,11 @@ public final class ScenarioRecorder {
     String biome = world.has("biome") ? world.get("biome").getAsString() : "minecraft:plains";
     // A session replay (#152): the recorded world's chunks instead of flat layers; missing
     // chunks come from the normal generator.
+    // A relative path is next to the scenario (repository scenarios).
     Path snapshot = world.has("snapshot") ? Path.of(world.get("snapshot").getAsString()) : null;
+    if (snapshot != null && !snapshot.isAbsolute() && scenarioDir != null) {
+      snapshot = scenarioDir.resolve(snapshot);
+    }
     boolean snapshotEntities = world.has("entities") && world.get("entities").getAsBoolean();
     List<ParityServer.Layer> layers = snapshot != null ? null : new ArrayList<>();
     if (snapshot != null) {

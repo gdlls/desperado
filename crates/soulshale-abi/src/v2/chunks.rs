@@ -29,6 +29,11 @@ decl! {
             /// light follow the new blocks either way.
             UPDATE = 2,
         }
+        /// Since 2.4. Limits of the chunks interface.
+        pub mod chunk_limits: u32 {
+            /// The most chunks one `capture_queued` call captures.
+            MAX_CAPTURE_BATCH = 4096,
+        }
         /// Options of `request`.
         pub mod chunk_request_flag: u32 {
             /// Generates the chunk when it never was; without it a chunk that was never
@@ -110,7 +115,7 @@ decl! {
 
 interface! {
     /// Chunks of a world.
-    pub interface Chunks = "soulshale.chunks" (2, 3), export soulshale_chunks {
+    pub interface Chunks = "soulshale.chunks" (2, 4), export soulshale_chunks {
         /// How far a chunk is loaded ([`chunk_state`]).
         fn state(ctx: Ctx, world: WorldHandle, x: i32, z: i32) -> u32 [read(world)];
         /// Loads a chunk now, generating it when it never was: the owner waits. It stays loaded
@@ -186,6 +191,18 @@ interface! {
         fn light(ctx: Ctx, world: WorldHandle, x: i32, z: i32) -> Bytes [read(world)];
         /// Since 2.3. The loaded (full) chunks, packed as [`Chunks::force_loaded`] packs them.
         fn loaded(ctx: Ctx, world: WorldHandle) -> Each<i64> [read(world)];
+        /// Since 2.4. `capture` of many chunks from a thread that runs no plugin callback (a
+        /// map renderer's threads): one task on the world's owner captures every chunk of
+        /// `chunks` (packed as [`Chunks::force_loaded`] packs them) between its ticks, the
+        /// call waits and writes one capture handle per chunk to `out`, which has the same
+        /// length. Complete each with `capture_nbt` (on any thread, in parallel) or free it
+        /// with `release_capture`. At most [`chunk_limits::MAX_CAPTURE_BATCH`] chunks
+        /// ([`status::LIMIT`]); [`status::INVALID_ARGUMENT`] for a chunk outside the world's
+        /// coordinate limits or `out` of another length; [`status::WRONG_OWNER`] from a
+        /// callback (waiting there could deadlock). Nothing is captured when it fails.
+        fn capture_queued(plugin: PluginId, world: WorldHandle, chunks: Items<i64>, out: ItemsMut<u64>) [host];
+        /// Since 2.4. Frees a capture without completing it; nothing for an unknown handle.
+        fn release_capture(plugin: PluginId, capture: u64) [host];
     }
 }
 

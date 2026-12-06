@@ -672,7 +672,7 @@ pub fn detect_players(
 ) {
     out.clear();
     for (id, p) in level.entities.players.iter() {
-        if p.game_mode == GameMode::Spectator || !creative && p.game_mode == GameMode::Creative {
+        if p.unseen() || !creative && p.game_mode == GameMode::Creative {
             continue;
         }
         let Some(e) = level.entities.store.get(id) else {

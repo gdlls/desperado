@@ -740,8 +740,7 @@ pub(super) fn pushable(
         return crate::entities::mob_pushable(chunks, ents, id, m);
     }
     if let Some(p) = ents.player(id) {
-        return p.game_mode != soulshale_config::GameMode::Spectator
-            && !p.survival.is_dead_or_dying();
+        return !p.unseen() && !p.survival.is_dead_or_dying();
     }
     ents.boat(id).is_some() || ents.minecart(id).is_some()
 }

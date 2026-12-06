@@ -576,6 +576,20 @@ mod v2_fakes {
         ) -> soulshale_plugin_host::v2::Result<soulshale_abi::v2::players::PlayTimes> {
             Err(soulshale_plugin_host::v2::Error::unsupported())
         }
+        fn position(
+            &self,
+            _: &soulshale_plugin_host::v2::Caller<'_>,
+            _: soulshale_abi::Uuid,
+        ) -> soulshale_plugin_host::v2::Result<soulshale_abi::v2::players::PlayerPosition> {
+            Err(soulshale_plugin_host::v2::Error::unsupported())
+        }
+        fn positions(
+            &self,
+            _: &soulshale_plugin_host::v2::Caller<'_>,
+            _: &mut dyn FnMut(&soulshale_abi::v2::players::PlayerPosition),
+        ) -> soulshale_plugin_host::v2::Result<()> {
+            Err(soulshale_plugin_host::v2::Error::unsupported())
+        }
     }
     impl v2::NetworkGlobal for FakeServer {
         fn send_connection(&self, _: &v2::Caller<'_>, _: u64, _: &[u8], _: u32) -> v2::Result<()> {
@@ -820,6 +834,23 @@ mod v2_fakes {
         }
     }
     impl v2::ServerGlobal for FakeServer {
+        fn set_max_players(&self, _: &v2::Caller<'_>, _: i32) -> v2::Result<()> {
+            Err(v2::Error::unsupported())
+        }
+        fn set_pause_when_empty(&self, _: &v2::Caller<'_>, _: i32) -> v2::Result<()> {
+            Err(v2::Error::unsupported())
+        }
+        fn set_respawn_world(
+            &self,
+            _: &v2::Caller<'_>,
+            _: soulshale_abi::v2::WorldHandle,
+        ) -> v2::Result<()> {
+            Err(v2::Error::unsupported())
+        }
+        fn update_resources(&self, _: &v2::Caller<'_>) -> v2::Result<()> {
+            Err(v2::Error::unsupported())
+        }
+
         fn broadcast(&self, _: &v2::Caller<'_>, _: Text<'_>) -> v2::Result<()> {
             Ok(())
         }

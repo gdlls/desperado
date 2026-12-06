@@ -32,6 +32,10 @@ const POLL: Duration = Duration::from_millis(200);
 const PING_TIMEOUT: Duration = Duration::from_secs(1);
 /// How often idle servers are looked for.
 const IDLE_TICK: Duration = Duration::from_secs(5);
+/// Wait after the first failed start before the next; doubled with every further failure.
+const BACKOFF_FIRST: Duration = Duration::from_secs(5);
+/// Longest wait between two starts after failures.
+const BACKOFF_MAX: Duration = Duration::from_secs(300);
 
 /// Where a server on demand is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -64,6 +68,15 @@ pub(crate) trait Ops: Send + Sync {
     fn console(&self, name: &str, line: &str) -> Result<(), String>;
     /// Whether the server at `address` answers a status ping.
     fn alive(&self, address: &str) -> BoxFuture<bool>;
+    /// Whether a process a `command` start launched for `name` still runs (`None`: not known,
+    /// no such process).
+    fn running(&self, _name: &str) -> Option<bool> {
+        None
+    }
+    /// Ends the process a `command` start launched for `name` (the server itself when the
+    /// command runs it with `exec` or as its only command): asks it to end, or kills it
+    /// (`force`).
+    fn kill(&self, _name: &str, _force: bool) {}
     /// Copies of the console inputs of the processes `command` starts launched, by server, for
     /// a new proxy process (`proxy upgrade`).
     #[cfg(unix)]
@@ -85,6 +98,10 @@ struct Inner {
     error: String,
     /// How the process of the last `command` start ended, once it has.
     exited: Option<Result<(), String>>,
+    /// Failed starts in a row.
+    failures: u32,
+    /// No new start before this, after a failed one.
+    retry_at: Option<Instant>,
 }
 
 impl Server {
@@ -96,6 +113,26 @@ impl Server {
 
     fn touch(&self, now: Instant) {
         self.inner().last_active = now;
+    }
+
+    /// How long a new start has to wait after failed ones.
+    fn backoff(&self, now: Instant) -> Option<Duration> {
+        let wait = self.inner().retry_at?.saturating_duration_since(now);
+        (!wait.is_zero()).then_some(wait)
+    }
+
+    /// Notes a start that worked (`ok`) or failed: failures make the next start wait.
+    fn started(&self, ok: bool, now: Instant) {
+        let mut inner = self.inner();
+        if ok {
+            inner.failures = 0;
+            inner.retry_at = None;
+            return;
+        }
+        let exp = inner.failures.min(16);
+        inner.failures = inner.failures.saturating_add(1);
+        let wait = BACKOFF_FIRST.saturating_mul(1u32 << exp).min(BACKOFF_MAX);
+        inner.retry_at = now.checked_add(wait);
     }
 
     /// Moves from one of `from` to `to`; whether it did.
@@ -147,6 +184,8 @@ impl OnDemand {
                 last_active: Instant::now(),
                 error: String::new(),
                 exited: None,
+                failures: 0,
+                retry_at: None,
             }),
         });
         servers.insert(Arc::from(name), Arc::clone(&server));
@@ -162,6 +201,13 @@ impl OnDemand {
         servers
             .get(name)
             .map_or(State::Unknown, |s| *s.state.borrow())
+    }
+
+    /// Whether server `name` is stopped and its process (if this proxy knows it) has ended,
+    /// so its port and folder are free.
+    pub(crate) fn stopped(&self, name: &str) -> bool {
+        matches!(self.state(name), State::Stopped | State::Unknown)
+            && self.ops.running(name) != Some(true)
     }
 
     /// A status ping showed whether a server not looked at yet runs.
@@ -205,6 +251,13 @@ impl OnDemand {
                 State::Running => return Ok(!waited),
                 State::Stopped if saw_start => return Err(server.inner().error.clone()),
                 State::Unknown | State::Stopped => {
+                    if let Some(wait) = server.backoff(Instant::now()) {
+                        let error = server.inner().error.clone();
+                        return Err(format!(
+                            "{error}; the next try is possible in {} s",
+                            wait.as_millis().div_ceil(1000).max(1)
+                        ));
+                    }
                     if server.change(&[State::Unknown, State::Stopped], State::Starting) {
                         tokio::spawn(Arc::clone(self).start(
                             Arc::clone(&server),
@@ -237,13 +290,25 @@ impl OnDemand {
             .await
         {
             Ok(()) => {
+                server.started(true, Instant::now());
                 server.touch(Instant::now());
                 server.change(&[State::Starting], State::Running);
             }
             Err(e) => {
                 log::warn!("Could not start {name}: {e}");
+                server.started(false, Instant::now());
                 server.inner().error = e;
                 server.change(&[State::Starting], State::Stopped);
+                // A process that comes up late would hold the port of a server taken as
+                // stopped: it is ended, and killed if it does not end in time.
+                if self.ops.running(&name) == Some(true) {
+                    self.ops.kill(&name, false);
+                    tokio::time::sleep(settings.stop_timeout).await;
+                    if self.ops.running(&name) == Some(true) {
+                        log::warn!("Killing {name}: it did not end after its failed start");
+                        self.ops.kill(&name, true);
+                    }
+                }
             }
         }
     }
@@ -257,6 +322,16 @@ impl OnDemand {
     ) -> Result<(), String> {
         if self.ops.alive(address).await {
             return Ok(());
+        }
+        // The process of its last run may still be saving: a second one would share its
+        // folder and port.
+        let ended_by = Instant::now().checked_add(settings.stop_timeout);
+        while self.ops.running(name) == Some(true) {
+            if ended_by.is_none_or(|d| Instant::now() >= d) {
+                log::warn!("Starting {name} although its previous process still runs");
+                break;
+            }
+            tokio::time::sleep(POLL).await;
         }
         let started = Instant::now();
         log::info!("Starting {name} on demand");
@@ -493,18 +568,29 @@ pub(crate) fn watch_idle(shared: &Arc<Shared>) {
                 // The new proxy process looks after the servers now.
                 continue;
             }
+            // Everybody keeps a server running; vanished admins do not make a world used.
             let mut counts: HashMap<Arc<str>, usize> = HashMap::new();
+            let mut visible: HashMap<Arc<str>, usize> = HashMap::new();
             if let Ok(players) = shared.players.lock() {
-                for server in players.values().filter_map(|p| p.server.as_ref()) {
+                for p in players.values() {
+                    let Some(server) = p.server.as_ref() else {
+                        continue;
+                    };
                     let n = counts.entry(Arc::clone(server)).or_insert(0);
                     *n = n.saturating_add(1);
+                    if !p.vanished {
+                        let n = visible.entry(Arc::clone(server)).or_insert(0);
+                        *n = n.saturating_add(1);
+                    }
                 }
             }
             // Players still on the previous proxy process (`proxy upgrade`).
             shared.handover.add_remote(&mut counts);
+            shared.handover.add_remote(&mut visible);
             let now = Instant::now();
             if let Some(worlds) = &shared.worlds {
-                worlds.tick(&shared.on_demand, &counts, now);
+                worlds.tick(&shared.on_demand, &visible, now);
+                worlds.enforce(&shared);
             }
             shared.on_demand.tick(
                 now,

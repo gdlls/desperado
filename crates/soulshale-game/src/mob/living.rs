@@ -37,7 +37,7 @@ mod sounds;
     reason = "re-exports the split-off items to the sibling modules"
 )]
 pub use sounds::*;
-pub(super) mod travel;
+pub(crate) mod travel;
 pub use block_effects::*;
 pub use fluids::*;
 pub use pushing::*;
@@ -187,9 +187,14 @@ fn base_tick(t: &mut Tick<'_, '_>) {
     if in_lava {
         t.mob().fall_distance *= 0.5;
     }
-    if t.pos().y < f64::from(t.level.min_y() - 64) {
+    if let Some(amount) = t
+        .level
+        .settings
+        .void_damage
+        .damage_at(t.pos().y, t.level.min_y())
+    {
         let source = DamageSource::of(t.env.types.out_of_world);
-        hurt_self(t, source, 4.0);
+        hurt_self(t, source, amount);
     }
     let on_fire = t.mob_ref().fire_ticks > 0;
     t.core_mut().set_flags(EntityFlags::ON_FIRE, on_fire);
@@ -527,6 +532,7 @@ fn ai_step(t: &mut Tick<'_, '_>) {
     }
     if t.mob_ref().kind.burns_in_daylight()
         && t.mob_ref().is_alive()
+        && t.ents.paper(t.id).is_none_or(|s| s.burns_in_day)
         && sun_burn::is_sun_burn_tick(t)
     {
         // `burnUndead`: a helmet takes the sun (and wears), else `igniteForSeconds(8)`.
@@ -812,7 +818,11 @@ fn check_fall_damage(
     }
     if on_ground {
         let distance = t.mob_ref().fall_distance;
-        if distance > 0.0 {
+        // Paper's `EntityLandEvent`: cancelled, the landing does nothing.
+        if distance > 0.0
+            && let Some(distance) =
+                crate::gameplay_actions::entity_land(t.ents, t.id, on_pos, distance)
+        {
             // `TurtleEggBlock.fallOn`: zombies land on eggs without breaking them.
             if on_state.block() == soulshale_data::block::ids::TURTLE_EGG
                 && !crate::mob::fam::undead::zombies::is_zombie(t.mob_ref().kind)
@@ -1047,6 +1057,17 @@ fn server_ai_step(t: &mut Tick<'_, '_>) {
     m.jump = false;
 }
 
+/// `Mob.shouldDespawnInPeaceful` with Paper's `despawnInPeacefulOverride`.
+pub fn despawns_in_peaceful(
+    ents: &crate::entities::Entities,
+    id: EntityId,
+    kind: super::Kind,
+) -> bool {
+    ents.paper(id)
+        .and_then(|s| s.peaceful_despawn)
+        .unwrap_or_else(|| !kind.allowed_in_peaceful())
+}
+
 /// `Mob.checkDespawn`.
 pub fn check_despawn(t: &mut Tick<'_, '_>) {
     // `Mob.checkDespawn`: armor stands and mannequins are no `Mob`.
@@ -1054,7 +1075,7 @@ pub fn check_despawn(t: &mut Tick<'_, '_>) {
         return;
     }
     if t.env.difficulty == crate::survival::rules::Difficulty::Peaceful
-        && !t.mob_ref().kind.allowed_in_peaceful()
+        && despawns_in_peaceful(t.ents, t.id, t.mob_ref().kind)
     {
         t.mob().removed = true;
         return;
@@ -1085,6 +1106,7 @@ pub fn check_despawn(t: &mut Tick<'_, '_>) {
                     .ents
                     .player(player)
                     .is_some_and(|p| p.game_mode == soulshale_config::GameMode::Spectator)
+                && t.ents.affects_spawning(player)
             {
                 nearest = d;
             }
@@ -1157,6 +1179,6 @@ mod moving;
 mod pushable;
 pub use hooked::{heal, heal_entity, heal_for, ignite_by, ignite_self, regain};
 pub use moving::{move_by_piston, move_self};
-mod sun_burn;
+pub mod sun_burn;
 #[cfg(test)]
 mod tests;

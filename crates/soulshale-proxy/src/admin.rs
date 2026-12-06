@@ -36,7 +36,11 @@ pub(crate) fn run(shared: &Shared, sender: &Sender<'_>, line: &str) -> Option<Co
     let red = |s: String| Component::text(s).color(Color::Named(NamedColor::Red));
     let yellow = |s: String| Component::text(s).color(Color::Named(NamedColor::Yellow));
     Some(match command {
-        "glist" => yellow(player_list(shared, args.first().copied())),
+        "glist" => yellow(player_list(
+            shared,
+            args.first().copied(),
+            matches!(sender, Sender::Console),
+        )),
         "send" => match args.as_slice() {
             [who, target] => send(shared, sender, who, target),
             _ => red("Usage: /send <player|all|current> <server>".to_owned()),
@@ -57,7 +61,10 @@ pub(crate) fn run(shared: &Shared, sender: &Sender<'_>, line: &str) -> Option<Co
                 "Soulshale proxy {} for Minecraft {}: {} players, servers: {}.",
                 env!("CARGO_PKG_VERSION"),
                 soulshale_protocol::VERSION_ID,
-                shared.players.lock().map_or(0, |p| p.len()),
+                shared
+                    .players
+                    .lock()
+                    .map_or(0, |p| p.values().filter(|p| !p.vanished).count()),
                 config
                     .servers
                     .keys()
@@ -78,8 +85,13 @@ pub(crate) fn console(shared: &Arc<Shared>, line: &str) -> String {
     match words.next() {
         None => String::new(),
         Some("help") => "Commands: glist [server], send <player|all> <server>, alert <message>, \
-                         kick <player> [reason], proxy <reload|info|upgrade>, end"
+                         kick <player> [reason], vanish <player> [on|off], \
+                         proxy <reload|info|upgrade>, end"
             .to_owned(),
+        Some("vanish") => crate::vanish::console(shared, &words.collect::<Vec<_>>()),
+        Some("soul" | "soulshale") if line.split_whitespace().nth(1) == Some("vanish") => {
+            crate::vanish::console(shared, &words.skip(1).collect::<Vec<_>>())
+        }
         Some("kick") => {
             let Some(name) = words.next() else {
                 return "Usage: kick <player> [reason]".to_owned();
@@ -107,8 +119,9 @@ pub(crate) fn console(shared: &Arc<Shared>, line: &str) -> String {
     }
 }
 
-/// `glist`: the players of every server, or of one, and the total.
-pub(crate) fn player_list(shared: &Shared, only: Option<&str>) -> String {
+/// `glist`: the players of every server, or of one, and the total; vanished admins only for
+/// the console (marked).
+pub(crate) fn player_list(shared: &Shared, only: Option<&str>, console: bool) -> String {
     let config = shared.config();
     let Ok(players) = shared.players.lock() else {
         return String::new();
@@ -118,10 +131,16 @@ pub(crate) fn player_list(shared: &Shared, only: Option<&str>) -> String {
         if only.is_some_and(|o| !o.eq_ignore_ascii_case(server)) {
             continue;
         }
-        let mut names: Vec<&str> = players
+        let mut names: Vec<String> = players
             .values()
-            .filter(|p| p.server.as_deref() == Some(server.as_str()))
-            .map(|p| p.name.as_str())
+            .filter(|p| p.server.as_deref() == Some(server.as_str()) && (console || !p.vanished))
+            .map(|p| {
+                if p.vanished {
+                    format!("{} (vanished)", p.name)
+                } else {
+                    p.name.clone()
+                }
+            })
             .collect();
         names.sort_unstable();
         out.push_str(&format!(
@@ -135,7 +154,8 @@ pub(crate) fn player_list(shared: &Shared, only: Option<&str>) -> String {
     {
         return format!("There is no server named {server}.");
     }
-    out.push_str(&format!("{} players are online.", players.len()));
+    let total = players.values().filter(|p| console || !p.vanished).count();
+    out.push_str(&format!("{total} players are online."));
     out
 }
 

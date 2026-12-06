@@ -1,5 +1,5 @@
 //! `cargo xtask bench`: the benchmark suite. Every scenario runs against Soulshale and the
-//! reference servers (Paper, Vanilla, Pumpkin; Velocity for the proxy) on the benchmark server
+//! reference servers (Paper, Vanilla; Velocity for the proxy) on the benchmark server
 //! soulshale-bench (#186; `SOULSHALE_BENCH_HOST` overrides it) with
 //! the same settings (`soulshale-bench props`: seed, normal world, peaceful, view and
 //! simulation distance 10, offline mode) and a fresh world per scenario. The load bots
@@ -29,7 +29,7 @@ use crate::Result;
 mod servers;
 
 use crate::loadtest::{self, Session, Target, bench_cmd, bench_json, round};
-use servers::{PLAYER_SERVERS, THROTTLED_SERVERS, WORLD_SERVERS, target_of};
+use servers::{WORLD_SERVERS, target_of};
 
 mod measure;
 #[allow(
@@ -195,7 +195,7 @@ const SCENARIOS: &[Scenario] = &[
         title: "Mobs without players nearby: 4 000 animals in force-loaded chunks",
         what: "The animal farm in force-loaded chunks, with the only player 2 000 blocks away \
                (mob ticks nobody watches: despawn checks, AI, collisions, no tracking).",
-        servers: THROTTLED_SERVERS,
+        servers: WORLD_SERVERS,
         headline: ("mean MSPT", "ms", Better::Lower),
         kind: Kind::Built {
             setup: mobs_far,
@@ -265,7 +265,7 @@ const SCENARIOS: &[Scenario] = &[
         title: "World save",
         what: "20 bots fly at boat speed (72.7 blocks/s) through new terrain for 60 s, then \
                `save-all flush` until the server reports that everything is on disk.",
-        servers: &["soulshale", "paper", "vanilla"],
+        servers: WORLD_SERVERS,
         headline: ("save-all flush", "s", Better::Lower),
         kind: Kind::Save,
     },
@@ -277,9 +277,9 @@ const SCENARIOS: &[Scenario] = &[
                Soulshale: the chunk pipeline benchmark (`chunk_bench`: generation, light, \
                storage, then loading the same chunks from disk). Paper: the Chunky plugin \
                (radius 800, square) in the running server, with as many chunk worker threads \
-               as CPUs (`chunk-system.worker-threads`). Pumpkin has no pre-generation \
-               command (its chunk generation under load: Flying players).",
-        servers: &["soulshale", "paper", "pumpkin"],
+               as CPUs (`chunk-system.worker-threads`). Soulshale's rule profile does not \
+               change chunk generation; Vanilla has no pre-generation command.",
+        servers: WORLD_SERVERS,
         headline: ("chunks generated per second", "chunks/s", Better::Higher),
         kind: Kind::Pregen,
     },
@@ -290,7 +290,7 @@ const SCENARIOS: &[Scenario] = &[
                1 GiB, like a small Pterodactyl server: idle RSS, then one player walks \
                (sprint speed) and flies (10 blocks/s) straight through new terrain with the \
                movement checks on. Rubber-banding: server teleports of the bot.",
-        servers: &["soulshale", "pumpkin"],
+        servers: &["soulshale", "soulshale-paper"],
         headline: ("MSPT max with one moving player", "ms", Better::Lower),
         kind: Kind::Weak {
             limits: "1c1g",
@@ -326,7 +326,7 @@ const SCENARIOS: &[Scenario] = &[
                (circle) is there. Chunk wait: from a chunk entering a bot's view until it \
                arrived; missed: chunks that left the view again unsent. Server CPU per chunk: \
                CPU time of the server process divided by the chunks the bots received.",
-        servers: THROTTLED_SERVERS,
+        servers: WORLD_SERVERS,
         headline: ("holes near players at 100 boats", "%", Better::Lower),
         kind: Kind::Players {
             steps: &[
@@ -343,7 +343,7 @@ const SCENARIOS: &[Scenario] = &[
         title: "Players spread out",
         what: "Bots fly to random points within 1 500 blocks of the spawn and stay there: \
                every player has its own chunks.",
-        servers: PLAYER_SERVERS,
+        servers: WORLD_SERVERS,
         headline: ("MSPT p95 at 500 players", "ms", Better::Lower),
         kind: Kind::Players {
             steps: &[
@@ -360,7 +360,7 @@ const SCENARIOS: &[Scenario] = &[
         title: "Join storm",
         what: "1 000 bots join at 20 per second; then 1 000 more connect at once (up to 256 \
                logins at the same time).",
-        servers: PLAYER_SERVERS,
+        servers: WORLD_SERVERS,
         headline: ("time until the 1 000 more are in", "s", Better::Lower),
         kind: Kind::Players {
             steps: &[
@@ -377,7 +377,7 @@ const SCENARIOS: &[Scenario] = &[
         what: "Bots walk randomly within 48 blocks of the spawn, 60 s per step (measured over \
                the last 50 s), up to 5 000. A server that stops answering or drops the bots \
                ends its ramp there.",
-        servers: PLAYER_SERVERS,
+        servers: WORLD_SERVERS,
         headline: (
             "most players with MSPT p95 under 50 ms",
             "players",
@@ -538,13 +538,16 @@ fn suite(root: &Path, args: &[&str]) -> Result<()> {
     let mut results = Map::new();
     for scenario in &scenarios {
         let mut per_server = Map::new();
-        for &server in scenario.servers {
-            if only_servers
-                .as_ref()
-                .is_some_and(|o| !o.iter().any(|s| s == server))
-            {
-                continue;
-            }
+        let (run, skipped) = servers::select(
+            scenario.name,
+            scenario.servers,
+            !matches!(scenario.kind, Kind::Pregen),
+            only_servers.as_deref(),
+        );
+        for line in skipped {
+            println!("{line}");
+        }
+        for server in run {
             println!("== {} on {}", scenario.name, server);
             let result = measure(&mut ctx, scenario, server, repeat);
             if !dirty {
@@ -668,7 +671,7 @@ fn unsupported(reply: &Value) -> Value {
 }
 
 fn save(ctx: &mut Ctx, server: &str, target: Target) -> Result<Value> {
-    fresh_start(ctx, server, target, None)?;
+    fresh_start(ctx, server, target, target_of(server)?.1)?;
     let o = options(&[(20, "straight:boat", None)], 0, 0);
     let mut session = Session::open(&ctx.host, target, &o, &["--movement", "straight:boat"])?;
     let flown = (|| -> Result<Value> {
@@ -819,7 +822,6 @@ fn pregen(ctx: &mut Ctx, target: Target) -> Result<Value> {
                 "cpu_ms_per_chunk": round(median(cpu)),
             }))
         }
-        Target::Pumpkin => Err("unsupported: no pre-generation command".to_owned()),
         _ => Ok(json!({
             "status": "unsupported",
             "note": "no pre-generation tool",
@@ -908,36 +910,16 @@ fn environment(ctx: &Ctx) -> Value {
         ),
         "settings": "seed -578941029922802438, normal world, peaceful, view distance 10, simulation distance 10, offline mode, pause-when-empty off, a new world per scenario",
         "servers": {
-            "soulshale": format!("Soulshale dev {}, release-fast build, rule profile vanilla (paper and performance profiles as extra rows)", ctx.versions.get("soulshale").map_or("", String::as_str)),
+            "soulshale": format!("Soulshale dev {}, release-fast build, rule profile vanilla (game behaviour like Vanilla)", ctx.versions.get("soulshale").map_or("", String::as_str)),
+            "soulshale-paper": "the same Soulshale build with the rule profile paper (Paper's default optimisations as rules: activation range, spawning and the like)",
             "paper": format!("{} build 262, default configuration (Paper's own optimisations on), Java 25, -Xms1G -Xmx6G", ctx.versions.get("paper").map_or("Paper 26.3", String::as_str)),
             "vanilla": "Mojang's server.jar 26.3, Java 25, -Xms1G -Xmx6G",
-            "pumpkin": pumpkin_version(ctx.root),
             "velocity": "Velocity 4.3.1 build 45, Java 25, -Xms512M -Xmx2G, modern forwarding",
             "soulshale-proxy": "soulshale-proxy from the same commit, modern forwarding",
         },
-        "mspt": "Soulshale: every tick (tick log). Paper, Vanilla and Pumpkin: `/tick query` every 5 s (P50/P95/P99/mean of the last 100 ticks), averaged over the window; max is the highest P99 window.",
+        "mspt": "Soulshale: every tick (tick log). Paper and Vanilla: `/tick query` every 5 s (P50/P95/P99/mean of the last 100 ticks), averaged over the window; max is the highest P99 window.",
         "noise": NOISE,
     })
-}
-
-/// The Pumpkin release the benchmark server runs (`PUMPKIN_TAG` and `PUMPKIN_COMMIT` of the
-/// provisioning script) and why its numbers are not like-for-like.
-fn pumpkin_version(root: &Path) -> String {
-    let script =
-        std::fs::read_to_string(root.join("scripts/testserver/provision.sh")).unwrap_or_default();
-    let var = |name: &str| {
-        script
-            .lines()
-            .find_map(|l| l.strip_prefix(name)?.strip_prefix('='))
-            .map_or("?", |v| v.trim_matches('"'))
-            .to_owned()
-    };
-    format!(
-        "Pumpkin {} release binary (commit {}), defaults; not like-for-like: its world \
-         generation, mob AI and game mechanics are not Vanilla's, and commands it lacks are n/a",
-        var("PUMPKIN_TAG"),
-        var("PUMPKIN_COMMIT"),
-    )
 }
 
 /// Sends console commands; returns `{sent, failed, errors}`.

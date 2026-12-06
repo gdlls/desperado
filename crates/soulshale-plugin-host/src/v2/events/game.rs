@@ -59,7 +59,8 @@ pub(crate) fn fire(
             4 | 6 => super::inventory_v2::fire(e, text, c, conv, h),
             _ => super::only_v2::fire(e, text, c, conv, h),
         }
-    } else if e.kind < k::ENTITY_SPAWN {
+    } else if e.kind < k::ENTITY_SPAWN && e.kind != k::ENTITY_PICKUP_ITEM {
+        // the item pickup is numbered among the player events but is an entity event
         player(e, text, c, conv, h);
     } else if e.kind < k::BLOCK_DROP {
         entity(e, text, c, conv, h);
@@ -143,7 +144,18 @@ fn player(e: &mut GameEvent<'_>, text: &TextSlot, c: &mut bool, conv: &mut Conv,
                 e.cause
             };
             let item = conv.item(e.item);
-            record!(h, c, kind, e2::PlayerItemEvent { player, item, hand });
+            let entity = u(e.other);
+            record!(
+                h,
+                c,
+                kind,
+                e2::PlayerItemEvent {
+                    player,
+                    item,
+                    hand,
+                    entity
+                }
+            );
         }
         k::PLAYER_TOGGLE_SNEAK | k::PLAYER_TOGGLE_SPRINT | k::PLAYER_TOGGLE_FLIGHT => {
             let kind = crate::events::kinds::to_v2(e.kind).unwrap_or_default();
@@ -643,7 +655,10 @@ fn block(e: &mut GameEvent<'_>, text: &TextSlot, c: &mut bool, conv: &mut Conv, 
                     world,
                     player: u(e.player),
                     pos: at,
-                    state
+                    state,
+                    against: at,
+                    hand: 0,
+                    item: soulshale_abi::v2::item_stack::EMPTY
                 }
             );
         }

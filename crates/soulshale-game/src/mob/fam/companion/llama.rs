@@ -465,7 +465,7 @@ fn first_is_leashed(ents: &Entities, mut id: EntityId, mut counter: i32) -> bool
     }
 }
 
-fn leave_caravan(ents: &mut Entities, id: EntityId) {
+pub fn leave_caravan(ents: &mut Entities, id: EntityId) {
     let h = ents.mob(id).and_then(|m| st(m).caravan_head);
     if let Some(h) = h
         && let Some(hm) = ents.mob_mut(h)

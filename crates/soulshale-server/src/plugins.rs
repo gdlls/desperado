@@ -16,7 +16,7 @@ use soulshale_base::BlockPos;
 use soulshale_config::{Config, RuleSet};
 use soulshale_data::block::{BlockId, BlockState};
 use soulshale_game::entities::Entities;
-use soulshale_game::hooks::{GameHooks, HookWorld};
+use soulshale_game::hooks::{GameHooks, HookWorld, LentMenu};
 use soulshale_game::level::Level;
 use soulshale_plugin_host::{InteractTarget, Location, NewText, PluginHost, Settings, Text};
 use soulshale_protocol::text::Component;
@@ -31,15 +31,19 @@ mod ai;
 mod bedrock;
 mod bedrock_forms;
 mod biomes_light;
+mod block_props;
 pub(crate) mod block_spawn;
 mod blocks;
+mod body_props;
 mod bossbars;
+mod builtin_entries;
 mod bukkit_setup;
 mod chunk_batch;
 mod chunk_requests;
 mod chunk_state;
-mod chunks;
+pub(crate) mod chunks;
 mod client_events;
+mod combat_props;
 mod commands;
 mod data;
 mod dialogs;
@@ -60,8 +64,10 @@ mod loot;
 mod maps;
 mod menu_extras;
 mod mob_props;
+mod mob_state_props;
 mod network;
 mod npcs;
+mod object_state_props;
 mod owners;
 mod paper_props;
 mod physics;
@@ -78,9 +84,11 @@ mod scoreboard;
 mod server;
 mod world_effects;
 mod world_extras;
+mod world_props;
 mod worlds;
 
 pub(crate) use bedrock_forms::BedrockForms;
+pub(crate) use bukkit_setup::jars_allowed as bukkit_jars_allowed;
 pub(crate) use chunk_requests::tick_chunk_runtime;
 pub(crate) use chunk_state::PluginTickets;
 pub(crate) use client_events::{
@@ -95,13 +103,16 @@ pub(crate) use populators::with_populators;
 /// Priority of plugin background jobs in the compute pool (after urgent world work).
 const BACKGROUND_PRIORITY: u32 = 1 << 20;
 
-/// Loads the plugins of `dir/plugins` with the `plugins.*` settings.
-pub(crate) fn load(
+/// Loads the plugins of `dir/plugins` with the `plugins.*` settings. `prepared` runs when the
+/// Bukkit layer and its Java runtime are installed, before the plugins load; its result is
+/// returned with them.
+pub(crate) fn load<T>(
     dir: &std::path::Path,
     cache: &std::path::Path,
     config: &Config,
     pack: &crate::net::VanillaPack,
-) -> PluginHost {
+    prepared: impl FnOnce() -> T,
+) -> (PluginHost, T) {
     let rules = &config.server.plugins;
     let mut skip = Vec::new();
     if rules.enabled {
@@ -111,7 +122,8 @@ pub(crate) fn load(
             skip.push(bukkit_setup::LAYER_ID.to_owned());
         }
     }
-    PluginHost::load(
+    let prepared = prepared();
+    let host = PluginHost::load(
         &dir.join("plugins"),
         Settings {
             enabled: rules.enabled,
@@ -122,7 +134,8 @@ pub(crate) fn load(
             data_version: soulshale_data::version::DATA_VERSION,
             server_jar: hosting::server_jar(cache, pack),
         },
-    )
+    );
+    (host, prepared)
 }
 
 /// Paper's `PlayerAdvancementCriterionGrantEvent` for a player's advancements: asks the
@@ -261,12 +274,21 @@ impl Services {
             return Ok(u32::from(world.0));
         }
         let folder = crate::worlds::world_folder(&self.dir, &self.level_name, &spec.name, &key);
-        let saved = crate::worlds::saved_world(&folder.path, &key, spec.environment)
-            .map_err(|_| status::INVALID_ARGUMENT)?;
+        let saved =
+            crate::worlds::saved_world(&folder.path, &key, spec.environment).map_err(|e| {
+                log::warn!("Cannot load the world {}: {e}", spec.name);
+                status::INVALID_ARGUMENT
+            })?;
         let kind = match &saved {
             Some(saved) => saved.kind.clone(),
             None if !create => return Err(status::NOT_FOUND),
-            None => spec.environment.kind().to_owned(),
+            None => spec
+                .kind(global.packs.loaded().map(|p| &**p))
+                .map_err(|e| {
+                    log::warn!("Cannot create world {}: {e}", spec.name);
+                    status::INVALID_ARGUMENT
+                })?
+                .to_owned(),
         };
         let seed = saved.as_ref().map_or(0, |s| s.world_gen.seed);
         let world = global
@@ -308,6 +330,11 @@ pub(crate) trait ReadWorld {
     fn entities(&self) -> Result<&Entities, i32>;
     /// Its level; `WRONG_OWNER` when it is not readable here.
     fn level(&self) -> Result<&Level, i32>;
+    /// The attributes of `player` when the hook site lends them (the acting player, whose data
+    /// is out of the level while its packets are handled).
+    fn lent_attributes(&self, _player: u128) -> Option<soulshale_game::hooks::LentAttributes<'_>> {
+        None
+    }
 }
 
 impl ReadWorld for PluginWorld<'_> {
@@ -339,6 +366,9 @@ pub(crate) struct LevelView<'a> {
     /// The mob whose plugin goal runs, lent to the goal's call: its world reads through it,
     /// and the AI functions on the mob itself write through it ([`goals::MobTick`]).
     tick: Option<&'a mut (dyn goals::MobTick + 'a)>,
+    /// The player whose own click the event is, with its inventory and open menu: plugins
+    /// read and change them at once ([`LentMenu`]).
+    lent: Option<(u128, &'a mut (dyn LentMenu + 'a))>,
 }
 
 impl<'a> LevelView<'a> {
@@ -350,7 +380,51 @@ impl<'a> LevelView<'a> {
             stacks,
             leaving: None,
             tick: None,
+            lent: None,
         }
+    }
+
+    /// The view of a player's own click, with its inventory and open menu lent.
+    pub(crate) fn with_lent(mut self, player: u128, lent: &'a mut (dyn LentMenu + 'a)) -> Self {
+        self.lent = Some((player, lent));
+        self
+    }
+
+    /// The inventory of `player` when the hook site lends it (the acting player's, whose
+    /// inventory is out of the level while its packets are handled).
+    pub(crate) fn player_inventory(
+        &self,
+        player: u128,
+    ) -> Option<&soulshale_game::inventory::PlayerInventory> {
+        match &self.lent {
+            Some((uuid, lent)) if *uuid == player => Some(lent.inventory()),
+            _ => self
+                .world
+                .player
+                .filter(|(uuid, _)| *uuid == player)
+                .map(|(_, inventory)| inventory),
+        }
+    }
+
+    /// The lent open menu of `player` to read, when its own click lends it.
+    pub(crate) fn lent_ref(&self, player: u128) -> Option<&(dyn LentMenu + 'a)> {
+        match &self.lent {
+            Some((uuid, lent)) if *uuid == player => Some(&**lent),
+            _ => None,
+        }
+    }
+
+    /// The lent open menu of `player`, when its own click lends it.
+    pub(crate) fn lent_menu(&mut self, player: u128) -> Option<&mut (dyn LentMenu + 'a)> {
+        match &mut self.lent {
+            Some((uuid, lent)) if *uuid == player => Some(&mut **lent),
+            _ => None,
+        }
+    }
+
+    /// The level the lent menu holds (an open container's view of its world).
+    fn lent_level(&self) -> Option<&Level> {
+        self.lent.as_ref().and_then(|(_, lent)| lent.level())
     }
 
     /// The view of a plugin goal's call: the ticking mob's world, read through its tick.
@@ -375,6 +449,10 @@ impl ReadWorld for LevelView<'_> {
         self.id
     }
 
+    fn lent_attributes(&self, player: u128) -> Option<soulshale_game::hooks::LentAttributes<'_>> {
+        self.world.attributes.filter(|a| a.uuid == player)
+    }
+
     fn entities(&self) -> Result<&Entities, i32> {
         let world = self
             .tick
@@ -383,6 +461,7 @@ impl ReadWorld for LevelView<'_> {
         world
             .entities
             .or(world.level.map(|l| &l.entities))
+            .or(self.lent_level().map(|l| &l.entities))
             .ok_or(soulshale_abi::status::WRONG_OWNER)
     }
 
@@ -391,7 +470,10 @@ impl ReadWorld for LevelView<'_> {
             .tick
             .as_deref()
             .map_or(self.world, goals::MobTick::world);
-        world.level.ok_or(soulshale_abi::status::WRONG_OWNER)
+        world
+            .level
+            .or(self.lent_level())
+            .ok_or(soulshale_abi::status::WRONG_OWNER)
     }
 }
 
@@ -511,6 +593,20 @@ impl GameHooks for WorldHooks {
         GameHooks::event(&self.hooks(), world, event);
     }
 
+    fn event_lent(
+        &self,
+        world: HookWorld<'_>,
+        event: &mut soulshale_game::hooks::Event,
+        player: u128,
+        lent: &mut dyn LentMenu,
+    ) {
+        GameHooks::event_lent(&self.hooks(), world, event, player, lent);
+    }
+
+    fn deferred_writes(&self) -> u64 {
+        self.host.same_tick_world_tasks()
+    }
+
     fn entity_damage(
         &self,
         world: HookWorld<'_>,
@@ -548,8 +644,9 @@ impl GameHooks for WorldHooks {
         player: u128,
         pos: BlockPos,
         state: BlockState,
+        placed: &soulshale_game::hooks::BlockPlaced<'_>,
     ) -> bool {
-        self.hooks().block_place(world, player, pos, state)
+        self.hooks().block_place(world, player, pos, state, placed)
     }
 
     fn bed_enter(&self, player: u128, pos: BlockPos, state: BlockState) -> bool {
@@ -595,7 +692,7 @@ impl GameHooks for WorldHooks {
         action: u32,
         hand: u32,
         item: &soulshale_game::item::ItemStack,
-        block: Option<(BlockPos, u32, BlockState)>,
+        block: Option<soulshale_game::hooks::InteractBlock>,
     ) -> bool {
         self.hooks()
             .player_interact(world, player, action, hand, item, block)
@@ -709,6 +806,24 @@ impl GameHooks for Hooks<'_> {
         self.event_in(Some(&mut view), event);
     }
 
+    fn event_lent(
+        &self,
+        world: HookWorld<'_>,
+        event: &mut soulshale_game::hooks::Event,
+        player: u128,
+        lent: &mut dyn LentMenu,
+    ) {
+        if self.guard.is_some_and(|g| g.event(event)) || !self.host.wants(event.kind) {
+            return;
+        }
+        let mut view = self.view(world).with_lent(player, lent);
+        self.event_in(Some(&mut view), event);
+    }
+
+    fn deferred_writes(&self) -> u64 {
+        self.host.same_tick_world_tasks()
+    }
+
     fn entity_damage(
         &self,
         world: HookWorld<'_>,
@@ -748,7 +863,7 @@ impl GameHooks for Hooks<'_> {
         !self.host.wants(event::BLOCK_BREAK)
             || self.host.block_change(
                 Some(&mut self.view(world)),
-                false,
+                None,
                 self.world,
                 player,
                 [pos.x, pos.y, pos.z],
@@ -762,15 +877,22 @@ impl GameHooks for Hooks<'_> {
         player: u128,
         pos: BlockPos,
         state: BlockState,
+        placed: &soulshale_game::hooks::BlockPlaced<'_>,
     ) -> bool {
         use soulshale_abi::event;
         if self.guarded(player) {
             return false;
         }
+        let a = placed.against;
+        let facts = soulshale_plugin_host::PlaceFacts {
+            against: [a.x, a.y, a.z],
+            hand: placed.hand,
+            item: &soulshale_game::hooks::item_snbt(placed.item),
+        };
         !self.host.wants(event::BLOCK_PLACE)
             || self.host.block_change(
                 Some(&mut self.view(world)),
-                true,
+                Some(&facts),
                 self.world,
                 player,
                 [pos.x, pos.y, pos.z],
@@ -856,7 +978,7 @@ impl GameHooks for Hooks<'_> {
         action: u32,
         hand: u32,
         stack: &soulshale_game::item::ItemStack,
-        block: Option<(BlockPos, u32, BlockState)>,
+        block: Option<soulshale_game::hooks::InteractBlock>,
     ) -> bool {
         // Stepping on a block names no item.
         let item = if action == soulshale_abi::interact::PHYSICAL {
@@ -873,11 +995,12 @@ impl GameHooks for Hooks<'_> {
         if !self.host.wants(soulshale_abi::event::PLAYER_INTERACT) {
             return true;
         }
-        let state = block.map(|(_, _, state)| state_text(state));
-        let target = block.map(|(pos, face, _)| InteractTarget {
+        let state = block.map(|(_, _, state, _)| state_text(state));
+        let target = block.map(|(pos, face, _, cursor)| InteractTarget {
             pos: [pos.x, pos.y, pos.z],
             face,
             state: state.as_deref().unwrap_or(""),
+            cursor: cursor.map(|c| [c.x, c.y, c.z]),
         });
         self.host.player_interact(
             Some(&mut self.view(world)),

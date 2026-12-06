@@ -115,7 +115,7 @@ interface! {
     /// manager; after a change every player gets the recipes and the recipe book again
     /// (changes are applied together at the next tick). A plugin's recipes go when it is
     /// disabled. From any thread.
-    pub interface Recipes = "soulshale.recipes" (2, 1), export soulshale_recipes {
+    pub interface Recipes = "soulshale.recipes" (2, 2), export soulshale_recipes {
         /// The ids of all loaded recipes.
         fn list(plugin: PluginId) -> Each<Str> [global];
         /// A recipe (one element); [`status::NOT_FOUND`] for an unknown id. Special recipes
@@ -137,6 +137,16 @@ interface! {
         /// Since 2.1. Removes every recipe, the data packs' and the plugins' (Bukkit's
         /// `clearRecipes`), until the server stops; recipes added after it stay.
         fn clear(plugin: PluginId) [global];
+        /// Since 2.2. Crafts the items of a crafting grid (3 by 3 for 9 items, 2 by 2 for 4, row
+        /// by row; empty slots as [`item_stack::EMPTY`]) as a crafting table would in the world
+        /// (Bukkit's `craftItemResult`): nothing when no recipe matches, else first the result
+        /// (`assemble`), then for each slot of the grid what stays there after the craft
+        /// (`getRemainingItems`, e.g. empty buckets). [`status::INVALID_ARGUMENT`] for a grid of
+        /// another size. The grid's stacks stay the caller's.
+        fn craft(ctx: Ctx, world: WorldHandle, grid: Items<ItemStack>) -> Each<ItemStack> [read(world)];
+        /// Since 2.2. The id of the recipe [`Recipes::craft`] would use for the grid;
+        /// [`status::NOT_FOUND`] when none matches.
+        fn craft_recipe(ctx: Ctx, world: WorldHandle, grid: Items<ItemStack>) -> Str [read(world)];
     }
 }
 

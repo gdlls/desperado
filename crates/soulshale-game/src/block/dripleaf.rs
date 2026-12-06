@@ -33,6 +33,14 @@ fn entity_inside(level: &mut Level, state: BlockState, pos: BlockPos, entity: En
     if state.value("tilt") != Some("none") || level.has_neighbor_signal(pos) {
         return;
     }
+    // A vanished player does not tilt it.
+    if level
+        .entities
+        .player(entity)
+        .is_some_and(crate::player::PlayerData::vanished)
+    {
+        return;
+    }
     let Some(e) = level.entities.store.get(entity) else {
         return;
     };

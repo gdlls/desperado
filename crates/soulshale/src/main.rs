@@ -1,148 +1,23 @@
 //! The Soulshale server binary: a thin CLI over `soulshale-server`.
 
+mod alloc;
 mod cpu;
+mod handover;
 mod health;
 mod license;
 mod logfile;
 mod logger;
 mod runtime;
+#[cfg(unix)]
+mod sleep;
 mod terminal;
 
 use std::path::PathBuf;
 use std::process::ExitCode;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
 
-use soulshale_server::{ServerBuilder, StartError};
-
-// musl's allocator is slow with many threads; the static (Docker) build uses mimalloc, and so
-// does its glibc build for plugins (soulshale-gnu, feature `mimalloc`).
-#[cfg(any(target_env = "musl", feature = "mimalloc"))]
-#[global_allocator]
-static GLOBAL: Allocator = Allocator;
-
-/// mimalloc, with blocks of 128-512 KiB on pages of their own (#412).
-///
-/// mimalloc keeps blocks of 84-512 KiB on shared 4 MiB pages and hands a page back only once
-/// all its blocks are free: a few long-lived buffers of that size kept whole pages resident
-/// with freed buffers around them (about 12 MiB after a player walked). A block of more than
-/// 512 KiB gets a page of its own, which goes back as soon as the block is freed, and only its
-/// touched part is resident; so blocks from 128 KiB on are asked for at that size (below
-/// 128 KiB this saved nothing more). With the purge delay below, a freed page is reused
-/// before it goes back while such blocks come often (generating chunks), so they cost no
-/// more than on a shared page.
-#[cfg(any(target_env = "musl", feature = "mimalloc"))]
-struct Allocator;
-
-#[cfg(any(target_env = "musl", feature = "mimalloc"))]
-impl Allocator {
-    /// The smallest block that gets a page of its own.
-    const OWN_PAGE_MIN: usize = 128 * 1024;
-    /// The size a block with a page of its own is asked for: just above mimalloc's largest
-    /// block on shared pages (`MI_LARGE_MAX_OBJ_SIZE`, 512 KiB on 64-bit).
-    const OWN_PAGE: usize = 512 * 1024 + 1;
-
-    #[inline]
-    fn size(size: usize) -> usize {
-        if (Self::OWN_PAGE_MIN..Self::OWN_PAGE).contains(&size) {
-            Self::OWN_PAGE
-        } else {
-            size
-        }
-    }
-}
-
-#[cfg(any(target_env = "musl", feature = "mimalloc"))]
-mod mi {
-    use core::ffi::c_void;
-
-    // Part of the mimalloc library the global allocator links.
-    unsafe extern "C" {
-        pub fn mi_malloc_aligned(size: usize, alignment: usize) -> *mut c_void;
-        pub fn mi_realloc_aligned(p: *mut c_void, size: usize, alignment: usize) -> *mut c_void;
-    }
-}
-
-// SAFETY: mimalloc's functions as `mimalloc::MiMalloc` calls them; a block is only asked for
-// larger than the layout, and mimalloc frees and reallocates any of its blocks whatever size it
-// was asked for.
-#[cfg(any(target_env = "musl", feature = "mimalloc"))]
-unsafe impl std::alloc::GlobalAlloc for Allocator {
-    #[inline]
-    unsafe fn alloc(&self, layout: std::alloc::Layout) -> *mut u8 {
-        // SAFETY: see the impl.
-        unsafe { mi::mi_malloc_aligned(Self::size(layout.size()), layout.align()).cast() }
-    }
-
-    #[inline]
-    unsafe fn alloc_zeroed(&self, layout: std::alloc::Layout) -> *mut u8 {
-        // At its own size: zeroing a reused page of its own would touch all of it.
-        // SAFETY: see the impl.
-        unsafe { std::alloc::GlobalAlloc::alloc_zeroed(&mimalloc::MiMalloc, layout) }
-    }
-
-    #[inline]
-    unsafe fn dealloc(&self, ptr: *mut u8, layout: std::alloc::Layout) {
-        // SAFETY: see the impl.
-        unsafe { std::alloc::GlobalAlloc::dealloc(&mimalloc::MiMalloc, ptr, layout) }
-    }
-
-    #[inline]
-    unsafe fn realloc(&self, ptr: *mut u8, layout: std::alloc::Layout, new: usize) -> *mut u8 {
-        // SAFETY: see the impl.
-        unsafe { mi::mi_realloc_aligned(ptr.cast(), Self::size(new), layout.align()).cast() }
-    }
-}
-
-/// mimalloc's defaults for this server, set before mimalloc reads its options (the program's
-/// first constructors run before mimalloc's own); `MIMALLOC_<OPTION>` variables still win.
-/// Committing arena memory only on use keeps transparent huge pages from filling and freed
-/// memory from staying resident (#313: 20-60 MiB less RSS at idle and under load, #164).
-/// Freed pages go back after 10 ms (mimalloc's default; 100 ms for arena pages) instead of at
-/// once: the same RSS after load (the server's memory releases force it), and a page of its
-/// own ([`Allocator`]) freed and asked for again soon after is not faulted in anew (#412).
-#[cfg(all(target_os = "linux", any(target_env = "musl", feature = "mimalloc")))]
-#[used]
-#[unsafe(link_section = ".init_array.00100")]
-static MIMALLOC_DEFAULTS: extern "C" fn() = {
-    extern "C" fn set() {
-        unsafe extern "C" {
-            fn mi_option_set_default(option: core::ffi::c_int, value: core::ffi::c_long);
-        }
-        // mimalloc's `mi_option_t`: arena_eager_commit and purge_delay.
-        const ARENA_EAGER_COMMIT: core::ffi::c_int = 4;
-        const PURGE_DELAY: core::ffi::c_int = 15;
-        // SAFETY: only sets the default values of two options; allocates nothing.
-        unsafe {
-            mi_option_set_default(ARENA_EAGER_COMMIT, 0);
-            mi_option_set_default(PURGE_DELAY, 10);
-        }
-    }
-    set
-};
-
-/// Returns freed memory of the allocators to the system. glibc's malloc serves the server
-/// itself without mimalloc, and C libraries and the Bukkit layer's Java runtime always: its
-/// freed memory otherwise stays in the arenas of the threads that used it (#331).
-fn release_memory() {
-    #[cfg(any(target_env = "musl", feature = "mimalloc"))]
-    release_thread_memory();
-    #[cfg(all(target_os = "linux", target_env = "gnu"))]
-    // SAFETY: `malloc_trim` may be called from any thread at any time.
-    unsafe {
-        libc::malloc_trim(0);
-    }
-}
-
-/// Returns what the calling thread's mimalloc heap keeps: mimalloc reaches only that heap, so
-/// the server runs it on every thread ([`ServerBuilder::thread_memory_release`]).
-#[cfg(any(target_env = "musl", feature = "mimalloc"))]
-fn release_thread_memory() {
-    // Part of the mimalloc library the global allocator links.
-    unsafe extern "C" {
-        fn mi_collect(force: bool);
-    }
-    // SAFETY: `mi_collect` may be called from any thread at any time.
-    unsafe { mi_collect(true) };
-}
+use soulshale_server::{Ended, ServerBuilder, ServerHandle, StartError};
 
 const USAGE: &str = "\
 Usage: soulshale [command] [options]
@@ -153,6 +28,23 @@ Commands:
   convert          Convert the world into another format while the server is stopped
   export <target>  Write a copy of the world in another format into <target>
                    (default: a Vanilla (Anvil) copy of an own-format world)
+  backup list      List the backups (backup.directory of soulshale.toml)
+  backup restore <backup> [--to <folder>]
+                   Restore a backup (latest, its time stamp or its name): into
+                   <folder>, or in place of the worlds while the server is stopped
+                   (the worlds are kept as the backup before-restore first)
+  backup export <backup> [--to <file>]
+                   Write an incremental backup as one zip archive (default:
+                   <backup folder>/exports/<backup>.zip)
+  trim [--confirm] [--world <dimension>] [--inhabited <seconds>]
+                   Show which barely visited chunks a trim would remove (players spent
+                   at most trim.max-inhabited-seconds near them and left nothing);
+                   with --confirm remove them while the server is stopped. Removed
+                   chunks go to the undo store trim/ first
+  trim undo [--world <dimension>]
+                   Put back the chunks of the newest trim
+  trim purge [--world <dimension>]
+                   Delete the undo stores (the trims cannot be undone afterwards)
   upgrade-world    Rewrite every chunk of an own-format world written by an older
                    Minecraft version in this version (otherwise chunks are upgraded
                    when they are saved)
@@ -160,7 +52,7 @@ Commands:
   license          Print the licence (LICENSE) and notices (NOTICE); with --third-party
                    the licences of the third-party software in the program
 
-Options of run, health, convert, export and upgrade-world:
+Options of run, health, convert, export, backup, trim and upgrade-world:
   --dir <path>   Server folder with config files and worlds (default: current folder)
 
 Options of convert:
@@ -184,6 +76,11 @@ Environment:
                           (e.g. SOULSHALE_SERVER_PORT, SOULSHALE_MOTD)";
 
 fn main() -> ExitCode {
+    // The sleeping listener of `performance.sleep` touches nothing else.
+    #[cfg(unix)]
+    if let Some(code) = sleep::sleeping() {
+        return code;
+    }
     soulshale_config::adopt_legacy_env();
     let mut args = std::env::args().skip(1);
     let command = args.next();
@@ -193,6 +90,8 @@ fn main() -> ExitCode {
         Some("convert") => convert(args),
         Some("export") => export(args),
         Some("upgrade-world") => upgrade_world(args),
+        Some("backup") => backup(args),
+        Some("trim") => trim(args),
         Some("version" | "--version" | "-V") => {
             println!("{}\n{}", version(), about());
             ExitCode::SUCCESS
@@ -237,6 +136,11 @@ fn run(mut args: impl Iterator<Item = String>) -> ExitCode {
     // `soulshale-gnu`. In this order the process that logs is the one that decided.
     let baseline = cpu::dispatch();
     let runtime = runtime::dispatch(&dir, &version());
+    // SAFETY: the process has one thread yet (the logger starts below).
+    let handed = unsafe { soulshale_net::handover::Package::inherited() };
+    let program = handover::program();
+    #[cfg(unix)]
+    let woken = sleep::woken();
     logger::init();
     // An invalid configuration is reported by the server start; the file stays on then.
     if soulshale_config::Config::peek(&dir)
@@ -247,27 +151,64 @@ fn run(mut args: impl Iterator<Item = String>) -> ExitCode {
     }
     license::write_missing(&dir);
     runtime.log();
+    #[cfg(unix)]
+    let mut inherited = woken.map(|(inherited, why)| {
+        log::info!("Waking up from sleep: {why}");
+        inherited
+    });
     match baseline {
         Some(why) => log::info!("CPU build: {} ({why})", cpu::level()),
         None => log::info!("CPU build: {}", cpu::level()),
     }
+    #[cfg(unix)]
+    // SAFETY: geteuid has no preconditions and cannot fail.
+    if unsafe { libc::geteuid() } == 0 {
+        log::warn!(
+            "Running as root: a flaw in the server or a plugin would get full control of the \
+             machine. Start it as an unprivileged user."
+        );
+    }
 
+    let mut handed = match handed {
+        Some(Ok(package)) => Some(package),
+        Some(Err(e)) => {
+            log::error!("The players of the previous server process are lost: {e}");
+            None
+        }
+        None => None,
+    };
     let early_console = terminal::read_early();
+    // Ctrl-C and SIGTERM are handled from the start on: during the start they stop the server
+    // as soon as it can save, like Vanilla's shutdown hook.
+    let signals = Signals::install();
+    let server_signals = Arc::clone(&signals);
     // The tick loop runs on a thread named like Vanilla's, so log lines show "Server thread".
     let server_thread = std::thread::Builder::new()
         .name("Server thread".to_owned())
+        .stack_size(soulshale_server::compute::TICK_THREAD_STACK)
         .spawn(move || {
+            let signals = server_signals;
             let server = loop {
                 let mut builder = ServerBuilder::new(dir.clone());
                 builder.version(version());
-                builder.memory_release(release_memory);
-                #[cfg(any(target_env = "musl", feature = "mimalloc"))]
-                builder.thread_memory_release(release_thread_memory);
+                #[cfg(unix)]
+                {
+                    builder.sleep(true);
+                    if let Some(inherited) = inherited.take() {
+                        builder.inherit(inherited);
+                    }
+                }
+                builder.memory_release(alloc::release_memory);
+                #[cfg(any(alloc = "jemalloc", alloc = "mimalloc"))]
+                builder.thread_memory_release(alloc::release_thread_memory);
+                if let Some(package) = handed.take() {
+                    builder.adopt(package);
+                }
                 match builder.start() {
                     Ok(server) => break server,
                     Err(e @ StartError::Eula(_)) => {
                         log::error!("{e}");
-                        if !terminal::accept_eula(&dir) {
+                        if signals.stop_requested() || !terminal::accept_eula(&dir) {
                             return None;
                         }
                     }
@@ -278,15 +219,25 @@ fn run(mut args: impl Iterator<Item = String>) -> ExitCode {
                 }
             };
             let handle = server.handle();
-            let signal_handle = handle.clone();
-            if let Err(e) = ctrlc::set_handler(move || signal_handle.stop()) {
-                log::warn!("Cannot handle Ctrl-C and SIGTERM: {e}");
-            }
+            signals.running(&handle);
             terminal::spawn_console(handle, early_console);
-            Some(server.run())
+            Some(server.run_or_sleep())
         });
     let exit_code = match server_thread.map(|thread| thread.join()) {
-        Ok(Ok(code)) => code,
+        Ok(Ok(Some(Ended::KeepPlayers(code, package)))) => {
+            terminal::finish();
+            handover::exec(package, program.as_deref());
+            Some(code)
+        }
+        Ok(Ok(Some(Ended::Exit(code)))) => Some(code),
+        #[cfg(unix)]
+        Ok(Ok(Some(Ended::Sleep(handover)))) if !signals.stop_requested() => {
+            terminal::finish();
+            log::logger().flush();
+            return sleep::enter(handover);
+        }
+        Ok(Ok(Some(Ended::Sleep(_)))) => Some(0),
+        Ok(Ok(None)) => None,
         Ok(Err(_)) => {
             log::error!("The server thread crashed");
             None
@@ -304,6 +255,56 @@ fn run(mut args: impl Iterator<Item = String>) -> ExitCode {
     } else {
         terminal::hold_window();
         ExitCode::FAILURE
+    }
+}
+
+/// Ctrl-C and SIGTERM, installed before the server starts.
+#[derive(Default)]
+struct Signals {
+    /// A stop was asked for before the server ran.
+    requested: AtomicBool,
+    /// The running server.
+    handle: Mutex<Option<ServerHandle>>,
+}
+
+impl Signals {
+    fn install() -> Arc<Signals> {
+        let signals = Arc::new(Signals::default());
+        let handler = Arc::clone(&signals);
+        if let Err(e) = ctrlc::set_handler(move || handler.signal()) {
+            log::warn!("Cannot handle Ctrl-C and SIGTERM: {e}");
+        }
+        signals
+    }
+
+    /// A signal: stops the running server; during the start the server stops right after it
+    /// (a world half created is never left behind), and a second signal ends the process.
+    fn signal(&self) {
+        let handle = self.handle.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(handle) = handle.as_ref() {
+            // A server going to sleep stops instead.
+            self.requested.store(true, Ordering::SeqCst);
+            handle.stop();
+        } else if self.requested.swap(true, Ordering::SeqCst) {
+            log::warn!("Stopping without saving");
+            log::logger().flush();
+            std::process::exit(130);
+        } else {
+            log::info!("Stopping once the start finished (signal again to stop at once)");
+        }
+    }
+
+    fn stop_requested(&self) -> bool {
+        self.requested.load(Ordering::SeqCst)
+    }
+
+    /// The server runs: signals stop it from now on, and one during the start stops it now.
+    fn running(&self, server: &ServerHandle) {
+        let mut handle = self.handle.lock().unwrap_or_else(PoisonError::into_inner);
+        *handle = Some(server.clone());
+        if self.stop_requested() {
+            server.stop();
+        }
     }
 }
 
@@ -371,6 +372,120 @@ fn upgrade_world(mut args: impl Iterator<Item = String>) -> ExitCode {
         Ok(_) => ExitCode::SUCCESS,
         Err(e) => {
             log::error!("Upgrade failed: {e}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+/// `soulshale backup list | restore <backup> [--to <folder>] | export <backup> [--to <file>]`
+/// with `[--dir <path>]`.
+fn backup(mut args: impl Iterator<Item = String>) -> ExitCode {
+    let action = args.next();
+    let mut dir = PathBuf::from(".");
+    let mut backup = None;
+    let mut to = None;
+    while let Some(arg) = args.next() {
+        let target = match arg.as_str() {
+            "--dir" => &mut dir,
+            "--to" => to.insert(PathBuf::new()),
+            _ if backup.is_none() && !arg.starts_with("--") => {
+                backup = Some(arg);
+                continue;
+            }
+            _ => {
+                eprintln!("Invalid option {arg:?}\n\n{USAGE}");
+                return ExitCode::FAILURE;
+            }
+        };
+        let Some(value) = args.next() else {
+            eprintln!("{arg} needs a path\n\n{USAGE}");
+            return ExitCode::FAILURE;
+        };
+        *target = PathBuf::from(value);
+    }
+    logger::init();
+    let result = match (action.as_deref(), backup.as_deref()) {
+        (Some("list"), None) => soulshale_server::backup_list(&dir).map(|list| {
+            if list.is_empty() {
+                println!("No backups");
+            }
+            for b in list {
+                println!(
+                    "{:<40} {:>12} bytes  {}",
+                    b.display(),
+                    b.size,
+                    b.path.display()
+                );
+            }
+        }),
+        (Some("restore"), Some(backup)) => {
+            soulshale_server::backup_restore(&dir, backup, to.as_deref()).map(|stats| {
+                if let Some(saved) = &stats.saved {
+                    log::info!("The replaced worlds are kept as {}", saved.display());
+                }
+                log::info!(
+                    "Restored {backup}: {} files ({} bytes)",
+                    stats.files,
+                    stats.bytes
+                );
+            })
+        }
+        (Some("export"), Some(backup)) => soulshale_server::backup_export(&dir, backup, to)
+            .map(|(out, len)| log::info!("Exported {backup} to {} ({len} bytes)", out.display())),
+        _ => {
+            eprintln!("backup needs list, restore <backup> or export <backup>\n\n{USAGE}");
+            return ExitCode::FAILURE;
+        }
+    };
+    match result {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => {
+            log::error!("Backup {}: {e}", action.unwrap_or_default());
+            ExitCode::FAILURE
+        }
+    }
+}
+
+/// `soulshale trim [undo | purge] [--confirm] [--world <dimension>] [--inhabited <seconds>]
+/// [--dir <path>]`.
+fn trim(args: impl Iterator<Item = String>) -> ExitCode {
+    let mut args = args.peekable();
+    let action = match args.peek().map(String::as_str) {
+        Some("undo" | "purge") => args.next(),
+        _ => None,
+    };
+    let mut dir = PathBuf::from(".");
+    let mut world = None;
+    let mut seconds = None;
+    let mut confirm = false;
+    while let Some(arg) = args.next() {
+        if arg == "--confirm" {
+            confirm = true;
+            continue;
+        }
+        let value = args.next();
+        match (arg.as_str(), value) {
+            ("--dir", Some(path)) => dir = PathBuf::from(path),
+            ("--world", Some(name)) => world = Some(name),
+            ("--inhabited", Some(n)) if n.parse::<u32>().is_ok_and(|n| n <= 3600) => {
+                seconds = n.parse().ok();
+            }
+            _ => {
+                eprintln!("Invalid option {arg:?}\n\n{USAGE}");
+                return ExitCode::FAILURE;
+            }
+        }
+    }
+    let action = match action.as_deref() {
+        Some("undo") => soulshale_server::TrimAction::Undo,
+        Some("purge") => soulshale_server::TrimAction::Purge,
+        _ => soulshale_server::TrimAction::Trim { confirm, seconds },
+    };
+    logger::init();
+    match soulshale_server::trim_world(&dir, world.as_deref(), action) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => {
+            log::error!("Trim failed: {e}");
             ExitCode::FAILURE
         }
     }

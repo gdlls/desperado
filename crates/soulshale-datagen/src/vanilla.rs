@@ -1,5 +1,5 @@
 //! Server jars: download with SHA-1 check, Mojang's data generator, the remapper for obfuscated
-//! jars, our extractor (`tools/extractor`), and the JDK they run on.
+//! jars and our extractor (`tools/extractor`). The JDK they run on: [`crate::jdk`].
 
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -10,6 +10,8 @@ use serde_json::Value;
 use sha1::{Digest, Sha1};
 
 use crate::Result;
+use crate::jdk::exe;
+pub use crate::jdk::{java_home, java_tool};
 use crate::normalize::VersionInfo;
 
 const MANIFEST: &str = "https://piston-meta.mojang.com/mc/game/version_manifest_v2.json";
@@ -66,7 +68,9 @@ pub enum Extractor {
 
 /// Downloads (or takes) the server jar of `version` (default: the latest release) into
 /// `<work_root>/<id>/`, verifies its SHA-1, fetches the mappings if there are any, and runs
-/// datagen and the extractor (sources from `<root>/tools/extractor`).
+/// datagen and the extractor (sources from `<root>/tools/extractor`). With `pinned_sha1` (the
+/// repository's pin) the metadata must name exactly that jar, checked before anything is
+/// downloaded or run.
 pub fn extract(
     root: &Path,
     work_root: &Path,
@@ -74,6 +78,7 @@ pub fn extract(
     version: Option<&str>,
     local_jar: Option<&Path>,
     extractor: Extractor,
+    pinned_sha1: Option<&str>,
 ) -> Result<Extracted> {
     let id = match version {
         Some(v) => v.to_owned(),
@@ -86,6 +91,13 @@ pub fn extract(
     let meta = http_json(str_at(entry, &["url"])?)?;
     let jar_url = str_at(&meta, &["downloads", "server", "url"])?.to_owned();
     let jar_sha1 = str_at(&meta, &["downloads", "server", "sha1"])?.to_owned();
+    if let Some(pinned) = pinned_sha1
+        && pinned != jar_sha1
+    {
+        return Err(format!(
+            "{id}: Mojang's manifest names server jar {jar_sha1}, but {pinned} is pinned"
+        ));
+    }
     let java_major = meta["javaVersion"]["majorVersion"].as_u64().unwrap_or(0);
     progress(&format!(
         "vanilla: extracting {id} (server.jar {jar_sha1}, Java {java_major})"
@@ -111,12 +123,20 @@ pub fn extract(
             "server.jar SHA-1 mismatch: expected {jar_sha1}, got {actual}"
         ));
     }
+    // The mappings come from the same metadata as the jar's SHA-1, which matches the pin.
     let mappings = match meta["downloads"]["server_mappings"]["url"].as_str() {
         Some(url) => {
+            let sha1 = str_at(&meta, &["downloads", "server_mappings", "sha1"])?;
             let file = work.join("server_mappings.txt");
-            if !file.exists() {
+            if !file.exists() || sha1_file(&file)? != sha1 {
                 progress(&format!("downloading {url}"));
                 download(url, &file)?;
+            }
+            let actual = sha1_file(&file)?;
+            if actual != sha1 {
+                return Err(format!(
+                    "server_mappings.txt SHA-1 mismatch: expected {sha1}, got {actual}"
+                ));
             }
             true
         }
@@ -269,143 +289,6 @@ fn remap(
         .arg(mappings)
         .arg(&tmp))?;
     std::fs::rename(&tmp, out).map_err(|e| format!("{}: {e}", out.display()))
-}
-
-/// `SOULSHALE_JAVA_HOME`, then `JAVA_HOME`, then the tool on `PATH`.
-pub fn java_tool(name: &str) -> PathBuf {
-    for var in ["SOULSHALE_JAVA_HOME", "JAVA_HOME"] {
-        if let Some(home) = std::env::var_os(var) {
-            let tool = PathBuf::from(home).join("bin").join(exe(name));
-            if tool.exists() {
-                return tool;
-            }
-        }
-    }
-    PathBuf::from(name)
-}
-
-/// `name` with the platform's executable suffix.
-fn exe(name: &str) -> String {
-    format!("{name}{}", std::env::consts::EXE_SUFFIX)
-}
-
-/// A JDK of at least Java `major`: `SOULSHALE_JAVA_HOME`, `JAVA_HOME`, GitHub's
-/// `JAVA_HOME_<major>_X64`/`_ARM64`, the `java` on `PATH` (`None`), a JDK provisioned earlier in
-/// `<cache>/jdk/<major>/`, or else Eclipse Temurin downloaded there from Adoptium (SHA-256
-/// checked), so a fresh machine needs no manual setup.
-pub fn java_home(major: u64, cache: &Path) -> Result<Option<PathBuf>> {
-    let suffix = if cfg!(target_arch = "aarch64") {
-        "ARM64"
-    } else {
-        "X64"
-    };
-    let vars = [
-        "SOULSHALE_JAVA_HOME".to_owned(),
-        "JAVA_HOME".to_owned(),
-        format!("JAVA_HOME_{major}_{suffix}"),
-    ];
-    for var in &vars {
-        if let Some(home) = std::env::var_os(var).map(PathBuf::from)
-            && is_jdk(&home, major)
-        {
-            return Ok(Some(home));
-        }
-    }
-    if java_major(Path::new("java")).is_some_and(|m| m >= major)
-        && Command::new("javac").arg("-version").output().is_ok()
-    {
-        return Ok(None);
-    }
-    // One provisioned JDK serves every version: Java runs the bytecode of older releases.
-    let want = major.max(PROVISIONED_JDK);
-    let jdks = cache.join("jdk");
-    let dir = jdks.join(want.to_string());
-    if let Some(home) = find_jdk(&dir, major) {
-        return Ok(Some(home));
-    }
-    std::fs::create_dir_all(&jdks).map_err(|e| format!("{}: {e}", jdks.display()))?;
-    let lock_path = jdks.join(format!("{want}.lock"));
-    let lock =
-        std::fs::File::create(&lock_path).map_err(|e| format!("{}: {e}", lock_path.display()))?;
-    lock.lock()
-        .map_err(|e| format!("{}: {e}", lock_path.display()))?;
-    if find_jdk(&dir, major).is_none() {
-        provision_jdk(want, &dir)?;
-    }
-    find_jdk(&dir, major)
-        .map(Some)
-        .ok_or_else(|| format!("{}: no JDK {want} after the download", dir.display()))
-}
-
-/// The Java version provisioned when the machine has no suitable JDK (at least the one the
-/// jar asks for).
-const PROVISIONED_JDK: u64 = 25;
-
-/// Whether `home` is a JDK (java and javac) of at least Java `major`.
-fn is_jdk(home: &Path, major: u64) -> bool {
-    home.join("bin").join(exe("javac")).exists()
-        && java_major(&home.join("bin").join(exe("java"))).is_some_and(|m| m >= major)
-}
-
-/// The JDK unpacked in `dir` (`<dir>/<jdk>/` or, on macOS, `<dir>/<jdk>/Contents/Home/`).
-fn find_jdk(dir: &Path, major: u64) -> Option<PathBuf> {
-    let entries = std::fs::read_dir(dir).ok()?;
-    entries
-        .filter_map(|e| e.ok().map(|e| e.path()))
-        .flat_map(|p| [p.clone(), p.join("Contents").join("Home")])
-        .find(|home| is_jdk(home, major))
-}
-
-/// The major version `java -version` reports (`"25.0.1"` → 25, `"1.8.0_402"` → 8).
-fn java_major(java: &Path) -> Option<u64> {
-    let out = Command::new(java).arg("-version").output().ok()?;
-    let text = String::from_utf8_lossy(&out.stderr);
-    let version = text.split('"').nth(1)?;
-    let mut parts = version.split(['.', '_', '-', '+']);
-    let first: u64 = parts.next()?.parse().ok()?;
-    if first == 1 {
-        parts.next()?.parse().ok()
-    } else {
-        Some(first)
-    }
-}
-
-/// Downloads Eclipse Temurin `major` (JDK) for this machine from Adoptium into `dir`.
-fn provision_jdk(major: u64, dir: &Path) -> Result<()> {
-    let os = match std::env::consts::OS {
-        "macos" => "mac",
-        os => os,
-    };
-    let arch = match std::env::consts::ARCH {
-        "x86_64" => "x64",
-        arch => arch,
-    };
-    let api = format!(
-        "https://api.adoptium.net/v3/assets/latest/{major}/hotspot?architecture={arch}&image_type=jdk&os={os}&vendor=eclipse"
-    );
-    let assets = http_json(&api)?;
-    let package = &assets[0]["binary"]["package"];
-    let link = str_at(package, &["link"])?;
-    let sha256 = str_at(package, &["checksum"])?;
-    let name = str_at(package, &["name"])?;
-    progress(&format!("downloading JDK {major}: {link}"));
-    remove_dir(dir)?;
-    std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-    let archive = dir.join(name);
-    download(link, &archive)?;
-    let actual = sha256_file(&archive)?;
-    if actual != sha256 {
-        return Err(format!(
-            "{name}: SHA-256 mismatch: expected {sha256}, got {actual}"
-        ));
-    }
-    // tar unpacks .tar.gz everywhere and .zip on Windows (bsdtar).
-    run(Command::new("tar")
-        .arg("-xf")
-        .arg(&archive)
-        .arg("-C")
-        .arg(dir))?;
-    std::fs::remove_file(&archive).map_err(|e| format!("{}: {e}", archive.display()))
 }
 
 /// Runs a tool; quiet, its output goes into the error if it fails.

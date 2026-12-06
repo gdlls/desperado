@@ -174,6 +174,54 @@ pub fn throw_item(level: &mut dyn PlayLevel, actor: &Actor, drop: Drop, own_rand
     level.spawn_item(from, drop.stack, velocity, 40, thrower);
 }
 
+/// [`throw_item`] of a stack the player throws while a plugin listens to `PLAYER_DROP_ITEM`
+/// (Bukkit's `PlayerDropItemEvent`): the item entity is made and the plugins see it before it
+/// joins the world. Cancelled, the entity goes again and the stack comes back (`Err`).
+pub fn throw_item_event(
+    level: &mut crate::level::Level,
+    hooks: &dyn crate::hooks::GameHooks,
+    inventory: &crate::inventory::PlayerInventory,
+    actor: &Actor,
+    stack: ItemStack,
+    own_random: &mut i64,
+) -> Result<(), ItemStack> {
+    let (from, velocity) = throw_motion(
+        actor.pos,
+        actor.eye_height,
+        actor.y_rot,
+        actor.x_rot,
+        own_random,
+    );
+    let (uuid, y_rot, _, item_random) = crate::mob::new_item_entity();
+    let network_id = level.network_ids().next();
+    let id = level.entities.spawn_item(
+        network_id,
+        uuid,
+        from,
+        velocity,
+        y_rot,
+        crate::item_entity::ItemData::new(stack.clone(), 40, Some(actor.uuid), item_random),
+    );
+    let mut ev = crate::hooks::Event {
+        entity: actor.uuid,
+        player: actor.uuid,
+        other: uuid,
+        other_type: "minecraft:item".to_owned(),
+        item: crate::hooks::item_snbt(&stack),
+        ..crate::hooks::Event::new(soulshale_abi::event::PLAYER_DROP_ITEM)
+    };
+    hooks.event(
+        crate::hooks::HookWorld::of(level).with_player(actor.uuid, inventory),
+        &mut ev,
+    );
+    if ev.cancelled {
+        level.entities.despawn(id);
+        return Err(stack);
+    }
+    level.spawned(id, soulshale_abi::spawn_reason::DEFAULT, 0);
+    Ok(())
+}
+
 /// `createItemStackToDrop(stack, false, _)`'s start position and motion for a player at `pos`
 /// with eye height `eye_height` looking at `y_rot`/`x_rot`; draws from `own_random`.
 pub fn throw_motion(

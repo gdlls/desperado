@@ -71,8 +71,10 @@ pub(crate) mod declared {
 
 interface! {
     /// Subscribing to events, and plugin events.
-    pub interface Events = "soulshale.events" (2, 9), export soulshale_events {
-        /// Adds a handler (`load` only); writes its handle.
+    pub interface Events = "soulshale.events" (2, 14), export soulshale_events {
+        /// Adds a handler; writes its handle. In `load`, and since 2.14 also while the plugin
+        /// is enabled, from any thread: a dispatch that is running keeps its handlers, the
+        /// next one of the kind calls the new handler too.
         fn subscribe(plugin: PluginId, spec: In<SubscribeSpec>) -> u64 [host];
         /// Removes a handler by its handle, at any time; calls that are running finish first.
         fn unsubscribe(plugin: PluginId, handler: u64) [host];

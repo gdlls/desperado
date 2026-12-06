@@ -19,8 +19,24 @@ impl Level {
     }
 
     /// `setBlock(pos, state, flags, updateLimit)` (`Level.setBlock` with
-    /// `LevelChunk.setBlockState`). Returns whether the block was set.
+    /// `LevelChunk.setBlockState`). Returns whether the block was set. While the block log
+    /// has a cause, the change is recorded ([`super::block_log`]).
+    #[inline]
     pub fn set_block_depth(
+        &mut self,
+        pos: BlockPos,
+        state: BlockState,
+        flags: u32,
+        limit: i32,
+    ) -> bool {
+        if self.log_has_cause() {
+            return self.set_block_logged(pos, state, flags, limit);
+        }
+        self.set_block_plain(pos, state, flags, limit)
+    }
+
+    /// [`Self::set_block_depth`] without the block log.
+    pub(super) fn set_block_plain(
         &mut self,
         pos: BlockPos,
         state: BlockState,

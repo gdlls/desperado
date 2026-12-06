@@ -146,7 +146,7 @@ fn sniffer_state(m: &MobData) -> u8 {
 }
 
 /// `transitionTo`.
-fn transition_to(t: &mut Tick<'_, '_>, s: u8) {
+pub fn transition_to(t: &mut Tick<'_, '_>, s: u8) {
     match s {
         FEELING_HAPPY => {
             crate::mob::kinds::play_sound(t, "minecraft:entity.sniffer.happy", 1.0, 1.0)

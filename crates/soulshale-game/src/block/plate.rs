@@ -118,7 +118,7 @@ pub fn ignores_block_triggers(level: &Level, id: EntityId) -> bool {
             .is_some_and(crate::decoration::stand::is_marker),
         _ => ents
             .player(id)
-            .is_some_and(|p| p.game_mode == soulshale_config::GameMode::Spectator),
+            .is_some_and(crate::player::PlayerData::unseen),
     }
 }
 
@@ -322,7 +322,7 @@ pub fn plates_ahead(level: &Level, entity: EntityId, out: &mut PlatesAhead) {
     let Some(e) = level.entities.store.get(entity) else {
         return;
     };
-    if player.game_mode == soulshale_config::GameMode::Spectator {
+    if player.unseen() {
         return;
     }
     let path = &player.connection.movement.path;
@@ -393,9 +393,13 @@ pub fn check_inside_blocks(level: &mut Level, entity: EntityId, ahead: Option<&P
     else {
         return;
     };
-    // `stepOn` of the block below.
+    // `stepOn` of the block below; a vanished player's steps trigger nothing.
     use soulshale_world::entity::EntityFlags;
-    if flags.contains(EntityFlags::ON_GROUND) {
+    let vanished = level
+        .entities
+        .player(entity)
+        .is_some_and(crate::player::PlayerData::vanished);
+    if flags.contains(EntityFlags::ON_GROUND) && !vanished {
         let on = BlockPos::containing(pos.x, pos.y - f64::from(0.2_f32), pos.z);
         // `TurtleEggBlock.stepOn`: careful (sneaking) entities spare the eggs.
         if !flags.contains(EntityFlags::CROUCHING) {

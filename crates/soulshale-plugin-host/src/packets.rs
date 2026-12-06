@@ -13,7 +13,7 @@
 //! disconnects that client only.
 
 use std::cell::{Cell, RefCell};
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::ffi::c_void;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError, RwLock, Weak};
@@ -112,9 +112,91 @@ pub(crate) struct Transactions {
     /// Whether any plugin has a handler: one load per `ping` or `pong` the tap shows.
     active: AtomicBool,
     handlers: RwLock<Vec<Arc<TxHandler>>>,
-    /// By player and transaction id.
-    pending: Mutex<HashMap<(u128, i32), Pending>>,
+    /// By player, oldest first.
+    pending: Mutex<PendingTable>,
     next: AtomicU32,
+}
+
+/// Transactions a player's client may owe an answer for at once; older ones of that player are
+/// forgotten (never answered) to make room, so one player's backlog never evicts another's.
+const MAX_PENDING_PER_PLAYER: usize = 2048;
+
+/// The transactions on their way, per player in the order they were opened: answers come back
+/// in that order, so finding one looks at the front of a short queue.
+#[derive(Default)]
+struct PendingTable {
+    players: HashMap<u128, VecDeque<(i32, Pending)>>,
+    total: usize,
+}
+
+impl PendingTable {
+    fn insert(&mut self, player: u128, id: i32, pending: Pending) {
+        if self.total >= abi::query_limits::MAX_PENDING as usize {
+            // Full over all players: the longest queue gives up its oldest.
+            let longest = self
+                .players
+                .iter()
+                .max_by_key(|(_, q)| q.len())
+                .map(|(p, _)| *p);
+            if let Some(longest) = longest {
+                self.pop_oldest(longest);
+            }
+        }
+        let queue = self.players.entry(player).or_default();
+        if queue.len() >= MAX_PENDING_PER_PLAYER && queue.pop_front().is_some() {
+            self.total -= 1;
+        }
+        queue.push_back((id, pending));
+        self.total += 1;
+    }
+
+    fn pop_oldest(&mut self, player: u128) {
+        if let Some(queue) = self.players.get_mut(&player)
+            && queue.pop_front().is_some()
+        {
+            self.total -= 1;
+            if queue.is_empty() {
+                self.players.remove(&player);
+            }
+        }
+    }
+
+    fn remove(&mut self, player: u128, id: i32) -> Option<Pending> {
+        let queue = self.players.get_mut(&player)?;
+        let at = queue.iter().position(|(i, _)| *i == id)?;
+        let (_, pending) = queue.remove(at)?;
+        self.total -= 1;
+        if queue.is_empty() {
+            self.players.remove(&player);
+        }
+        Some(pending)
+    }
+
+    fn get_mut(&mut self, player: u128, id: i32) -> Option<&mut Pending> {
+        // A transaction is written soon after it was opened: look from the newest.
+        let queue = self.players.get_mut(&player)?;
+        queue
+            .iter_mut()
+            .rev()
+            .find(|(i, _)| *i == id)
+            .map(|(_, p)| p)
+    }
+
+    fn forget_player(&mut self, player: u128) {
+        if let Some(queue) = self.players.remove(&player) {
+            self.total -= queue.len();
+        }
+    }
+
+    fn forget_plugin(&mut self, plugin: u32) {
+        let mut total = 0;
+        self.players.retain(|_, queue| {
+            queue.retain(|(_, p)| p.plugin != plugin);
+            total += queue.len();
+            !queue.is_empty()
+        });
+        self.total = total;
+    }
 }
 
 /// The id a `ping` or `pong` body carries when it is one of the host's transactions.
@@ -145,20 +227,17 @@ impl Transactions {
         let span = u32::try_from(i32::MAX - abi::transaction_id::FIRST).unwrap_or(0) + 1;
         let offset = self.next.fetch_add(1, Ordering::Relaxed) % span;
         let id = abi::transaction_id::FIRST.saturating_add(i32::try_from(offset).unwrap_or(0));
-        let mut pending = self.pending.lock().unwrap_or_else(PoisonError::into_inner);
-        if pending.len() >= abi::query_limits::MAX_PENDING as usize {
-            // Forget the oldest: its client never answered.
-            if let Some(oldest) = pending.iter().min_by_key(|(_, p)| p.sent).map(|(k, _)| *k) {
-                pending.remove(&oldest);
-            }
-        }
-        pending.insert(
-            (player, id),
-            Pending {
-                plugin,
-                sent: Instant::now(),
-            },
-        );
+        self.pending
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(
+                player,
+                id,
+                Pending {
+                    plugin,
+                    sent: Instant::now(),
+                },
+            );
         Some(id)
     }
 
@@ -167,7 +246,17 @@ impl Transactions {
         self.pending
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .remove(&(player, id));
+            .remove(player, id);
+    }
+
+    /// Forgets the transactions of a player whose connection closed.
+    pub(crate) fn forget_player(&self, player: u128) {
+        if self.active.load(Ordering::Relaxed) {
+            self.pending
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .forget_player(player);
+        }
     }
 
     /// The connection writes a transaction now: its round trip starts.
@@ -176,7 +265,7 @@ impl Transactions {
             .pending
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .get_mut(&(player, id))
+            .get_mut(player, id)
         {
             p.sent = Instant::now();
         }
@@ -391,7 +480,7 @@ impl Packets {
                 .pending
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
-                .retain(|_, p| p.plugin != plugin);
+                .forget_plugin(plugin);
         }
         // The user data is freed here, outside the locks, or by the last running call.
         if removed.is_empty() && handle.is_some() {
@@ -613,7 +702,7 @@ impl Inner {
             .pending
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .remove(&(peer.player, id));
+            .remove(peer.player, id);
         if let Some(pending) = pending {
             let round_trip = u64::try_from(pending.sent.elapsed().as_nanos()).unwrap_or(u64::MAX);
             let handlers: Vec<Arc<TxHandler>> = transactions
@@ -805,5 +894,10 @@ impl PluginHost {
     /// it answers from its bit mask alone.
     pub fn packet_tap(&self) -> &Arc<PacketTap> {
         &self.inner.packets.tap
+    }
+
+    /// A player left: its transactions will not be answered. One load without a handler.
+    pub fn player_gone(&self, player: u128) {
+        self.inner.packets.transactions.forget_player(player);
     }
 }

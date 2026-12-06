@@ -3,15 +3,15 @@
 use super::super::MobData;
 use super::super::fam::{GroupData, Relation, SpawnReason};
 use super::super::kinds::Kind;
-use super::super::nearby::NearbyPlayers;
+use super::super::nearby::{NearbyPlayers, RADIUS};
 use super::{
     AroundMemo, Category, LocalCaps, NewMob, Placed, Potential, Round, SpawnEntry, SpawnFlags,
-    SpawnInput, SpawnState, SpawnTable, Spawner, TickingMemo, TileRound, WorldRound,
+    SpawnInput, SpawnLimits, SpawnState, SpawnTable, Spawner, TickingMemo, TileRound, WorldRound,
     add_mob_looking, counts_for_caps, distance, finalize_in_group, natural_look, pick, spawn_cost,
     surface_y_of, valid_position_for_mob, valid_position_for_type,
 };
 use crate::level::Level;
-use crate::level::tiles::{Phase, Phases, TileRun, sort_chunks, tile_seed};
+use crate::level::tiles::{Phase, Phases, TilePos, TileRun, sort_chunks, tile_seed};
 use distance::right_distance;
 use soulshale_base::hash::FxHashMap;
 use soulshale_base::random::{LegacyRandom, RandomSource};
@@ -33,7 +33,19 @@ pub fn tick(
         return;
     }
     spawner.nearby.update(input.players);
+    update_reach(spawner, table, input);
     tick_world(level, table, spawner, input, phases);
+}
+
+/// The players of the tick for `performance.spawning.skip-out-of-reach`.
+fn update_reach(spawner: &mut Spawner, table: &SpawnTable, input: &SpawnInput<'_>) {
+    let players = spawner.nearby.players().map(|(_, pos, _)| pos);
+    let limits = &input.limits;
+    spawner
+        .reach
+        .update(limits.skip_out_of_reach, players, table, |c| {
+            limits.despawn_distance(c)
+        });
 }
 
 /// [`tick`] after the players were taken over: the round on the world itself.
@@ -47,23 +59,22 @@ fn tick_world(
     spawner.close.clear();
     if !input.thunder.spawn_mobs || !input.due.contains(&true) {
         // No categories: only the shuffled chunks and their thunder.
-        collect_spawning_chunks(level, spawner, phases);
+        collect_spawning_chunks(level, spawner, phases, &input.limits);
         let chunks = std::mem::take(&mut spawner.chunks);
         for &chunk in &chunks {
-            // `tickSpawningChunk`.
-            level.chunks.increment_inhabited_time(chunk);
-            if level.chunks.in_entity_ticking_range(chunk) {
-                crate::lightning::tick_thunder(level, chunk, input.thunder);
-            }
+            tick_spawning_chunk(level, chunk, input);
         }
         spawner.chunks = chunks;
         return;
     }
     let mut state = create_state(level, table, spawner, input);
     let categories = spawn_categories(&state, input);
-    collect_spawning_chunks(level, spawner, phases);
+    collect_spawning_chunks(level, spawner, phases, &input.limits);
     let chunks = std::mem::take(&mut spawner.chunks);
+    let out_of_reach = std::mem::take(&mut spawner.out_of_reach);
     let flags = &spawner.flags;
+    // The categories that may try at all: with every one out of reach, a chunk only ticks.
+    let tried = categories.iter().fold(0u8, |m, c| m | 1 << c.index());
     let mut round = WorldRound {
         level,
         structures: &mut spawner.structures,
@@ -80,28 +91,30 @@ fn tick_world(
                 round.level.chunks.prefetch(next, stage);
             }
         }
-        // `tickSpawningChunk`.
-        round.level.chunks.increment_inhabited_time(chunk);
-        if round.level.chunks.in_entity_ticking_range(chunk) {
-            crate::lightning::tick_thunder(round.level, chunk, input.thunder);
-        }
-        if !can_spawn_entities_in_chunk(round.level, chunk) {
+        tick_spawning_chunk(round.level, chunk, input);
+        let unreachable = out_of_reach.get(i).copied().unwrap_or(0);
+        let skipped = |c: Category| unreachable & 1 << c.index() != 0;
+        if tried & !unreachable == 0
+            || !flags
+                .get(chunk)
+                .unwrap_or_else(|| can_spawn_entities_in_chunk(round.level, chunk))
+        {
             continue;
         }
+        let mut here = round.level.chunks.chunk(chunk).cloned();
         // `canSpawnForCategoryLocal` of every category: the local caps only change when a mob
         // is added, so the answers hold until then.
         let mut attempts = 0;
         for (want, &c) in wants.iter_mut().zip(&categories) {
-            *want = round.can_spawn_local(c, &spawner.nearby, chunk);
+            *want = !skipped(c) && round.can_spawn_local(c, &spawner.nearby, chunk);
             attempts += usize::from(*want);
         }
-        let mut here = round.level.chunks.chunk(chunk).cloned();
         if let Some(c) = &here {
             prefetch_starts(round.level, c, chunk, attempts);
         }
         let spawns = round.spawns;
         for (&want, &c) in wants.iter().zip(&categories) {
-            let want = if round.spawns == spawns {
+            let want = if round.spawns == spawns || skipped(c) {
                 want
             } else {
                 round.can_spawn_local(c, &spawner.nearby, chunk)
@@ -121,6 +134,16 @@ fn tick_world(
         }
     }
     spawner.chunks = chunks;
+    spawner.out_of_reach = out_of_reach;
+}
+
+/// `tickSpawningChunk`: inhabited time, and the thunder of entity ticking chunks (which only
+/// draws while it thunders).
+fn tick_spawning_chunk(level: &mut Level, chunk: ChunkPos, input: &SpawnInput<'_>) {
+    level.chunks.increment_inhabited_time(chunk);
+    if level.is_thundering() && level.is_raining() && level.chunks.in_entity_ticking_range(chunk) {
+        crate::lightning::tick_thunder(level, chunk, input.thunder);
+    }
 }
 
 /// Prefetch hint for the start blocks of a chunk's next `attempts` spawn attempts
@@ -216,6 +239,9 @@ fn spawn_categories(state: &SpawnState, input: &SpawnInput<'_>) -> Vec<Category>
         .collect()
 }
 
+/// The most chunks within [`RADIUS`] of one player.
+const NEARBY_CHUNKS: usize = ((2 * RADIUS + 1) * (2 * RADIUS + 1)) as usize;
+
 /// [`tick`] in tile region mode ([`crate::level::tiles`]): the spawning chunks are grouped by
 /// tile; every tile shuffles its chunks and runs its spawn attempts in parallel on the level
 /// as it is at the start of the round, with its own random; then the tiles' chunks tick
@@ -233,6 +259,14 @@ pub fn tick_tiled(
         return;
     }
     spawner.nearby.update(input.players);
+    update_reach(spawner, table, input);
+    // Too few players for the chunks a tiled round needs: the world round, without
+    // collecting the chunks around them first.
+    if input.players.len().saturating_mul(NEARBY_CHUNKS) < run.min_chunks {
+        spawner.tiles.clear();
+        tick_world(level, table, spawner, input, phases);
+        return;
+    }
     let mut chunks = std::mem::take(&mut spawner.chunks);
     chunks.clear();
     chunks.extend(spawner.nearby.chunks());
@@ -251,57 +285,79 @@ pub fn tick_tiled(
     } else {
         (SpawnState::default(), Vec::new())
     };
-    let mut jobs = Vec::new();
-    for (tile, chunks) in run.group(&chunks) {
+    let caps = (!categories.is_empty()).then_some(&state.local);
+    let groups = split_headroom(level, &spawner.nearby, &run.group(&chunks), caps, phases);
+    let mut jobs = Vec::with_capacity(groups.len());
+    for (tile, chunks, left) in groups {
         let own = spawner.tiles.remove(&tile).unwrap_or_default();
-        jobs.push((tile, (chunks, own)));
+        jobs.push((tile, (chunks, own, left)));
     }
     // Tiles that are no longer busy drop their caches.
     spawner.tiles.clear();
     let shared: &Level = level;
     let nearby = &spawner.nearby;
+    let reach = &spawner.reach;
     let world_potential = &spawner.potential;
     let (seed, time) = (shared.seed(), shared.game_time());
     let caps = &state.local;
     let categories = &categories;
     let no_flags = SpawnFlags::default();
-    let replies = run.map(Phase::Spawning, jobs, |tile, (mut spawning, mut own)| {
-        let mut random = LegacyRandom::new(tile_seed(seed, time, tile, Phase::Spawning));
-        // `collectSpawningChunks` of the tile, shuffled with its random.
-        spawning.retain(|&c| shared.is_block_ticking(c) && nearby.any_close_for_spawning(c));
-        sort_chunks(&mut spawning);
-        shuffle(&mut spawning, &mut random);
-        own.close.clear();
-        let mut round = TileRound {
-            level: shared,
-            random,
-            seeds: LegacyRandom::new(tile_seed(seed, time, tile, Phase::SpawnSeeds)),
-            structures: &mut own.structures,
-            close: &mut own.close,
-            world_potential,
-            potential: Potential::default(),
-            caps,
-            added: FxHashMap::default(),
-            out: Vec::new(),
-        };
-        if !categories.is_empty() {
-            for &chunk in &spawning {
-                if !can_spawn_entities_in_chunk(shared, chunk) {
-                    continue;
-                }
-                let mut here = None;
-                for &c in categories {
-                    if round.can_spawn_local(c, nearby, chunk) {
-                        spawn_category_for_chunk(
-                            &mut round, table, nearby, &no_flags, input, c, chunk, &mut here,
-                        );
+    let replies = run.map(
+        Phase::Spawning,
+        jobs,
+        |tile, (mut spawning, mut own, left)| {
+            let mut random = LegacyRandom::new(tile_seed(seed, time, tile, Phase::Spawning));
+            // `collectSpawningChunks` of the tile, shuffled with its random.
+            sort_chunks(&mut spawning);
+            shuffle(&mut spawning, &mut random);
+            own.close.clear();
+            own.reach.prepare(reach, &spawning);
+            let mut round = TileRound {
+                level: shared,
+                random,
+                seeds: LegacyRandom::new(tile_seed(seed, time, tile, Phase::SpawnSeeds)),
+                structures: &mut own.structures,
+                close: &mut own.close,
+                world_potential,
+                potential: Potential::default(),
+                caps,
+                left,
+                out: Vec::new(),
+            };
+            if !categories.is_empty() {
+                for &chunk in &spawning {
+                    if !can_spawn_entities_in_chunk(shared, chunk) {
+                        continue;
+                    }
+                    let mut here = None;
+                    let unreachable = if reach.on {
+                        here = shared.chunks.chunk(chunk).cloned();
+                        let despawn = |c| input.limits.despawn_distance(c);
+                        own.reach.unreachable(
+                            reach,
+                            despawn,
+                            chunk,
+                            here.as_deref(),
+                            shared.min_y(),
+                        )
+                    } else {
+                        0
+                    };
+                    for &c in categories {
+                        if unreachable & 1 << c.index() == 0
+                            && round.can_spawn_local(c, nearby, chunk)
+                        {
+                            spawn_category_for_chunk(
+                                &mut round, table, nearby, &no_flags, input, c, chunk, &mut here,
+                            );
+                        }
                     }
                 }
             }
-        }
-        let mobs = round.out;
-        (own, spawning, mobs)
-    });
+            let mobs = round.out;
+            (own, spawning, mobs)
+        },
+    );
     for reply in replies {
         // The tile's changes: its spawning chunks and its new mobs. Its caches stay with it.
         let (own, spawning, mobs) = reply.changes;
@@ -346,8 +402,122 @@ pub fn tick_tiled(
     spawner.chunks = chunks;
 }
 
+/// Per tile the close players with their number of the tile's spawning chunks.
+type TileCount = (TilePos, Vec<ChunkPos>, Vec<(u32, u32)>);
+
+/// A tile with its spawning chunks and its share of the players' headroom per slot.
+type TileShare = (TilePos, Vec<ChunkPos>, FxHashMap<u32, [i32; 7]>);
+
+/// The pre-pass of [`tick_tiled`]: keeps the tiles' spawning chunks (block ticking, a player
+/// close enough for spawning), checked as a parallel phase, and with `caps` gives every tile
+/// its share of each close player's room below the local cap per category, in proportion to
+/// that player's spawning chunks in the tile ([`share`]). Each tile only sees its own spawns:
+/// without the split every tile would fill the whole room.
+fn split_headroom(
+    level: &Level,
+    nearby: &NearbyPlayers,
+    tiles: &[(TilePos, Vec<ChunkPos>)],
+    caps: Option<&LocalCaps>,
+    phases: &Phases<'_>,
+) -> Vec<TileShare> {
+    let slots = if caps.is_some() {
+        nearby.slot_count()
+    } else {
+        0
+    };
+    let counted: Vec<TileCount> = phases.map(tiles, 1, |part, out| {
+        let mut here = vec![0u32; slots];
+        for (tile, chunks) in part {
+            let mut touched = Vec::new();
+            let mut kept = Vec::with_capacity(chunks.len());
+            for &c in chunks {
+                if !level.is_block_ticking(c) {
+                    continue;
+                }
+                let mut any = false;
+                for &s in nearby.around(c) {
+                    if nearby.is_close_for_spawning(s, c) {
+                        any = true;
+                        let Some(n) = here.get_mut(s as usize) else {
+                            break;
+                        };
+                        if *n == 0 {
+                            touched.push(s);
+                        }
+                        *n += 1;
+                    }
+                }
+                if any {
+                    kept.push(c);
+                }
+            }
+            let counts = touched
+                .into_iter()
+                .map(|s| (s, std::mem::take(&mut here[s as usize])))
+                .collect();
+            out.push((*tile, kept, counts));
+        }
+    });
+    let Some(caps) = caps else {
+        return counted
+            .into_iter()
+            .map(|(tile, chunks, _)| (tile, chunks, FxHashMap::default()))
+            .collect();
+    };
+    let mut total = vec![0u32; slots];
+    for (_, _, counts) in &counted {
+        for &(s, n) in counts {
+            total[s as usize] += n;
+        }
+    }
+    // The shares in tile order; `before` is a player's spawning chunks in earlier tiles.
+    let time = level.game_time();
+    let mut before = vec![0u32; slots];
+    counted
+        .into_iter()
+        .map(|(tile, chunks, counts)| {
+            let left = counts
+                .into_iter()
+                .map(|(s, n)| {
+                    let (all, prior) = (total[s as usize], before[s as usize]);
+                    before[s as usize] += n;
+                    let count = &caps.counts[s as usize];
+                    let left = std::array::from_fn(|c| {
+                        let headroom = (caps.caps[c] - count[c]).max(0);
+                        share(headroom, prior, n, all, time)
+                    });
+                    (s, left)
+                })
+                .collect();
+            (tile, chunks, left)
+        })
+        .collect()
+}
+
+/// The mobs a share of the headroom is handed out in: `Mob.getMaxSpawnClusterSize` of most
+/// mobs, the most one chunk's spawn attempt usually adds. A tile spawns while its share is
+/// not used up, so its last pack overshoots it; whole lots keep the tiles that get a share
+/// (and overshoot) few, like Vanilla's one last pack per player.
+const LOT: i32 = 4;
+
+/// The part of `headroom` for `n` of a player's `all` spawning chunks that follow `prior`
+/// others. The headroom is handed out in [`LOT`]s, each part gets its proportional number of
+/// lots rounded down or up, and the parts of all chunks add up to `headroom` exactly (the
+/// last lot is short). Which parts round up turns with `time`, so a small headroom does not
+/// always go to the same tile.
+pub(super) fn share(headroom: i32, prior: u32, n: u32, all: u32, time: i64) -> i32 {
+    if all == 0 || headroom <= 0 {
+        return 0;
+    }
+    let h = i64::from(headroom);
+    let (lots, all) = ((h + i64::from(LOT) - 1) / i64::from(LOT), i64::from(all));
+    let offset = time.rem_euclid(all);
+    let upto = |k: u32| ((lots * i64::from(k) + offset) / all * i64::from(LOT)).min(h);
+    i32::try_from(upto(prior + n) - upto(prior)).unwrap_or(0)
+}
+
 /// `Util.shuffle`.
-fn shuffle(chunks: &mut [ChunkPos], random: &mut LegacyRandom) {
+fn shuffle<T>(chunks: &mut [T], random: &mut LegacyRandom) {
     let n = chunks.len();
     for i in (1..n).rev() {
         let j = usize::try_from(random.next_int_bounded(i32::try_from(i + 1).unwrap_or(i32::MAX)))
@@ -358,12 +528,20 @@ fn shuffle(chunks: &mut [ChunkPos], random: &mut LegacyRandom) {
 
 /// `collectSpawningChunks`: ticking chunks with a player within 128 blocks, shuffled with the
 /// level random (`Util.shuffle`). The checks of the chunks around the players run as a
-/// parallel phase; their `canSpawnEntitiesInChunk` is kept for the tick ([`SpawnFlags`]).
-fn collect_spawning_chunks(level: &mut Level, spawner: &mut Spawner, phases: &Phases<'_>) {
-    const TICKING: u8 = 1;
-    const CAN_SPAWN: u8 = 2;
-    const CLOSE: u8 = 4;
+/// parallel phase; their `canSpawnEntitiesInChunk` is kept for the tick ([`SpawnFlags`]), and
+/// the categories out of every player's reach ([`reach`]) for each spawning chunk
+/// (`Spawner::out_of_reach`, in the order of the chunks).
+fn collect_spawning_chunks(
+    level: &mut Level,
+    spawner: &mut Spawner,
+    phases: &Phases<'_>,
+    limits: &SpawnLimits,
+) {
+    const TICKING: u16 = 1;
+    const CAN_SPAWN: u16 = 2;
+    const CLOSE: u16 = 4;
     spawner.chunks.clear();
+    spawner.out_of_reach.clear();
     let mut candidates = std::mem::take(&mut spawner.candidates);
     candidates.clear();
     // The natural spawn counter of the server's player tickets gives Vanilla's order; a
@@ -373,38 +551,53 @@ fn collect_spawning_chunks(level: &mut Level, spawner: &mut Spawner, phases: &Ph
     if !ordered {
         candidates.extend(spawner.nearby.chunks());
     }
+    spawner.reach_memo.prepare(&spawner.reach, &candidates);
+    let mut spawning = Vec::new();
     {
         let shared: &Level = level;
         let nearby = &spawner.nearby;
+        let (reach, memo) = (&spawner.reach, &spawner.reach_memo);
         let flags = phases.map(&candidates, crate::level::tiles::PHASE_PART, |part, out| {
             out.extend(part.iter().map(|&c| {
                 let ticking = shared.is_block_ticking(c);
+                let can_spawn = can_spawn_entities_in_chunk(shared, c);
+                let close = ticking && nearby.any_close_for_spawning(c);
+                let out_of_reach = if close && can_spawn && reach.on {
+                    let here = shared.chunks.chunk(c).map(|a| &**a);
+                    memo.unreachable(
+                        reach,
+                        |k| limits.despawn_distance(k),
+                        c,
+                        here,
+                        shared.min_y(),
+                    )
+                } else {
+                    0
+                };
                 (if ticking { TICKING } else { 0 })
-                    | (if can_spawn_entities_in_chunk(shared, c) {
-                        CAN_SPAWN
-                    } else {
-                        0
-                    })
-                    | (if ticking && nearby.any_close_for_spawning(c) {
-                        CLOSE
-                    } else {
-                        0
-                    })
+                    | (if can_spawn { CAN_SPAWN } else { 0 })
+                    | (if close { CLOSE } else { 0 })
+                    | u16::from(out_of_reach) << 8
             }));
         });
         spawner.flags.reset(&candidates);
         for (&c, f) in candidates.iter().zip(flags) {
             spawner.flags.set(c, f & CAN_SPAWN != 0);
             if f & CLOSE != 0 {
-                spawner.chunks.push(c);
+                spawning.push((c, (f >> 8) as u8));
             }
         }
     }
     spawner.candidates = candidates;
     if !ordered {
-        sort_chunks(&mut spawner.chunks);
+        spawning.sort_unstable_by_key(|(c, _)| (c.x, c.z));
     }
-    shuffle(&mut spawner.chunks, level.random());
+    shuffle(&mut spawning, level.random());
+    let (chunks, out_of_reach) = (&mut spawner.chunks, &mut spawner.out_of_reach);
+    for (c, mask) in spawning {
+        chunks.push(c);
+        out_of_reach.push(mask);
+    }
 }
 
 /// `ServerLevel.canSpawnEntitiesInChunk`: the chunk's entities tick (`canPositionTick`, its
@@ -415,7 +608,7 @@ pub(super) fn can_spawn_entities_in_chunk(level: &Level, chunk: ChunkPos) -> boo
 }
 
 /// The nether fortress enemies (`NetherFortressStructure.FORTRESS_ENEMIES`).
-fn fortress_enemies() -> &'static [SpawnEntry] {
+pub(super) fn fortress_enemies() -> &'static [SpawnEntry] {
     use soulshale_data::entity::ids as e;
     static LIST: std::sync::OnceLock<[SpawnEntry; 5]> = std::sync::OnceLock::new();
     LIST.get_or_init(|| {
@@ -448,20 +641,22 @@ pub(super) fn mobs_at<'t>(
 ) -> &'t [SpawnEntry] {
     let mut fortress = false;
     let mut overridden: Option<&'t [SpawnEntry]> = None;
-    let below_bricks = category == Category::Monster
-        && level.block(BlockPos::new(pos.x, pos.y - 1, pos.z)).block() == ids::NETHER_BRICKS;
-    // Only structures that can change the list are looked up: the fortress on nether bricks
-    // and those with an override for this category.
+    // Only structures that can change the list are looked up: the fortress (for monsters on
+    // nether bricks) and those with an override for this category. The block below is only
+    // read inside a fortress.
+    let monster = category == Category::Monster;
+    let below_bricks =
+        || level.block(BlockPos::new(pos.x, pos.y - 1, pos.z)).block() == ids::NETHER_BRICKS;
     let overrides = |name: &str| {
         table
             .structures
             .get(name)
             .is_some_and(|o| o[category.index()].is_some())
     };
-    let wanted = |name: &str| (below_bricks && name == "minecraft:fortress") || overrides(name);
-    if below_bricks || table.any_override(category) {
+    let wanted = |name: &str| (monster && name == "minecraft:fortress") || overrides(name);
+    if monster || table.any_override(category) {
         index.structures_at_of(level, pos, wanted, |name, in_piece, in_box| {
-            if below_bricks && name == "minecraft:fortress" && in_box {
+            if monster && in_box && name == "minecraft:fortress" && below_bricks() {
                 fortress = true;
             }
             if overridden.is_none()

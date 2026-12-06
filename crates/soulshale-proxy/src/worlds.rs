@@ -10,6 +10,7 @@
 mod command;
 mod delete;
 mod limit;
+mod saver;
 mod store;
 mod text;
 pub(crate) mod tree;
@@ -22,9 +23,10 @@ use std::time::{Duration, Instant, SystemTime};
 use soulshale_protocol::types::Uuid;
 
 use crate::config::{Action, OnDemand, Worlds as Settings};
-use crate::ondemand::{self, State};
+use crate::ondemand;
 
 pub(crate) use command::{Me, Outcome, run as command};
+use saver::Saver;
 use store::World;
 
 /// Prefix of the server name of a world.
@@ -40,9 +42,14 @@ const RETENTION_EVERY: Duration = Duration::from_secs(3600);
 /// What connecting to a world needs.
 #[derive(Debug)]
 pub(crate) struct Target {
+    pub(crate) owner: Uuid,
     pub(crate) address: String,
     pub(crate) settings: Arc<OnDemand>,
 }
+
+/// The folder of a new world, made once by the first connection that needs it: `true` once
+/// it is there.
+type Making = Arc<tokio::sync::OnceCell<bool>>;
 
 /// A world's state in memory besides what is saved.
 #[derive(Debug, Clone, Copy)]
@@ -60,6 +67,8 @@ struct Book {
     confirm: HashMap<Uuid, Instant>,
     /// Owners whose world is being deleted.
     deleting: HashSet<Uuid>,
+    /// New worlds whose folder is not made yet.
+    making: HashMap<Uuid, Making>,
     dirty: bool,
     last_save: Instant,
     last_retention: Option<Instant>,
@@ -73,7 +82,8 @@ pub(crate) struct Worlds {
     dir: PathBuf,
     /// Folder with one folder per world.
     folder: PathBuf,
-    file: PathBuf,
+    /// Writes `worlds.json` off the I/O threads.
+    saver: Arc<Saver>,
     state: Mutex<Book>,
 }
 
@@ -109,7 +119,17 @@ impl Worlds {
         std::fs::create_dir_all(&folder)
             .map_err(|e| format!("cannot create {}: {e}", folder.display()))?;
         let file = folder.join("worlds.json");
-        let (worlds, changes) = store::load(&file)?;
+        let (mut worlds, changes) = store::load(&file)?;
+        let bound = store::bind_names(&mut worlds);
+        // Worlds whose folder was not made yet (the proxy stopped before their first start).
+        let making = worlds
+            .iter()
+            .filter(|w| !folder.join(w.owner.simple()).exists())
+            .map(|w| (w.owner, Making::default()))
+            .collect();
+        if bound > 0 {
+            log::info!("Personal worlds: {bound} invites by name now belong to a player's UUID");
+        }
         log::info!(
             "Personal worlds: {} in {}, {} may run at once",
             worlds.len(),
@@ -120,14 +140,15 @@ impl Worlds {
             settings: RwLock::new(Arc::new(settings.clone())),
             dir: dir.to_path_buf(),
             folder,
-            file,
+            saver: Arc::new(Saver::new(file)),
             state: Mutex::new(Book {
                 worlds,
                 runtime: HashMap::new(),
                 changes,
                 confirm: HashMap::new(),
                 deleting: HashSet::new(),
-                dirty: false,
+                making,
+                dirty: bound > 0,
                 last_save: Instant::now(),
                 last_retention: None,
             }),
@@ -162,8 +183,8 @@ impl Worlds {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
-    /// Writes the worlds now.
-    fn save(&self, state: &mut Book) {
+    /// The file contents of the worlds now.
+    fn render(state: &mut Book) -> String {
         state.dirty = false;
         state.last_save = Instant::now();
         let now = now_secs();
@@ -171,9 +192,13 @@ impl Worlds {
             limit::prune(times, now);
             !times.is_empty()
         });
-        if let Err(e) = store::save(&self.file, &state.worlds, &state.changes) {
-            log::warn!("Cannot save the worlds: {e}");
-        }
+        store::render(&state.worlds, &state.changes)
+    }
+
+    /// Saves the worlds: written on a blocking thread, so the lock is held for the memory
+    /// work only (queued under it, so a later state is never overwritten by an earlier one).
+    fn save(&self, state: &mut Book) {
+        self.saver.queue(Self::render(state));
     }
 
     /// The folder of `owner`'s world.
@@ -196,22 +221,28 @@ impl Worlds {
     }
 
     /// How to reach and start world `name`, handing it a port if it has none; `None` if `name`
-    /// is no world, `Err` if every slot is taken.
-    pub(crate) fn target(&self, name: &str) -> Option<Result<Target, String>> {
+    /// is no world, `Err` if every slot is taken. `visit` marks the world as used (not for a
+    /// vanished admin).
+    pub(crate) fn target(&self, name: &str, visit: bool) -> Option<Result<Target, String>> {
         let owner = owner_of(name)?;
         let mut state = self.lock();
         if state.deleting.contains(&owner) {
             return Some(Err("This world is being deleted.".to_owned()));
         }
         let used: Vec<u16> = state.worlds.iter().filter_map(|w| w.port).collect();
-        let slots = self.settings().slots();
+        let settings = self.settings();
+        let slots = settings.slots();
         let world = state.worlds.iter_mut().find(|w| w.owner == owner)?;
-        world.last_used = now_secs();
+        if visit {
+            world.last_used = now_secs();
+        }
         let port = if let Some(p) = world.port {
             p
         } else {
-            let (first, last) = self.settings().ports;
-            let free = (first..=last).find(|p| !used.contains(p));
+            let (first, last) = settings.ports;
+            // A port something still listens on (a server the proxy lost) is never handed to
+            // another world.
+            let free = (first..=last).find(|p| !used.contains(p) && port_free(&settings.host, *p));
             let Some(p) = free.filter(|_| used.len() < slots) else {
                 return Some(Err(format!(
                     "All {slots} worlds that can run at once are running. Please try again in \
@@ -231,6 +262,7 @@ impl Worlds {
         self.save(&mut state);
         drop(state);
         Some(Ok(Target {
+            owner,
             address: self.address(port),
             settings: Arc::new(self.start_settings(&world, port)),
         }))
@@ -305,7 +337,7 @@ impl Worlds {
                 continue;
             }
             let idle = now.saturating_duration_since(rt.touched) >= PORT_GRACE;
-            if idle && matches!(on_demand.state(&name), State::Stopped | State::Unknown) {
+            if idle && on_demand.stopped(&name) {
                 log::debug!("World {name} gave back port {port}");
                 world.port = None;
                 *dirty = true;
@@ -324,7 +356,12 @@ impl Worlds {
     }
 
     /// Deletes the worlds (folders and entries) nobody joined for `delete-after-days`.
-    fn delete_unused(&self, state: &mut Book, on_demand: &ondemand::OnDemand, secs: u64) {
+    fn delete_unused(
+        self: &Arc<Self>,
+        state: &mut Book,
+        on_demand: &ondemand::OnDemand,
+        secs: u64,
+    ) {
         let keep = self.settings().delete_after.as_secs();
         if keep == 0 {
             return;
@@ -335,10 +372,8 @@ impl Worlds {
             .filter(|w| {
                 w.port.is_none()
                     && secs.saturating_sub(w.last_used) >= keep
-                    && matches!(
-                        on_demand.state(&server_name(w.owner)),
-                        State::Stopped | State::Unknown
-                    )
+                    && !state.deleting.contains(&w.owner)
+                    && on_demand.stopped(&server_name(w.owner))
             })
             .map(|w| w.owner)
             .collect();
@@ -346,20 +381,20 @@ impl Worlds {
             return;
         }
         state.worlds.retain(|w| !old.contains(&w.owner));
+        // Blocked until their folders are gone, so nobody creates a world into them.
+        state.deleting.extend(old.iter().copied());
         self.save(state);
-        let dirs: Vec<PathBuf> = old.iter().map(|o| self.world_dir(*o)).collect();
+        let dirs: Vec<(Uuid, PathBuf)> = old.iter().map(|o| (*o, self.world_dir(*o))).collect();
         log::info!(
             "Deleting {} worlds unused for {} days",
             dirs.len(),
             keep / 86_400
         );
+        let me = Arc::clone(self);
         tokio::task::spawn_blocking(move || {
-            for dir in dirs {
-                if let Err(e) = std::fs::remove_dir_all(&dir)
-                    && e.kind() != std::io::ErrorKind::NotFound
-                {
-                    log::warn!("Cannot delete {}: {e}", dir.display());
-                }
+            for (owner, dir) in dirs {
+                discard(&dir);
+                me.lock().deleting.remove(&owner);
             }
         });
     }
@@ -378,11 +413,88 @@ impl Worlds {
         self.lobby(shared).is_some_and(|l| l == server)
     }
 
-    /// Writes unsaved changes (on shutdown).
+    /// Writes the worlds now and waits for it (on shutdown).
     pub(crate) fn flush(&self) {
         let mut state = self.lock();
-        if state.dirty {
-            self.save(&mut state);
+        self.saver.now(&Self::render(&mut state));
+    }
+
+    /// Makes the folder of `owner`'s world if it is new (the template copied on a blocking
+    /// thread, once for everybody who connects meanwhile).
+    pub(crate) async fn prepare(self: Arc<Self>, owner: Uuid) -> Result<(), String> {
+        let Some(making) = self.lock().making.get(&owner).cloned() else {
+            return Ok(());
+        };
+        let made = *making
+            .get_or_init(|| {
+                let (template, dir) = (self.template(), self.world_dir(owner));
+                async move {
+                    tokio::task::spawn_blocking(move || make_folder(template.as_deref(), &dir))
+                        .await
+                        .unwrap_or(false)
+                }
+            })
+            .await;
+        let mut state = self.lock();
+        let current = state
+            .making
+            .get(&owner)
+            .is_some_and(|m| Arc::ptr_eq(m, &making));
+        if made {
+            if current {
+                state.making.remove(&owner);
+            }
+            return Ok(());
+        }
+        if current {
+            // The next connection tries again.
+            state.making.insert(owner, Making::default());
+        }
+        Err("the world could not be created, please try again later".to_owned())
+    }
+
+    /// Every few seconds: players on a world who are neither its owner nor invited (any
+    /// more) are sent to the lobby, or disconnected if there is none.
+    pub(crate) fn enforce(&self, shared: &crate::Shared) {
+        type Guest = (
+            Uuid,
+            String,
+            Uuid,
+            tokio::sync::mpsc::Sender<crate::Control>,
+        );
+        let on_worlds: Vec<Guest> = match shared.players.lock() {
+            Ok(players) => players
+                .iter()
+                .filter_map(|(id, p)| {
+                    let owner = owner_of(p.server.as_deref()?)?;
+                    (owner != *id).then(|| (*id, p.name.clone(), owner, p.control.clone()))
+                })
+                .collect(),
+            Err(_) => return,
+        };
+        if on_worlds.is_empty() {
+            return;
+        }
+        let state = self.lock();
+        let intruders: Vec<_> = on_worlds
+            .into_iter()
+            .filter(|(id, name, owner, _)| {
+                !state
+                    .worlds
+                    .iter()
+                    .find(|w| w.owner == *owner)
+                    .is_some_and(|w| w.invited.iter().any(|f| f.is(*id, name)))
+            })
+            .map(|(.., control)| control)
+            .collect();
+        drop(state);
+        let lobby = self.lobby(shared).map(|l| Arc::<str>::from(l.as_str()));
+        for control in intruders {
+            let order = match &lobby {
+                Some(lobby) => crate::Control::Send(Arc::clone(lobby)),
+                None => crate::Control::Kick(text::note(&["You are not invited to this world."])),
+            };
+            let _ = control.try_send(order);
         }
     }
 
@@ -390,6 +502,59 @@ impl Worlds {
     pub(crate) fn running(&self) -> Vec<String> {
         self.with_ports().into_iter().map(|(n, _)| n).collect()
     }
+}
+
+/// Whether nothing listens on `port` of `host` (only checked for an address of this machine;
+/// a host name is not resolved here).
+fn port_free(host: &str, port: u16) -> bool {
+    let Ok(ip) = host.parse::<std::net::IpAddr>() else {
+        return true;
+    };
+    match std::net::TcpListener::bind((ip, port)) {
+        Ok(_) => true,
+        Err(e) => e.kind() != std::io::ErrorKind::AddrInUse,
+    }
+}
+
+/// Makes a new world's folder from `template` (or empty); a folder that is already there is
+/// kept. `false` if it failed (a half-copied folder is removed).
+fn make_folder(template: Option<&Path>, dir: &Path) -> bool {
+    if dir.exists() {
+        return true;
+    }
+    let made = match template {
+        Some(t) => copy_tree(t, dir),
+        None => std::fs::create_dir_all(dir),
+    };
+    if let Err(e) = made {
+        log::warn!("Cannot create the world folder {}: {e}", dir.display());
+        // A half-copied folder would be taken as the world next time.
+        let _ = std::fs::remove_dir_all(dir);
+        return false;
+    }
+    true
+}
+
+/// Deletes a world's folder: renamed first, so what a failed removal leaves behind is never
+/// taken as the next world of the same owner. `false` if the folder is still in place.
+fn discard(dir: &Path) -> bool {
+    let name = dir
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let trash = dir.with_file_name(format!(".deleted-{name}-{}", now_secs()));
+    match std::fs::rename(dir, &trash) {
+        Ok(()) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return true,
+        Err(e) => {
+            log::warn!("Cannot delete {}: {e}", dir.display());
+            return false;
+        }
+    }
+    if let Err(e) = std::fs::remove_dir_all(&trash) {
+        log::warn!("Cannot delete {} completely: {e}", trash.display());
+    }
+    true
 }
 
 /// Copies the template folder into a new world's folder; symbolic links stay links (a shared

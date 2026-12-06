@@ -282,3 +282,38 @@ fn nested_limit_allows_moderate_depth() {
     }
     assert_eq!(Component::try_from_nbt(&c.to_nbt()).unwrap(), c);
 }
+
+/// JSON the Bukkit layer sends for plugin messages (Adventure 5's serializer output of legacy
+/// `§` codes, `&` codes with hex, `MiniMessage` with click/hover, Bungee components) decodes
+/// with every style kept: colours, hex, bold/italic, click and hover events.
+#[test]
+fn plugin_layer_json_keeps_style() {
+    let cases = [
+        r##"{"extra":[{"color":"dark_green","extra":[{"bold":true,"text":"bold "}],"text":"[Chunky] "},{"italic":true,"text":"hi "},{"color":"#123456","text":"hex"}],"text":""}"##,
+        r##"{"extra":[{"color":"dark_green","text":"chunky "},{"color":"#123456","text":"hex "},{"color":"red","text":"warn"}],"text":""}"##,
+        r##"{"extra":[{"extra":[{"extra":[{"color":"red","text":"g"},{"color":"#C6558E","text":"r"}],"text":""}],"text":""}," ",{"click_event":{"action":"run_command","command":"/help"},"hover_event":{"action":"show_text","value":{"color":"red","text":"tip"}},"text":"click"}," ",{"bold":true,"italic":true,"text":"bi"}," ",{"color":"#ABCDEF","text":"hex"}],"text":""}"##,
+        r##"{"bold":true,"color":"#FF8800","click_event":{"action":"open_url","url":"https://example.org"},"hover_event":{"action":"show_text","value":"tip"},"text":"bungee"}"##,
+    ];
+    for json in cases {
+        let v: serde_json::Value = serde_json::from_str(json).unwrap();
+        let c = Component::try_from_json(&v).unwrap_or_else(|e| panic!("{json}: {e:?}"));
+        let back = c.to_json_string();
+        for needle in [
+            "#123456",
+            "dark_green",
+            "#ABCDEF",
+            "#FF8800",
+            "run_command",
+            "open_url",
+        ] {
+            assert_eq!(
+                json.contains(needle),
+                back.contains(needle),
+                "{needle} in {back}"
+            );
+        }
+        for key in ["bold", "italic", "hover_event", "click_event"] {
+            assert_eq!(json.contains(key), back.contains(key), "{key} in {back}");
+        }
+    }
+}

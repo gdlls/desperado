@@ -34,6 +34,9 @@ impl WorldLayout {
             }
             (WorldLayout::Spigot, "minecraft:the_nether") => "_nether".to_owned(),
             (WorldLayout::Spigot, "minecraft:the_end") => "_the_end".to_owned(),
+            (WorldLayout::Spigot, other) if !crate::valid_dimension_key(other) => {
+                format!("_invalid_{}", crate::hex_key(other))
+            }
             (WorldLayout::Spigot, other) => {
                 let (namespace, path) = other.split_once(':').unwrap_or(("minecraft", other));
                 format!("_{namespace}_{path}")
@@ -108,6 +111,15 @@ pub fn adopt_layout(
             )
         })?;
         report.push(format!("moved {} to {}", from.display(), to.display()));
+        // The folders the move left empty (`world_nether/dimensions/minecraft/`, ...) go too:
+        // left behind they look like a second copy of the dimension.
+        let mut parent = from.parent();
+        while let Some(dir) = parent.filter(|d| d.starts_with(server_dir) && *d != server_dir) {
+            if fs::remove_dir(dir).is_err() {
+                break;
+            }
+            parent = dir.parent();
+        }
     }
     Ok(report)
 }

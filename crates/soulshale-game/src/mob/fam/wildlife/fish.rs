@@ -10,7 +10,6 @@
 
 use soulshale_base::random::RandomSource;
 use soulshale_base::{BlockPos, Vec3};
-use soulshale_config::GameMode;
 use soulshale_nbt::{Compound, Tag};
 use soulshale_world::entity::{EntityFlags, EntityId};
 
@@ -70,7 +69,7 @@ pub(crate) fn common_variant(i: usize) -> i32 {
 }
 
 /// `getMaxSchoolSize`: salmon swim in fives, the others in eights.
-fn max_school_size(kind: Kind) -> i32 {
+pub fn max_school_size(kind: Kind) -> i32 {
     if kind == Kind::Salmon { 5 } else { 8 }
 }
 
@@ -119,9 +118,7 @@ pub(crate) fn register_goals(m: &mut MobData) {
 
 /// `EntitySelector.NO_SPECTATORS` for players.
 fn non_spectator_player(t: &Tick<'_, '_>, id: EntityId) -> bool {
-    t.ents
-        .player(id)
-        .is_some_and(|p| p.game_mode != GameMode::Spectator)
+    t.ents.player(id).is_some_and(|p| !p.unseen())
 }
 
 /// `Salmon.finalizeSpawn`: the size from the salmon's own random (weighted: small 30, medium
@@ -362,8 +359,7 @@ fn scary(t: &Tick<'_, '_>, id: EntityId) -> bool {
         return false;
     }
     if let Some(p) = t.ents.player(id) {
-        return !matches!(p.game_mode, GameMode::Creative | GameMode::Spectator)
-            && !p.survival.is_dead_or_dying();
+        return !p.unseen_or_creative() && !p.survival.is_dead_or_dying();
     }
     let Some(m) = t.ents.mob(id) else {
         return false;
@@ -712,6 +708,9 @@ pub(super) fn interact(ix: &mut Interact<'_, '_>) -> Interaction {
         .map(|e| e.flags())
         .unwrap_or_default();
     let bucket = bucket_stack(m, flags);
+    if !ix.bucket_allowed(&bucket) {
+        return Interaction::Consume;
+    }
     // `pickupEntity.playSound(getPickupSound(), 1.0F, 1.0F)`: no voice pitch, no draws.
     let source = m.sound_source();
     if let Some(pos) = ix.ents.store.get(ix.target).map(|e| e.pos()) {

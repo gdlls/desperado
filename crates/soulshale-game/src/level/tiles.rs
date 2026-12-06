@@ -440,17 +440,15 @@ impl Level {
     /// in parallel, each with its own random stream, and keep the positions whose block or
     /// fluid ticks randomly (most do not); the picks then run serially in tile order. Falls
     /// back to [`Level::tick_chunks`]' order when [`TileRun`] does not apply.
-    pub fn tick_chunks_tiled(
-        &mut self,
-        scratch: &mut Vec<ChunkPos>,
-        run: &TileRun<'_>,
-        phases: &Phases<'_>,
-    ) {
+    pub fn tick_chunks_tiled(&mut self, scratch: &mut Vec<ChunkPos>, run: &TileRun<'_>) {
         let speed = self.settings.random_tick_speed;
         scratch.clear();
         self.chunks.random_ticking_candidates(scratch);
         if !run.applies(scratch) {
-            self.tick_chunks(scratch, phases);
+            // [`Level::tick_chunks`] without collecting the chunks again: the candidates are
+            // in the same order, so filtering them gives the same chunks.
+            scratch.retain(|&chunk| self.chunks.is_random_ticking(chunk));
+            self.tick_listed_chunks(scratch);
             return;
         }
         let tiles = run.group(scratch);
@@ -635,7 +633,7 @@ mod tests {
         assert_eq!(dirt_left(&level), 16);
         for _ in 0..4000 {
             level.tick_time();
-            level.tick_chunks_tiled(&mut scratch, &run(fork), &Phases::INLINE);
+            level.tick_chunks_tiled(&mut scratch, &run(fork));
         }
         assert!(
             dirt_left(&level) < 16,
@@ -663,7 +661,7 @@ mod tests {
             let mut scratch = Vec::new();
             for _ in 0..300 {
                 level.tick_time();
-                level.tick_chunks_tiled(&mut scratch, &run(fork), &Phases::INLINE);
+                level.tick_chunks_tiled(&mut scratch, &run(fork));
             }
             surface(&level)
         };
@@ -712,7 +710,7 @@ mod tests {
             let mut scratch = Vec::new();
             for _ in 0..200 {
                 level.tick_time();
-                level.tick_chunks_tiled(&mut scratch, &run, &Phases::INLINE);
+                level.tick_chunks_tiled(&mut scratch, &run);
                 if load {
                     level.load_chunk(ChunkPos::new(40, 40));
                 }

@@ -300,6 +300,10 @@ impl StructureRegistry {
         possible_biomes: &[BiomeId],
         templates: &Arc<crate::template::StructureTemplateManager>,
     ) -> Result<Self, Error> {
+        // The outlines of the pools' templates are read once, in parallel, and kept: this parse
+        // and those of later generators (new worlds, a rebuild after an empty server released
+        // it) read no template file.
+        templates.read_outlines(&kinds::jigsaw::pools::pool_templates(packs));
         let mut parser = StructureParser::new(packs, biomes, features).with_templates(templates);
         let mut structures = Vec::new();
         if let Some(registry) = packs.registry(STRUCTURE_REGISTRY) {
@@ -321,7 +325,6 @@ impl StructureRegistry {
                     .map_err(|e| Error::new(format!("structure set {}: {e}", entry.id)))?;
             }
         }
-        templates.clear_outlines();
         let mut sets: Vec<StructureSet> = parser
             .sets
             .into_iter()

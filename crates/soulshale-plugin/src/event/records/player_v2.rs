@@ -968,3 +968,44 @@ impl<'a> UnknownCommandEvent<'a> {
         crate::event::set_text(self.raw.message_out, text);
     }
 }
+
+///  `VOICE_CONNECTED`, `VOICE_DISCONNECTED` and `VOICE_SPEAK`. Since 2.13.
+///
+/// The record of [`VoiceConnected`](super::super::VoiceConnected), [`VoiceDisconnected`](super::super::VoiceDisconnected), [`VoiceSpeak`](super::super::VoiceSpeak).
+#[derive(Debug)]
+pub struct VoiceEvent<'a> {
+    raw: &'a mut abi::events::VoiceEvent,
+}
+
+impl<'a> Event<'a> for VoiceEvent<'a> {
+    type Raw = abi::events::VoiceEvent;
+
+    fn wrap(raw: &'a mut abi::events::VoiceEvent) -> Self {
+        Self { raw }
+    }
+
+    fn header(&self) -> &abi::EventHeader {
+        &self.raw.header
+    }
+
+    fn header_mut(&mut self) -> &mut abi::EventHeader {
+        &mut self.raw.header
+    }
+}
+
+impl<'a> VoiceEvent<'a> {
+    /// The record as the ABI passes it.
+    pub fn raw(&self) -> &abi::events::VoiceEvent {
+        self.raw
+    }
+
+    ///  The player.
+    pub fn player(&self) -> abi::Uuid {
+        self.raw.player
+    }
+
+    ///  `VOICE_SPEAK`: whether the player whispers (the shorter whisper distance).
+    pub fn whispering(&self) -> bool {
+        self.raw.whispering != 0
+    }
+}

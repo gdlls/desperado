@@ -28,7 +28,7 @@ fn dig_event(
         ..crate::hooks::Event::new(kind)
     };
     fill(&mut ev);
-    ctx.hooks.event(ctx.level.hook_world(), &mut ev);
+    ctx.hooks.event(ctx.hook_world(), &mut ev);
     Some(ev)
 }
 

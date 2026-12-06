@@ -82,6 +82,24 @@ fn light(level: &soulshale_game::level::Level, x: i32, z: i32) -> Result<Vec<u8>
     Ok(out)
 }
 
+/// `CHUNKS_SAVED`: the chunks the world handed to storage with changed blocks since its last
+/// tick. Without subscribers it costs one mask test and the world tracks nothing.
+pub(crate) fn report_saved(world: &mut crate::world::ServerWorld, global: &crate::global::Global) {
+    let wants = global.plugins.wants(soulshale_abi::host_slot::CHUNKS_SAVED);
+    let Some(saved) = world.chunks_mut().track_saved(wants) else {
+        return;
+    };
+    if saved.is_empty() {
+        return;
+    }
+    let packed: Vec<i64> = saved
+        .into_iter()
+        .map(soulshale_game::level::forced::pack)
+        .collect();
+    let plugins = global.plugins.clone();
+    plugins.chunks_saved(&mut PluginWorld(world, global), &packed);
+}
+
 impl ChunksGlobal for Services {
     fn capture_nbt(&self, _caller: &Caller<'_>, capture: u64) -> Result<Vec<u8>> {
         let capture = host_chunks::take_capture(capture)

@@ -134,6 +134,32 @@ pub fn value(ents: &Entities, id: EntityId, attribute: Attribute) -> Result<f64>
     Ok(all.value(attribute, base))
 }
 
+/// [`base`] and [`value`] of a player whose data is lent to a hook (the acting player while its
+/// own packets are handled, [`crate::hooks::LentAttributes`]).
+pub fn lent(
+    kind: EntityTypeId,
+    lent: &crate::hooks::LentAttributes<'_>,
+    attribute: Attribute,
+) -> (f64, f64) {
+    let base = lent
+        .own
+        .base(attribute)
+        .unwrap_or_else(|| attribute.base_of(kind));
+    (base, lent.own.value_with(lent.equipment, attribute, base))
+}
+
+/// [`modifiers_of`] of a player whose data is lent to a hook.
+pub fn lent_modifiers(
+    lent: &crate::hooks::LentAttributes<'_>,
+    attribute: Attribute,
+) -> Vec<Modifier> {
+    lent.own
+        .of(attribute)
+        .chain(lent.equipment.of(attribute))
+        .cloned()
+        .collect()
+}
+
 /// `AttributeMap.getModifierValue`: the amount of the modifier `modifier`.
 pub fn modifier(
     ents: &Entities,

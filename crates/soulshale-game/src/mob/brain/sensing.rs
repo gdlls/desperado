@@ -7,7 +7,6 @@
     reason = "Vanilla's numeric casts: `as` truncates, saturates and rounds like Java's primitive conversions"
 )]
 
-use soulshale_config::GameMode;
 use soulshale_world::entity::{EntityFlags, EntityId};
 
 use super::super::goals::can_attack;
@@ -18,7 +17,7 @@ use crate::item::EquipmentSlot;
 /// `canBeSeenByAnyone`: alive and no spectator.
 pub fn can_be_seen(t: &Tick<'_, '_>, id: EntityId) -> bool {
     if let Some(p) = t.ents.player(id) {
-        return p.game_mode != GameMode::Spectator && !p.survival.is_dead_or_dying();
+        return !p.unseen() && !p.survival.is_dead_or_dying();
     }
     t.ents.mob(id).is_some_and(super::super::MobData::is_alive)
 }

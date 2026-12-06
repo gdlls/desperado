@@ -604,6 +604,58 @@ unsafe extern "C" fn load(root: *const HostRoot, plugin: PluginId) -> Status {
 
 unsafe extern "C" fn enable(ctx: Ctx) -> Status {
     run("enable", ctx);
+    // Events 2.14: a handler added after `load`, from another thread, gets the next events.
+    let late = std::thread::spawn(subscribe_late).join();
+    record("late events.subscribe", late.unwrap_or(status::ERROR));
+    status::OK
+}
+
+/// Appends a result line and writes the results again.
+fn record(name: &str, status: Status) {
+    let mut results = RESULTS.lock().unwrap_or_else(PoisonError::into_inner);
+    let _ = writeln!(results, "{name} {status}");
+    if let Some(path) = std::env::var_os("SOULSHALE_CONFORMANCE_OUT") {
+        let _ = std::fs::write(path, results.as_bytes());
+    }
+}
+
+/// Subscribes [`late_chat`] to chat messages.
+fn subscribe_late() -> Status {
+    use soulshale_abi::v2::events::{Events, SubscribeSpec, event};
+    let Some(&(root, plugin)) = ROOT.get() else {
+        return status::ERROR;
+    };
+    let mut minor = 0u16;
+    // SAFETY: the host's root table; the name is valid for the call.
+    let table = unsafe {
+        (root.interface)(
+            plugin,
+            Str::new(Events::NAME),
+            Events::MAJOR,
+            14,
+            &raw mut minor,
+        )
+    };
+    // SAFETY: a table of this name and version.
+    let Some(events) = (unsafe { table.cast::<Events>().as_ref() }) else {
+        return status::UNSUPPORTED;
+    };
+    let spec = SubscribeSpec {
+        size: soulshale_abi::size_of::<SubscribeSpec>(),
+        kind: event::PLAYER_CHAT,
+        priority: priority::NORMAL,
+        flags: 0,
+        run: late_chat,
+        drop: None,
+        user: std::ptr::null_mut(),
+    };
+    let mut handle = 0u64;
+    // SAFETY: the spec and the out value live for the call.
+    unsafe { (events.subscribe)(plugin, &raw const spec, &raw mut handle) }
+}
+
+unsafe extern "C" fn late_chat(_: *mut c_void, _: Ctx, _: *mut EventHeader) -> Status {
+    record("late events.handler", status::OK);
     status::OK
 }
 

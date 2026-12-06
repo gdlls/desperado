@@ -130,13 +130,22 @@ impl Legacy {
     }
 }
 
+/// What filling in one template argument did.
+enum Filled {
+    Done,
+    /// No argument of that index (`TranslatableFormatException`).
+    Missing,
+    /// The render budget is used up: the template stops here.
+    Exhausted,
+}
+
 /// Fills `%s`, `%<n>$s` and `%%` of a translation template (`decomposeTemplate`) into `out`;
 /// `false` on another conversion or a missing argument. Stops early once `out` reaches
-/// [`MAX_RENDER_BYTES`].
+/// [`MAX_RENDER_BYTES`] or `arg` runs out of budget.
 fn fill_template(
     format: &str,
     out: &mut String,
-    mut arg: impl FnMut(usize, &mut String) -> bool,
+    mut arg: impl FnMut(usize, &mut String) -> Filled,
 ) -> bool {
     let mut next = 0usize;
     let mut rest = format;
@@ -169,8 +178,10 @@ fn fill_template(
                         i
                     }
                 };
-                if !arg(i, out) {
-                    return false;
+                match arg(i, out) {
+                    Filled::Done => {}
+                    Filled::Missing => return false,
+                    Filled::Exhausted => return true,
                 }
             }
             Some(_) | None => return false,
@@ -232,16 +243,18 @@ impl Component {
                 let format = render.template(key, fallback.as_deref());
                 own.switch(last, out);
                 let start = out.len();
-                let arg = |i: usize, out: &mut String| -> bool {
+                let arg = |i: usize, out: &mut String| -> Filled {
                     match args.get(i) {
                         Some(Arg::Component(c)) => {
                             c.collect_legacy(render, out, depth, own, last);
                             own.switch(last, out);
                         }
-                        Some(arg) => push_scalar_arg(arg, out),
-                        None => return false,
+                        // A scalar costs a step too, also one that adds nothing.
+                        Some(arg) if render.step(out) => push_scalar_arg(arg, out),
+                        Some(_) => return Filled::Exhausted,
+                        None => return Filled::Missing,
                     }
-                    true
+                    Filled::Done
                 };
                 if !fill_template(&format, out, arg) {
                     out.truncate(start);
@@ -275,13 +288,15 @@ impl Component {
             } => {
                 let format = render.template(key, fallback.as_deref());
                 let start = out.len();
-                let arg = |i: usize, out: &mut String| -> bool {
+                let arg = |i: usize, out: &mut String| -> Filled {
                     match args.get(i) {
                         Some(Arg::Component(c)) => c.collect_string(render, out, depth),
-                        Some(arg) => push_scalar_arg(arg, out),
-                        None => return false,
+                        // A scalar costs a step too, also one that adds nothing.
+                        Some(arg) if render.step(out) => push_scalar_arg(arg, out),
+                        Some(_) => return Filled::Exhausted,
+                        None => return Filled::Missing,
                     }
-                    true
+                    Filled::Done
                 };
                 if !fill_template(&format, out, arg) {
                     // `TranslatableFormatException`: the raw template.
@@ -329,6 +344,23 @@ mod tests {
         // 2^40 expansions without output: finishes only because the steps run out.
         assert_eq!(bomb(40, 2, "").to_string_in(&|_| None), "");
         assert_eq!(bomb(40, 2, "").to_legacy_in(&|_| None), "");
+    }
+
+    #[test]
+    fn empty_scalar_placeholders_count_against_the_step_budget() {
+        // Each level repeats a component argument twice and an empty string 20000 times.
+        let mut c = Component::text("");
+        let template = format!("%1$s%1$s{}", "%2$s".repeat(20_000));
+        for _ in 0..40 {
+            let args = vec![
+                crate::text::Arg::from(c),
+                crate::text::Arg::String(String::new()),
+            ];
+            c = Component::translatable_args("x.unknown", args).fallback(template.clone());
+        }
+        let started = std::time::Instant::now();
+        assert_eq!(c.to_string_in(&|_| None), "");
+        assert!(started.elapsed() < std::time::Duration::from_secs(5));
     }
 
     #[test]

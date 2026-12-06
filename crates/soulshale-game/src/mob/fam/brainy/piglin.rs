@@ -6,7 +6,6 @@
 
 use soulshale_base::random::RandomSource;
 use soulshale_base::{BlockPos, Vec3};
-use soulshale_config::GameMode;
 use soulshale_nbt::{Compound, List, Tag};
 use soulshale_world::entity::EntityId;
 
@@ -452,7 +451,7 @@ pub fn specific_sensor(t: &mut Tick<'_, '_>) {
             let spectator = t
                 .ents
                 .player(id)
-                .is_some_and(|p| p.game_mode == GameMode::Spectator);
+                .is_some_and(crate::player::PlayerData::unseen);
             if holding.is_none() && !spectator && player_holding_loved(t, id) {
                 holding = Some(id);
             }

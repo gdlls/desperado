@@ -7,7 +7,7 @@ use soulshale_base::ChunkPos;
 use soulshale_chunk::slots::{Priority, RecordKey, StoreOp, Token};
 use soulshale_chunk::{ChunkStatus, ProtoChunk};
 
-use super::{Chunks, Done, MAX_LEVEL, NOT_URGENT, Snapshot, job_priority};
+use super::{Chunks, Done, MAX_LEVEL, NOT_URGENT, Slot, Snapshot, job_priority};
 
 impl Chunks {
     /// What is not on disk yet: chunks changed since the last save round started, chunks of
@@ -21,6 +21,22 @@ impl Chunks {
         )
     }
 
+    /// Reports the chunks handed to storage with changed blocks (`on`): those since the last
+    /// call; `None` on the first call and while it is off. Off it costs nothing.
+    pub fn track_saved(&mut self, on: bool) -> Option<Vec<ChunkPos>> {
+        match (&mut self.saved, on) {
+            (Some(saved), true) => Some(std::mem::take(saved)),
+            (None, true) => {
+                self.saved = Some(Vec::new());
+                None
+            }
+            (_, false) => {
+                self.saved = None;
+                None
+            }
+        }
+    }
+
     /// Encodes snapshots on the pool in jobs of about 1 ms; each job submits its records.
     pub(super) fn save_chunks(&mut self, chunks: &[Snapshot], round: bool) {
         if chunks.is_empty() {
@@ -28,6 +44,9 @@ impl Chunks {
         }
         // Snapshots of one chunk may be encoded in any order: they share what was submitted.
         let mut submitted = Vec::with_capacity(chunks.len());
+        if let Some(saved) = &mut self.saved {
+            saved.extend(chunks.iter().filter(|s| s.blocks).map(|s| s.chunk.pos));
+        }
         for snapshot in chunks {
             let shared = self
                 .encoding
@@ -71,8 +90,15 @@ impl Chunks {
                     let newer = |written: &AtomicU64| written.load(Ordering::Relaxed) > seq;
                     let mut ops = Vec::with_capacity(batch.len());
                     let mut errors = Vec::new();
+                    let mut failed = Vec::new();
                     for (snapshot, written) in batch.iter().zip(&submitted) {
                         let chunk = &snapshot.chunk;
+                        let mut retry = Snapshot {
+                            chunk: Arc::clone(chunk),
+                            blocks: false,
+                            entities: false,
+                            poi: false,
+                        };
                         if snapshot.blocks && !newer(&written.blocks) {
                             match codec.encode(chunk) {
                                 Ok((meta, bytes)) => ops.push((
@@ -83,7 +109,10 @@ impl Chunks {
                                         bytes,
                                     },
                                 )),
-                                Err(e) => errors.push((chunk.pos, e)),
+                                Err(e) => {
+                                    retry.blocks = true;
+                                    errors.push((chunk.pos, e));
+                                }
                             }
                         }
                         if snapshot.entities && !newer(&written.entities) {
@@ -97,7 +126,10 @@ impl Chunks {
                                         &written.entities,
                                         StoreOp::Put { key, meta, bytes },
                                     )),
-                                    Err(e) => errors.push((chunk.pos, e)),
+                                    Err(e) => {
+                                        retry.entities = true;
+                                        errors.push((chunk.pos, e));
+                                    }
                                 }
                             }
                         }
@@ -110,9 +142,15 @@ impl Chunks {
                                     Ok((meta, bytes)) => {
                                         ops.push((&written.poi, StoreOp::Put { key, meta, bytes }));
                                     }
-                                    Err(e) => errors.push((chunk.pos, e)),
+                                    Err(e) => {
+                                        retry.poi = true;
+                                        errors.push((chunk.pos, e));
+                                    }
                                 }
                             }
+                        }
+                        if retry.blocks || retry.entities || retry.poi {
+                            failed.push(retry);
                         }
                     }
                     if !ops.is_empty() {
@@ -135,9 +173,38 @@ impl Chunks {
                         round,
                         chunks: batch,
                         errors,
+                        failed,
                     });
                 }),
             );
+        }
+    }
+
+    /// Keeps what an encode job could not turn into records: the stored record stays the last
+    /// good one, so the change must not be forgotten. A loaded chunk is marked unsaved again; the
+    /// snapshot of an unloaded one stays the version loads take and is saved again with the
+    /// next save round.
+    pub(super) fn keep_failed(&mut self, failed: Vec<Snapshot>) {
+        for snapshot in failed {
+            let pos = snapshot.chunk.pos;
+            if let Some(holder) = self.holders.map_mut().get_mut(&pos)
+                && !matches!(holder.chunk, Slot::Empty)
+            {
+                if snapshot.blocks {
+                    holder.touch(pos, &mut self.changed);
+                }
+                if snapshot.entities {
+                    holder.touch_entities(pos, &mut self.changed);
+                }
+                if snapshot.poi {
+                    holder.touch_poi(pos, &mut self.changed);
+                }
+                continue;
+            }
+            self.encoding
+                .entry(pos)
+                .or_insert_with(|| (Arc::clone(&snapshot.chunk), Arc::default()));
+            self.unsaved_unloaded.push(snapshot);
         }
     }
 

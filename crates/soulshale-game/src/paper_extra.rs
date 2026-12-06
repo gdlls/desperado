@@ -204,6 +204,32 @@ pub fn default_gravity(kind: soulshale_data::entity::EntityTypeId) -> f64 {
     }
 }
 
+/// `getAirDrag` of a type that is no living entity.
+pub fn default_air_drag(kind: soulshale_data::entity::EntityTypeId) -> f32 {
+    match kind.name() {
+        "minecraft:llama_spit"
+        | "minecraft:snowball"
+        | "minecraft:egg"
+        | "minecraft:ender_pearl"
+        | "minecraft:experience_bottle"
+        | "minecraft:splash_potion"
+        | "minecraft:lingering_potion"
+        | "minecraft:arrow"
+        | "minecraft:spectral_arrow"
+        | "minecraft:trident" => 0.99,
+        name if name.ends_with("minecart") => 0.95,
+        name if name.ends_with("boat") || name.ends_with("raft") => 1.0,
+        _ => 0.98,
+    }
+}
+
+/// `LivingEntity.getAirDrag`: 0.91 for the mobs that move alike in all directions in the air
+/// (`omnidirectionalAirMover`), 0.98 for the others, with the `air_drag_modifier`.
+pub fn living_air_drag(mob: Option<&crate::mob::MobData>, modifier: f32) -> f32 {
+    let omni = mob.is_some_and(crate::mob::living::travel::omnidirectional_air_mover);
+    crate::mob::living::travel::modified_friction(if omni { 0.91 } else { 0.98 }, modifier)
+}
+
 impl Entities {
     /// Records why and where `id` was added while plugins are loaded (Paper's spawn reason and
     /// origin); no-op without plugins.

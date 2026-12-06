@@ -1,7 +1,11 @@
-abi 2.5
+abi 2.6
 const set_mode::UPDATE: u32 = 0
 const set_mode::NO_PHYSICS: u32 = 1
 const block_limits::MAX_BOX_VOLUME: u32 = 16777216
+const block_prop::TEMPERATURE: u32 = 1
+const block_prop::SIGN_EDITOR: u32 = 2
+const block_prop::LID_OPEN: u32 = 3
+const block_prop::CHEST_BLOCKED: u32 = 4
 const destroy_flag::DROP_ITEMS: u32 = 1
 const destroy_flag::DROP_XP: u32 = 2
 const destroy_flag::EFFECTS: u32 = 4
@@ -24,7 +28,7 @@ struct BellState size=16 align=4
   shaking_ticks: i32 @4
   resonating: u32 @8
   resonating_ticks: i32 @12
-struct Blocks size=232 align=8
+struct Blocks size=248 align=8
   parse_state(plugin:PluginId,text:Str)->BlockState [global] @8
   state_text(plugin:PluginId,state:BlockState)->Str [global] @16
   state_type(plugin:PluginId,state:BlockState)->Key [global] @24
@@ -53,3 +57,5 @@ struct Blocks size=232 align=8
   stop_jukebox(ctx:Ctx,world:WorldHandle,pos:BlockPos)->Bool [write(world,pos)] @208
   destroy_progress(ctx:Ctx,world:WorldHandle,pos:BlockPos,player:Uuid)->f32 [read(world,pos)] @216
   is_suffocating(ctx:Ctx,world:WorldHandle,pos:BlockPos)->Bool [read(world,pos)] @224
+  prop(ctx:Ctx,world:WorldHandle,pos:BlockPos,prop:u32)->Value [read(world,pos)] @232
+  set_prop(ctx:Ctx,world:WorldHandle,pos:BlockPos,prop:u32,value:In<Value>) [write(world,pos)] @240

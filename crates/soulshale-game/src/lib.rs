@@ -40,6 +40,7 @@ pub mod inventory_events;
 pub mod item;
 pub mod item_entity;
 pub mod item_nbt;
+pub mod item_obfuscation;
 pub mod level;
 pub mod lightning;
 pub mod loot;

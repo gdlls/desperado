@@ -474,19 +474,6 @@ pub fn bucket_or_feed(ix: &mut Interact<'_, '_>) -> Interaction {
                 "minecraft:item.bucket.fill_tadpole",
             )
         };
-        if let Some(pos) = ix.ents.store.get(ix.target).map(|e| e.pos()) {
-            let seed = crate::survival::sound_seed();
-            crate::survival::play_sound(
-                ix.env.out,
-                None,
-                pos,
-                sound,
-                soulshale_protocol::packets::play::clientbound::SoundSource::Neutral,
-                1.0,
-                1.0,
-                seed,
-            );
-        }
         let flags = ix
             .ents
             .store
@@ -500,6 +487,22 @@ pub fn bucket_or_feed(ix: &mut Interact<'_, '_>) -> Interaction {
         else {
             return Interaction::Pass;
         };
+        if !ix.bucket_allowed(&stack) {
+            return Interaction::Consume;
+        }
+        if let Some(pos) = ix.ents.store.get(ix.target).map(|e| e.pos()) {
+            let seed = crate::survival::sound_seed();
+            crate::survival::play_sound(
+                ix.env.out,
+                None,
+                pos,
+                sound,
+                soulshale_protocol::packets::play::clientbound::SoundSource::Neutral,
+                1.0,
+                1.0,
+                seed,
+            );
+        }
         crate::mob::animal::filled_bucket(ix.ents, ix.player, &stack);
         crate::mob::animal::fill_held(ix.ents, ix.env, ix.player, ix.hand, stack);
         if let Some(m) = ix.ents.mob_mut(ix.target) {

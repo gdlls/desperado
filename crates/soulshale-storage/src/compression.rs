@@ -66,8 +66,10 @@ impl Compression {
         }
     }
 
-    /// Compresses `data`.
+    /// Compresses `data`; refuses more than [`MAX_DECOMPRESSED`] bytes, which
+    /// [`Compression::decompress`] would refuse to read back.
     pub fn compress(self, data: &[u8]) -> io::Result<Vec<u8>> {
+        check_size(data)?;
         match self {
             Self::None => Ok(data.to_vec()),
             Self::Deflate => deflate(data),
@@ -109,9 +111,26 @@ pub fn release_thread_contexts() {
     let _ = INFLATE.try_with(|c| c.try_borrow_mut().map(|mut c| *c = None));
 }
 
+/// Refuses to store a record that the reading side would refuse: the server never writes
+/// what it cannot read back, and the stored record stays the last good one.
+fn check_size(data: &[u8]) -> io::Result<()> {
+    if data.len() > MAX_DECOMPRESSED {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!(
+                "{} bytes are more than the {MAX_DECOMPRESSED} bytes a record may hold",
+                data.len()
+            ),
+        ));
+    }
+    Ok(())
+}
+
 /// Compresses one record of the own format with zstd at `level` (no dictionary). Every
-/// thread keeps its compression context, so a record costs no context setup.
+/// thread keeps its compression context, so a record costs no context setup. Refuses more
+/// than [`MAX_DECOMPRESSED`] bytes, like [`zstd_decompress`].
 pub fn zstd_compress(data: &[u8], level: i32) -> io::Result<Vec<u8>> {
+    check_size(data)?;
     ZSTD_PACK.with_borrow_mut(|context| {
         let compressor = match context {
             Some((current, compressor)) if *current == level => compressor,
@@ -384,6 +403,29 @@ mod tests {
             xxhash32(b"Nobody inspects the spammish repetition", 0),
             0xe229_3b2f
         );
+    }
+
+    /// What the reading side refuses is never written; the largest record still reads back.
+    #[test]
+    fn records_the_reader_refuses_are_not_written() {
+        let mut data = vec![0u8; MAX_DECOMPRESSED + 1];
+        for kind in [
+            Compression::Gzip,
+            Compression::Deflate,
+            Compression::None,
+            Compression::Lz4,
+        ] {
+            assert!(kind.compress(&data).is_err(), "{kind:?}");
+        }
+        assert!(zstd_compress(&data, 3).is_err());
+        data.pop();
+        let packed = Compression::Deflate.compress(&data).unwrap();
+        assert_eq!(
+            Compression::Deflate.decompress(&packed).unwrap().len(),
+            data.len()
+        );
+        let packed = zstd_compress(&data, 3).unwrap();
+        assert_eq!(zstd_decompress(&packed).unwrap().len(), data.len());
     }
 
     #[test]

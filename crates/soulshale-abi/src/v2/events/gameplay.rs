@@ -203,6 +203,67 @@ decl! {
             /// Paper's `PlayerJumpEvent`: the player `entity` jumped from `from` to `to` (not
             /// cancellable: the client has moved already).
             PLAYER_JUMP = 28,
+            /// Since 2.10. Bukkit's `HangingPlaceEvent`: the player `other` (nil for none) is
+            /// about to place the hanging entity `entity` (an item frame, a painting, a leash
+            /// knot; not in the world yet) on the block `pos` at face `cause` (`Direction`
+            /// index; 6 for none, a knot) with `item` from hand `value` (`players::hand`).
+            /// Cancellable: nothing is placed and the item stays.
+            HANGING_PLACE = 29,
+            /// Since 2.10. Bukkit's `HangingBreakEvent` (`HangingBreakByEntityEvent` when
+            /// `other` is set): the hanging entity `entity` is about to break for `cause`
+            /// ([`hanging_cause`]), removed by `other` (nil for none). Cancellable: it stays.
+            HANGING_BREAK = 30,
+            /// Since 2.10. Bukkit's `EntityPlaceEvent`: the player `other` is about to place
+            /// `entity` (an armour stand, an end crystal, a boat, a minecart; not in the world
+            /// yet) against the block `pos` at face `cause` (`Direction` index) with `item`
+            /// from hand `value` (`players::hand`). Cancellable: nothing is placed and the
+            /// item stays.
+            ENTITY_PLACE = 31,
+            /// Since 2.10. Bukkit's `PlayerArmorStandManipulateEvent`: the player `entity` is
+            /// about to swap its `item` (hand `value`, `players::hand`) with the armour stand
+            /// `other`'s `other_item` in slot `cause` (`players::equipment_slot`).
+            /// Cancellable: nothing changes.
+            ARMOR_STAND_MANIPULATE = 32,
+            /// Since 2.10. Bukkit's `PlayerBucketEntityEvent`: the player `entity` is about to
+            /// put the mob `other` into a bucket: `item` the bucket it holds in hand `value`
+            /// (`players::hand`), `other_item` the filled bucket. Cancellable: nothing changes.
+            BUCKET_ENTITY = 33,
+            /// Since 2.10. Paper's `PlayerOpenSignEvent`: the sign editor of the sign at `pos`
+            /// is about to open for the player `entity`, of its front (`value` 1) or back;
+            /// `cause` 0 a click on the sign, 1 the sign was just placed. Cancellable: no
+            /// editor opens.
+            OPEN_SIGN = 34,
+            /// Since 2.10. Bukkit's `LingeringPotionSplashEvent`: the lingering potion `entity`
+            /// broke and made the area effect cloud `other` (`holder`: the entity it hit).
+            /// Cancellable: the cloud goes again.
+            LINGERING_SPLASH = 35,
+            /// Since 2.11. Paper's `PlayerAttackEntityCooldownResetEvent`: the player `entity`
+            /// attacks `other` and its attack cooldown is about to start again; `amount` the
+            /// attack strength it attacked with (0 to 1). Cancellable: the cooldown goes on.
+            ATTACK_COOLDOWN_RESET = 36,
+            /// Since 2.11. Paper's `EntityLandEvent`: `entity` lands on the block `pos` after
+            /// falling `amount` blocks (changeable: the fall its landing counts, its damage).
+            /// Cancellable: the landing does nothing (no fall damage, no `fallOn` of the
+            /// block, no `hit_ground` game event); the fall distance is reset.
+            ENTITY_LAND = 37,
+            /// Since 2.11. Bukkit's `EntityPoseChangeEvent`: the pose of `entity` changed to
+            /// `value`, Vanilla's `Pose` id (0 standing, 5 crouching, 7 dying, ...). Players and
+            /// dying mobs.
+            POSE_CHANGE = 38,
+        }
+        /// Since 2.10. Why a hanging entity breaks ([`gameplay_action::HANGING_BREAK`]),
+        /// Bukkit's `HangingBreakEvent.RemoveCause`.
+        pub mod hanging_cause: u32 {
+            /// Anything else (damage without an entity).
+            DEFAULT = 0,
+            /// An entity broke it.
+            ENTITY = 1,
+            /// An explosion.
+            EXPLOSION = 2,
+            /// A block took its place.
+            OBSTRUCTION = 3,
+            /// It lost its support.
+            PHYSICS = 4,
         }
         /// Since 2.4. Why a creeper is charged ([`gameplay_action::CREEPER_POWER`]).
         pub mod power_cause: u32 {

@@ -28,6 +28,10 @@ use crate::link::{Rx, Tx};
 use crate::zlib;
 use crate::{Control, Shared, admin, bungee, ondemand, worlds};
 
+mod limit;
+
+mod world;
+
 // Serverbound ids the proxy looks at.
 const C_CFG_FINISH: i32 = cfg::serverbound::FinishConfiguration::ID;
 const C_CFG_INFO: i32 = cfg::serverbound::ClientInformation::ID;
@@ -70,6 +74,9 @@ const MAX_PACKS: usize = 64;
 const MAX_CHANNELS: usize = 16 * 1024;
 /// Player list entries and boss bars tracked for a client before 1.20.2.
 const MAX_TRACKED: usize = 1 << 16;
+/// Largest client information and brand bodies kept for later servers (Vanilla's are a few
+/// dozen bytes).
+const MAX_KEPT: usize = 1024;
 
 /// Where the client is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -152,11 +159,20 @@ struct Session {
     last_keepalive: Instant,
     /// The proxy sent keep-alives: answers with its id are dropped.
     own_keepalives: bool,
+    /// Proxy commands and suggestions the client may still ask for.
+    commands: limit::Bucket,
+    suggestions: limit::Bucket,
+    /// Decompressed bytes from the client.
+    inbound: limit::Inbound,
+    /// When the proxy sent `start_configuration` for a switch.
+    ack_since: Instant,
     /// The lobby the player just joined: its `lobby-message` follows its commands packet.
     greet: Option<Arc<str>>,
     /// The server the previous proxy process moved the player back to: no lobby message there
     /// on this join.
     resumed: Option<Arc<str>>,
+    /// An admin's `/world follow`: the server and the player to go to once it is joined.
+    follow: Option<(Arc<str>, String)>,
 }
 
 /// Runs the session to its end.
@@ -198,6 +214,7 @@ pub(crate) async fn run(
                 .and_then(|t| i32::try_from(t).ok())
                 .unwrap_or(-1)
         }),
+        standing: Arc::default(),
     });
     let now = Instant::now();
     let legacy_reset = client_tx
@@ -232,8 +249,13 @@ pub(crate) async fn run(
         orders,
         last_keepalive: now,
         own_keepalives: false,
+        commands: limit::Bucket::commands(now),
+        suggestions: limit::Bucket::suggestions(now),
+        inbound: limit::Inbound::new(now),
+        ack_since: now,
         greet: None,
         resumed: resume,
+        follow: None,
     };
     let end = session.drive().await.err().unwrap_or(End::Closed);
     if matches!(end, End::Transferred) {
@@ -344,7 +366,10 @@ impl Session {
                 && matches!(self.phase, Phase::Config | Phase::Limbo))
             .then(|| self.last_keepalive.checked_add(KEEPALIVE_INTERVAL))
             .flatten();
-            let wake = [client_deadline, backend_deadline, keepalive]
+            let ack_deadline = (self.phase == Phase::AwaitAck)
+                .then(|| self.ack_since.checked_add(limit::ACK_TIMEOUT))
+                .flatten();
+            let wake = [client_deadline, backend_deadline, keepalive, ack_deadline]
                 .into_iter()
                 .flatten()
                 .min()
@@ -355,6 +380,7 @@ impl Session {
                         return Err(End::Closed);
                     }
                     self.last_client_read = Instant::now();
+                    self.inbound.read_at(self.last_client_read);
                     self.client_frames()?;
                 }
                 ok = read_backend(self.backend.as_mut()) => {
@@ -375,7 +401,9 @@ impl Session {
                 Some(order) = self.orders.recv() => self.order(order)?,
                 () = tokio::time::sleep_until(wake) => {
                     let now = Instant::now();
-                    if client_deadline.is_some_and(|d| now >= d) {
+                    if client_deadline.is_some_and(|d| now >= d)
+                        || ack_deadline.is_some_and(|d| now >= d)
+                    {
                         return Err(End::Timeout);
                     }
                     if backend_deadline.is_some_and(|d| now >= d) {
@@ -407,13 +435,23 @@ impl Session {
             let Some(frame) = self.client_rx.next_frame()? else {
                 return Ok(());
             };
+            if !self.inbound.add(frame.len()) {
+                return Err(End::Kick(Box::new(Component::text(
+                    "You are sending too much data.",
+                ))));
+            }
             let id = packet_id(frame)?;
             let intercept = match self.phase {
-                Phase::Config => matches!(id, C_CFG_FINISH | C_CFG_INFO | C_CFG_PAYLOAD),
-                _ => matches!(
-                    id,
-                    C_PLAY_COMMAND | C_PLAY_ACK | C_PLAY_INFO | C_PLAY_PAYLOAD | C_PLAY_SUGGEST
-                ),
+                Phase::Config => {
+                    matches!(id, C_CFG_FINISH | C_CFG_INFO | C_CFG_PAYLOAD)
+                        || (self.own_keepalives && id == C_CFG_KEEPALIVE)
+                }
+                _ => {
+                    matches!(
+                        id,
+                        C_PLAY_COMMAND | C_PLAY_ACK | C_PLAY_INFO | C_PLAY_PAYLOAD | C_PLAY_SUGGEST
+                    ) || (self.own_keepalives && id == C_PLAY_KEEPALIVE)
+                }
             };
             if !intercept {
                 let relay = matches!(
@@ -439,11 +477,17 @@ impl Session {
     }
 
     fn client_packet(&mut self, id: i32) -> Result<(), End> {
-        if self.own_keepalives && matches!(id, C_CFG_KEEPALIVE | C_PLAY_KEEPALIVE) {
+        let keepalive = match self.phase {
+            Phase::Config => id == C_CFG_KEEPALIVE,
+            _ => id == C_PLAY_KEEPALIVE,
+        };
+        if self.own_keepalives && keepalive {
+            // Intercepted once the proxy sent its own: answers to them are dropped.
             let mut r = Reader::new(after_id(&self.scratch));
             if r.i64().is_ok_and(|k| k == PROXY_KEEPALIVE) {
                 return Ok(());
             }
+            return self.relay_if_connected();
         }
         match (self.phase, id) {
             (Phase::Config, C_CFG_FINISH) => {
@@ -471,7 +515,12 @@ impl Session {
                 let mut r = Reader::new(&self.scratch);
                 let _ = r.varint()?;
                 let command = play::serverbound::ChatCommand::decode(&mut r)?;
-                if !self.command(&command.command)? {
+                if self.proxy_command(&command.command) && !self.commands.take(Instant::now()) {
+                    self.message(
+                        "You are sending commands too fast.".to_owned(),
+                        NamedColor::Red,
+                    )?;
+                } else if !self.command(&command.command)? {
                     self.forward()?;
                 }
             }
@@ -490,7 +539,10 @@ impl Session {
 
     fn store_info(&mut self) -> Result<(), End> {
         self.client_info.clear();
-        self.client_info.extend_from_slice(after_id(&self.scratch));
+        let info = after_id(&self.scratch);
+        if info.len() <= MAX_KEPT {
+            self.client_info.extend_from_slice(info);
+        }
         self.relay_if_connected()
     }
 
@@ -501,10 +553,18 @@ impl Session {
         match Identifier::decode(&mut r) {
             Ok(c) if c.as_str() == "minecraft:brand" => {
                 self.brand.clear();
-                self.brand.extend_from_slice(after_id(&self.scratch));
+                let brand = after_id(&self.scratch);
+                if brand.len() <= MAX_KEPT {
+                    self.brand.extend_from_slice(brand);
+                }
             }
-            // Answers on this channel come from the proxy only (backends trust them).
-            Ok(c) if c.as_str() == bungee::CHANNEL => return Ok(()),
+            // Answers on these channels come from the proxy only (backends trust them).
+            Ok(c)
+                if c.as_str() == bungee::CHANNEL
+                    || c.as_str() == soulshale_net::PROXY_VANISH_CHANNEL =>
+            {
+                return Ok(());
+            }
             Ok(c) if c.as_str() == "minecraft:register" => {
                 let data = r.take_rest();
                 if self.channels.len().saturating_add(data.len()) < MAX_CHANNELS {
@@ -642,6 +702,11 @@ impl Session {
                         let line = String::from_utf8_lossy(pr.take_rest()).into_owned();
                         self.server_command(&line)?;
                     }
+                    Ok(c) if c.as_str() == soulshale_net::PROXY_VANISH_CHANNEL => {
+                        if let [state] = pr.take_rest() {
+                            self.vanished_here(*state != 0)?;
+                        }
+                    }
                     _ => self.client_tx.body(&self.scratch)?,
                 }
             }
@@ -687,6 +752,11 @@ impl Session {
                     self.client_tx.send(&commands)?;
                     if self.greet.take().is_some() {
                         self.greet_lobby()?;
+                    }
+                    let here = self.backend.as_ref().map(|b| Arc::clone(&b.name));
+                    if let Some((_, who)) = self.follow.take_if(|(s, _)| Some(&*s) == here.as_ref())
+                    {
+                        self.follow_now(&who)?;
                     }
                 }
                 Err(_) => self.client_tx.body(&self.scratch)?,
@@ -789,7 +859,8 @@ impl Session {
         if self.shared.worlds.is_some() {
             let world = config.permitted("world", name, &uuid);
             let lobby = config.permitted("lobby", name, &uuid);
-            worlds::tree::inject(tree, root, world, lobby);
+            let admin = self.shared.is_admin(self.player.profile.id, name);
+            worlds::tree::inject(tree, root, world, lobby, admin);
         }
     }
 
@@ -815,6 +886,15 @@ impl Session {
         self.shared
             .config()
             .permitted(command, &profile.name, &profile.id.to_string())
+    }
+
+    /// Whether the proxy answers `line` itself (not a command of the backend).
+    fn proxy_command(&self, line: &str) -> bool {
+        line.split_whitespace().next().is_some_and(|c| {
+            crate::config::COMMANDS.contains(&c)
+                && (self.shared.worlds.is_some() || !matches!(c, "world" | "lobby"))
+                && self.may(c)
+        })
     }
 
     /// Runs a proxy command; `false` passes it on to the backend.
@@ -898,6 +978,17 @@ impl Session {
                 })?;
                 Err(End::Transferred)
             }
+            Control::Vanish(on) => {
+                if self.phase == Phase::Play
+                    && let Some(b) = self.backend.as_mut()
+                {
+                    b.tx.send(&play::serverbound::CustomPayload {
+                        channel: Identifier::new(soulshale_net::PROXY_VANISH_CHANNEL)?,
+                        data: RawBytes(vec![u8::from(on)]),
+                    })?;
+                }
+                self.vanish_note(on)
+            }
             Control::Payload(data) => {
                 if self.phase == Phase::Play
                     && let Some(b) = self.backend.as_mut()
@@ -938,7 +1029,7 @@ impl Session {
         let current = self.backend.as_ref().map(|b| Arc::clone(&b.name));
         let mut counts = vec![0usize; config.servers.len()];
         if let Ok(players) = self.shared.players.lock() {
-            for p in players.values() {
+            for p in players.values().filter(|p| !p.vanished) {
                 let Some(server) = p.server.as_deref() else {
                     continue;
                 };
@@ -1007,12 +1098,16 @@ impl Session {
             "world" if self.may(command) => match (&self.shared.worlds, world_arg) {
                 (Some(w), Some(sub)) => {
                     let profile = &self.player.profile;
-                    worlds::tree::names(w, &self.shared, profile.id, &profile.name, sub)
+                    let admin = self.shared.is_admin(profile.id, &profile.name);
+                    worlds::tree::names(w, &self.shared, (profile.id, &profile.name), sub, admin)
                 }
                 _ => return Ok(false),
             },
             _ => return Ok(false),
         };
+        if !self.suggestions.take(Instant::now()) {
+            return Ok(true);
+        }
         let lower = partial.to_ascii_lowercase();
         let suggestions = candidates
             .into_iter()
@@ -1061,51 +1156,6 @@ impl Session {
             return self.message(format!("There is no server named {name}."), NamedColor::Red);
         }
         Ok(())
-    }
-
-    /// `/world` and `/lobby` (`world` false).
-    fn world_command(&mut self, world: bool, args: &[&str]) -> Result<(), End> {
-        let Some(worlds) = self.shared.worlds.clone() else {
-            return Ok(());
-        };
-        if self.shared.handover.busy() {
-            // The new proxy process owns the worlds now.
-            return self.message(
-                "The server is being updated: reconnect to use this command.".to_owned(),
-                NamedColor::Gray,
-            );
-        }
-        let player = Arc::clone(&self.player);
-        let server = self.backend.as_ref().map(|b| Arc::clone(&b.name));
-        let me = worlds::Me {
-            id: player.profile.id,
-            name: &player.profile.name,
-            server: server.as_deref(),
-        };
-        match worlds::command(&self.shared, &worlds, me, world, args) {
-            worlds::Outcome::Reply(line) => self.chat(*line),
-            worlds::Outcome::Go(target, notice) => {
-                if self.pending.is_some() || self.phase != Phase::Play {
-                    return self.message(
-                        "You are already connecting to a server.".to_owned(),
-                        NamedColor::Red,
-                    );
-                }
-                if world {
-                    self.message("Taking you to the world...".to_owned(), NamedColor::Gray)?;
-                }
-                if let Some(notice) = notice {
-                    self.chat(*notice)?;
-                }
-                if !self.start(target, Kind::Switch) {
-                    return self.message(
-                        "That world cannot be reached right now.".to_owned(),
-                        NamedColor::Red,
-                    );
-                }
-                Ok(())
-            }
-        }
     }
 
     /// After the transfer packet: the server sees the player leave now, and the client closes
@@ -1162,10 +1212,24 @@ impl Session {
     /// Starts connecting to `name`; `false` if it is no longer configured.
     fn start(&mut self, name: Arc<str>, kind: Kind) -> bool {
         let config = self.shared.config();
+        let profile = &self.player.profile;
+        let standing = self.shared.standing(profile.id, &profile.name);
+        self.player
+            .standing
+            .store(standing.bits(), std::sync::atomic::Ordering::Relaxed);
+        let mut world = None;
         let (address, on_demand) = match config.servers.get(&*name) {
             Some(address) => (address.clone(), config.on_demand.get(&*name).cloned()),
-            None => match self.shared.worlds.as_ref().and_then(|w| w.target(&name)) {
-                Some(Ok(target)) => (target.address, Some(target.settings)),
+            None => match self
+                .shared
+                .worlds
+                .as_ref()
+                .and_then(|w| w.target(&name, !standing.vanished))
+            {
+                Some(Ok(target)) => {
+                    world = self.shared.worlds.clone().map(|w| (w, target.owner));
+                    (target.address, Some(target.settings))
+                }
                 Some(Err(e)) => {
                     let line = Component::text(e).color(Color::Named(NamedColor::Red));
                     if let Err(e) = self.chat(line.clone()) {
@@ -1196,14 +1260,22 @@ impl Session {
                         log::debug!("{}: no starting message: {e:?}", self.player.profile.name);
                     }
                 }
-                tokio::spawn(ondemand::connect(
+                let connect = ondemand::connect(
                     Arc::clone(&self.shared),
                     Arc::clone(&name),
                     address,
                     player,
                     timeout,
                     Arc::clone(settings),
-                ))
+                );
+                match world {
+                    // A new world's folder is made first.
+                    Some((worlds, owner)) => tokio::spawn(async move {
+                        worlds.prepare(owner).await.map_err(Refusal::from)?;
+                        connect.await
+                    }),
+                    None => tokio::spawn(connect),
+                }
             }
         };
         self.pending = Some(Pending { name, kind, task });
@@ -1262,6 +1334,7 @@ impl Session {
                             .send(&play::clientbound::StartConfiguration)?;
                         self.next = Some(backend);
                         self.phase = Phase::AwaitAck;
+                        self.ack_since = Instant::now();
                     }
                     _ => {}
                 }

@@ -131,9 +131,9 @@ pub trait PlayLevel {
     fn use_end_crystal(
         &mut self,
         on: BlockPos,
-        player: Option<soulshale_world::entity::EntityId>,
+        placing: &crate::gameplay_actions::Placing<'_>,
     ) -> bool {
-        let _ = (on, player);
+        let _ = (on, placing);
         false
     }
 }

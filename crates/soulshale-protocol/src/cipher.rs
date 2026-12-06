@@ -11,6 +11,7 @@ use aes::cipher::{BlockEncrypt, KeyInit, generic_array::GenericArray};
 #[derive(Clone)]
 pub struct Cfb8 {
     aes: Aes128,
+    key: [u8; 16],
     register: [u8; 16],
 }
 
@@ -28,8 +29,32 @@ impl Cfb8 {
     pub fn new(secret: &[u8; 16]) -> Self {
         Self {
             aes: Aes128::new(GenericArray::from_slice(secret)),
+            key: *secret,
             register: *secret,
         }
+    }
+
+    /// The stream's state (key, then the shift register), to continue it in another process
+    /// ([`Cfb8::resume`]). Secret: it decrypts the rest of the connection.
+    pub fn state(&self) -> [u8; 32] {
+        let mut state = [0; 32];
+        let (key, register) = state.split_at_mut(16);
+        key.copy_from_slice(&self.key);
+        register.copy_from_slice(&self.register);
+        state
+    }
+
+    /// Continues a stream from its [`Cfb8::state`].
+    pub fn resume(state: &[u8; 32]) -> Self {
+        let (key, register) = state.split_at(16);
+        let mut cipher = Self {
+            aes: Aes128::new(GenericArray::from_slice(key)),
+            key: [0; 16],
+            register: [0; 16],
+        };
+        cipher.key.copy_from_slice(key);
+        cipher.register.copy_from_slice(register);
+        cipher
     }
 
     fn keystream_byte(&self) -> u8 {
@@ -84,5 +109,33 @@ impl Cfb8 {
                 self.register.copy_from_slice(src);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Cfb8;
+
+    /// A stream continued from its state (in another process) goes on exactly like the
+    /// original, in both directions.
+    #[test]
+    fn resumed_stream_continues() {
+        let secret = [7u8; 16];
+        let data: Vec<u8> = (0..200u8).collect();
+        let mut whole = data.clone();
+        Cfb8::new(&secret).encrypt(&mut whole);
+        let (head, tail) = data.split_at(77);
+        let mut first = Cfb8::new(&secret);
+        let mut out = head.to_vec();
+        first.encrypt(&mut out);
+        let mut rest = tail.to_vec();
+        Cfb8::resume(&first.state()).encrypt(&mut rest);
+        out.extend(rest);
+        assert_eq!(out, whole);
+        let mut reader = Cfb8::new(&secret);
+        let (head, tail) = whole.split_at_mut(100);
+        reader.decrypt(head);
+        Cfb8::resume(&reader.state()).decrypt(tail);
+        assert_eq!(whole, data);
     }
 }

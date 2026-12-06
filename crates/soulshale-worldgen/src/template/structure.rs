@@ -705,8 +705,10 @@ impl StructureTemplate {
 
     fn from_gzip_filtered(bytes: &[u8], outline: bool) -> Result<Self, Error> {
         let data = gunzip(bytes)?;
-        // `NbtAccounter.unlimitedHeap()`: big data pack templates exceed the file default.
-        let mut budget = soulshale_nbt::Budget::new(u64::MAX, 512);
+        // Vanilla reads templates without a quota (`NbtAccounter.unlimitedHeap()`) and big data
+        // pack templates exceed the file default, but a finite quota keeps a small compressed
+        // file from allocating gigabytes.
+        let mut budget = soulshale_nbt::Budget::new(TEMPLATE_QUOTA, soulshale_nbt::read::MAX_DEPTH);
         let mut tag = soulshale_nbt::read::read_named(&mut data.as_slice(), &mut budget)
             .map_err(|e| Error::new(format!("invalid structure NBT: {e}")))?;
         // `readStructure`: templates of older versions (data packs) are upgraded first.
@@ -1241,6 +1243,10 @@ pub fn process_block_infos(
     }
     processed
 }
+
+/// Estimated memory a structure template may take while it is read: 2.5 times the file
+/// quota (the largest templates of common data packs take well below the file quota).
+const TEMPLATE_QUOTA: u64 = soulshale_nbt::read::FILE_QUOTA * 5 / 2;
 
 /// Gunzips a whole `.nbt` file.
 fn gunzip(bytes: &[u8]) -> Result<Vec<u8>, Error> {

@@ -1,5 +1,7 @@
 //! `soulshale.events`: the host side of [`soulshale_abi::v2::events`].
 
+use std::sync::atomic::Ordering;
+
 use soulshale_abi::v2::events::{Events, SubscribeSpec, event};
 #[allow(
     unused_imports,
@@ -30,10 +32,13 @@ const MAX_NAME: usize = 256;
 
 impl EventsHost for crate::v2::HostCall<'_> {
     fn subscribe(&self, spec: &SubscribeSpec) -> crate::v2::Result<u64> {
-        if !self.inner.may_register(self.plugin) {
+        // Since 2.14 also after `load`: the subscriptions are a snapshot replaced under the
+        // bus's writer lock, so a dispatch takes no lock either way.
+        let late = !self.inner.may_register(self.plugin);
+        if late && (!self.inner.is_running() || !self.plugin.enabled.load(Ordering::Acquire)) {
             return Err(crate::v2::Error::new(
                 soulshale_abi::v2::status::WRONG_PHASE,
-                "handlers are added in load",
+                "handlers are added in load or while the plugin is enabled",
             ));
         }
         if (spec.size as usize) < size_of::<SubscribeSpec>() {

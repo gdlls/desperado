@@ -179,3 +179,18 @@ impl Connections {
         })
     }
 }
+
+/// Removes a connection's entry and closes its outbound when dropped, also when the
+/// connection's task panics: its socket and slot never stay behind.
+pub(crate) struct Cleanup {
+    pub(crate) connections: Connections,
+    pub(crate) connection: u64,
+    pub(crate) out: crate::Outbound,
+}
+
+impl Drop for Cleanup {
+    fn drop(&mut self) {
+        self.connections.remove(self.connection);
+        self.out.close();
+    }
+}

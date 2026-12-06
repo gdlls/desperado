@@ -148,6 +148,8 @@ pub struct Entities {
     /// Whether the world has the `minecart_improvements` experiment
     /// (`AbstractMinecart.useExperimentalMovement`): minecarts move with `NewMinecartBehavior`.
     pub minecart_improvements: bool,
+    /// What the world hides of the items other players see (`anticheat.obfuscation.items`).
+    pub item_obfuscation: crate::item_obfuscation::ItemObfuscation,
     /// The level's game time now, for what a mob reads of its level when it is created
     /// (`Villager.registerBrainGoals`); the level keeps it current.
     pub game_time: i64,
@@ -194,6 +196,9 @@ pub struct Entities {
     /// `DATA_ARROW_COUNT_ID` and `removeArrowTime` of the mobs with arrows stuck in them
     /// (players keep theirs in their survival state).
     pub stuck_arrows: FxHashMap<EntityId, crate::mob::projectile::StuckArrows>,
+    /// The combat trackers of the mobs that took damage (players keep theirs in their
+    /// survival state; `recheckStatus` runs when one is recorded to or read).
+    pub combat: FxHashMap<EntityId, crate::survival::combat::CombatTracker>,
     /// Rare `Entity` and `Mob` NBT state of the entities that have any.
     extras: std::collections::HashMap<EntityId, EntityExtra>,
     /// Area effect cloud kind data.
@@ -297,15 +302,28 @@ impl Riding {
         self.passengers.get(&id).map_or(&[], Vec::as_slice)
     }
 
-    /// Adds `passenger` to `vehicle` (`addPassenger`); players come first.
-    pub fn add(&mut self, passenger: EntityId, vehicle: EntityId, is_player: bool) {
+    /// Adds `passenger` to `vehicle` (`addPassenger`), in front with `first` (a player while
+    /// the first passenger is no player, see [`Riding::player_goes_first`]).
+    pub fn add(&mut self, passenger: EntityId, vehicle: EntityId, first: bool) {
         self.vehicle.insert(passenger, vehicle);
         let list = self.passengers.entry(vehicle).or_default();
-        if is_player {
+        if first {
             list.insert(0, passenger);
         } else {
             list.push(passenger);
         }
+    }
+
+    /// `addPassenger` puts a player in front unless the first passenger is a player already.
+    pub fn player_goes_first(
+        &self,
+        vehicle: EntityId,
+        is_player: impl Fn(EntityId) -> bool,
+    ) -> bool {
+        !self
+            .passengers_of(vehicle)
+            .first()
+            .is_some_and(|&p| is_player(p))
     }
 
     /// Removes `passenger` from its vehicle (`removeVehicle`); returns the vehicle.
@@ -376,6 +394,8 @@ impl Entities {
         let world = crate::hooks::HookWorld {
             level,
             entities: Some(self),
+            player: None,
+            attributes: None,
         };
         if self.spawn_event(world, id, reason, parent) {
             self.record_spawn(id, reason);
@@ -455,6 +475,8 @@ impl Entities {
         let world = crate::hooks::HookWorld {
             level,
             entities: Some(self),
+            player: None,
+            attributes: None,
         };
         hooks.event(world, &mut ev);
         if ev.cancelled {
@@ -1037,17 +1059,30 @@ impl Entities {
     /// Removes an entity of any kind together with its kind data: it is destroyed (killed or
     /// discarded, [`Entities::take_destroyed`]).
     pub fn despawn(&mut self, id: EntityId) -> Option<Removed> {
+        self.despawn_for(id, crate::gameplay_actions::remove_cause::DISCARD)
+    }
+
+    /// [`Entities::despawn`] for `cause` (`remove_cause`: picked up, died), as plugins see it.
+    pub fn despawn_for(&mut self, id: EntityId, cause: u32) -> Option<Removed> {
         if let Some(e) = self.store.get(id)
             && e.kind() != ids::PLAYER
         {
             self.destroyed.push(e.uuid());
         }
-        crate::gameplay_actions::removed_from_world(
-            self,
-            id,
-            crate::gameplay_actions::remove_cause::DISCARD,
-        );
+        crate::gameplay_actions::removed_from_world(self, id, cause);
         self.take_out(id)
+    }
+
+    /// [`Entities::despawn`] of a mob marked removed after its tick: killed (after the death
+    /// animation) at no health, else discarded.
+    pub fn despawn_removed_mob(&mut self, id: EntityId) -> Option<Removed> {
+        let dead = self.mob(id).is_some_and(|m| m.health <= 0.0);
+        let cause = if dead {
+            crate::gameplay_actions::remove_cause::DEATH
+        } else {
+            crate::gameplay_actions::remove_cause::DISCARD
+        };
+        self.despawn_for(id, cause)
     }
 
     /// A mob's `invulnerableDuration`: Vanilla's 20 unless a plugin changed it.
@@ -1105,6 +1140,9 @@ impl Entities {
         self.extras.remove(&id);
         if !self.stuck_arrows.is_empty() {
             self.stuck_arrows.remove(&id);
+        }
+        if !self.combat.is_empty() {
+            self.combat.remove(&id);
         }
         if !self.plugin_goals.is_empty() {
             // Dropping them frees the plugins' data.

@@ -51,6 +51,9 @@ pub struct Container {
     pub lock: Option<soulshale_nbt::Tag>,
     /// The lid of a shulker box (`ShulkerBoxBlockEntity`); `None` for every other container.
     pub lid: Option<ShulkerLid>,
+    /// A plugin keeps the lid open (Paper's `openersCounter.opened`; not saved): it counts
+    /// as one more viewer.
+    pub plugin_open: bool,
 }
 
 /// `ShulkerBoxBlockEntity.AnimationStatus`.
@@ -82,6 +85,7 @@ impl Container {
             openers: 0,
             lock: None,
             lid: None,
+            plugin_open: false,
         }
     }
 }
@@ -181,7 +185,10 @@ pub fn size_of(kind: Kind) -> usize {
 /// The new block entity of a container block (`newBlockEntity`).
 pub fn new_block_entity(block: BlockId) -> Option<BlockEntity> {
     Some(match kind_of(block)? {
-        Kind::EnderChest => BlockEntity::EnderChest { openers: 0 },
+        Kind::EnderChest => BlockEntity::EnderChest {
+            openers: 0,
+            plugin_open: false,
+        },
         Kind::Furnace(kind) => BlockEntity::Furnace(Box::new(super::furnace::Furnace::new(kind))),
         Kind::BrewingStand => BlockEntity::BrewingStand(Box::default()),
         Kind::Hopper
@@ -584,7 +591,7 @@ fn clockwise(d: Direction) -> Direction {
 }
 
 /// `ChestBlock.isChestBlockedAt`: a redstone conductor or a sitting cat above.
-pub(crate) fn chest_blocked(level: &Level, pos: BlockPos) -> bool {
+pub fn chest_blocked(level: &Level, pos: BlockPos) -> bool {
     chest_blocked_with(level, &level.entities, pos)
 }
 
@@ -802,6 +809,11 @@ pub fn start_open(level: &mut Level, pos: BlockPos, spectator: bool, source: Opt
     if spectator {
         return;
     }
+    if let Some(player) = source
+        && level.block_log_on()
+    {
+        level.log_container_open(player, pos);
+    }
     let state = level.block(pos);
     if !counts_viewers(state) {
         return;
@@ -816,7 +828,7 @@ pub fn start_open(level: &mut Level, pos: BlockPos, spectator: bool, source: Opt
                 schedule_recheck(level, state, pos);
             }
         }
-        Some(BlockEntity::EnderChest { openers }) => {
+        Some(BlockEntity::EnderChest { openers, .. }) => {
             let previous = *openers;
             *openers += 1;
             let current = *openers;
@@ -854,9 +866,12 @@ static VIEWERS: std::sync::LazyLock<soulshale_world::entity::KindSet> =
 /// are counted again from the players and copper golems that have the container open near it
 /// (a viewer that left without closing no longer counts); while any remain, again in 5 ticks.
 fn recheck_open(level: &mut Level, state: BlockState, pos: BlockPos) {
-    let previous = match level.block_entity(pos) {
-        Some(BlockEntity::Container(c)) => c.openers,
-        Some(BlockEntity::EnderChest { openers }) => *openers,
+    let (previous, plugin_open) = match level.block_entity(pos) {
+        Some(BlockEntity::Container(c)) => (c.openers, c.plugin_open),
+        Some(BlockEntity::EnderChest {
+            openers,
+            plugin_open,
+        }) => (*openers, *plugin_open),
         _ => return,
     };
     // `getEntitiesWithContainerOpen`: the box of the block inflated by the interaction range
@@ -873,10 +888,10 @@ fn recheck_open(level: &mut Level, state: BlockState, pos: BlockPos) {
     // Only a player and a copper golem can hold a container open, so the section index answers
     // with those two types alone: a world full of other mobs costs nothing per open container.
     let ents = &level.entities;
-    let mut count = 0;
+    let mut count = i32::from(plugin_open);
     ents.store.for_each_of_kinds_in(&area, &VIEWERS, |id| {
         if let Some(p) = ents.player(id) {
-            if p.game_mode == soulshale_config::GameMode::Spectator {
+            if p.unseen() {
                 return;
             }
             let viewing = p.inventory.container.as_ref().is_some_and(|m| {
@@ -903,7 +918,7 @@ fn recheck_open(level: &mut Level, state: BlockState, pos: BlockPos) {
     });
     match level.block_entity_mut(pos) {
         Some(BlockEntity::Container(c)) => c.openers = count,
-        Some(BlockEntity::EnderChest { openers }) => *openers = count,
+        Some(BlockEntity::EnderChest { openers, .. }) => *openers = count,
         _ => return,
     }
     openers_changed(level, state, pos, previous, count, None);
@@ -929,7 +944,7 @@ pub fn stop_open(level: &mut Level, pos: BlockPos, spectator: bool, source: Opti
             let current = c.openers;
             openers_changed(level, state, pos, previous, current, source);
         }
-        Some(BlockEntity::EnderChest { openers }) if *openers > 0 => {
+        Some(BlockEntity::EnderChest { openers, .. }) if *openers > 0 => {
             let previous = *openers;
             *openers -= 1;
             let current = *openers;
@@ -937,6 +952,52 @@ pub fn stop_open(level: &mut Level, pos: BlockPos, spectator: bool, source: Opti
         }
         _ => {}
     }
+}
+
+/// Whether a plugin keeps the lid at `pos` open (Paper's `Lidded.isOpen`); `None` where no
+/// lidded container is.
+pub fn plugin_open(level: &Level, pos: BlockPos) -> Option<bool> {
+    match level.block_entity(pos) {
+        Some(BlockEntity::Container(c)) if counts_viewers(level.block(pos)) => Some(c.plugin_open),
+        Some(BlockEntity::EnderChest { plugin_open, .. }) => Some(*plugin_open),
+        _ => None,
+    }
+}
+
+/// Paper's `Lidded.open` (true) and `close` (false): the plugin's lid counts as one viewer
+/// more, so the lid, its sound and the game events follow as for a player. False where no
+/// lidded container is.
+pub fn set_plugin_open(level: &mut Level, pos: BlockPos, open: bool) -> bool {
+    let state = level.block(pos);
+    if !counts_viewers(state) {
+        return false;
+    }
+    let change = |openers: &mut i32, plugin_open: &mut bool| {
+        let previous = *openers;
+        if *plugin_open != open {
+            *plugin_open = open;
+            *openers = (*openers + if open { 1 } else { -1 }).max(0);
+        }
+        (previous, *openers)
+    };
+    let (previous, current) = match level.block_entity_mut(pos) {
+        Some(BlockEntity::Container(c)) => {
+            let c = &mut **c;
+            change(&mut c.openers, &mut c.plugin_open)
+        }
+        Some(BlockEntity::EnderChest {
+            openers,
+            plugin_open,
+        }) => change(openers, plugin_open),
+        _ => return false,
+    };
+    if previous != current {
+        openers_changed(level, state, pos, previous, current, None);
+        if previous == 0 {
+            schedule_recheck(level, state, pos);
+        }
+    }
+    true
 }
 
 /// Whether the block entity overrides `startOpen`/`stopOpen` (chests, copper chests, barrels,
@@ -958,7 +1019,7 @@ const OPENERS_RECHECK_DELAY: i32 = 5;
 fn recheck_openers(level: &mut Level, state: BlockState, pos: BlockPos) {
     let open = match level.block_entity(pos) {
         Some(BlockEntity::Container(c)) => c.openers > 0,
-        Some(BlockEntity::EnderChest { openers }) => *openers > 0,
+        Some(BlockEntity::EnderChest { openers, .. }) => *openers > 0,
         _ => false,
     };
     if open {

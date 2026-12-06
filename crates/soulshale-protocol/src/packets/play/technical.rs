@@ -350,6 +350,40 @@ pub mod serverbound {
         Interact
     );
 
+    /// A text component kept as its network bytes: checked when the packet is read, built only
+    /// where it is used, so a queued packet holds no more memory than it took on the wire.
+    #[derive(Debug, Clone, PartialEq)]
+    pub struct RawComponent(Box<[u8]>);
+
+    impl RawComponent {
+        /// The bytes of `component`.
+        pub fn new(component: &Component) -> Self {
+            let mut out = Vec::new();
+            component.encode(&mut out);
+            Self(out.into_boxed_slice())
+        }
+
+        /// The component (`None` only for bytes that were not checked on read).
+        pub fn component(&self) -> Option<Component> {
+            Component::decode_limited(&mut Reader::new(&self.0), COMPONENT_MAX).ok()
+        }
+    }
+
+    impl Encode for RawComponent {
+        fn encode(&self, out: &mut Vec<u8>) {
+            out.extend_from_slice(&self.0);
+        }
+    }
+
+    impl RawComponent {
+        fn read(r: &mut Reader<'_>) -> Result<Self> {
+            let start = r.rest();
+            Component::decode_limited(r, COMPONENT_MAX)?;
+            let used = start.len().saturating_sub(r.remaining());
+            Ok(Self(start.get(..used).unwrap_or_default().into()))
+        }
+    }
+
     /// `TestInstanceBlockEntity.Data` as sent.
     #[derive(Debug, Clone, PartialEq)]
     pub struct TestInstanceData {
@@ -359,7 +393,7 @@ pub mod serverbound {
         pub ignore_entities: bool,
         /// `TestInstanceBlockEntity.Status`: cleared, running, finished.
         pub status: u8,
-        pub error_message: Option<Component>,
+        pub error_message: Option<RawComponent>,
     }
 
     impl Encode for TestInstanceData {
@@ -396,7 +430,7 @@ pub mod serverbound {
             let ignore_entities = read_bool(r)?;
             let status = u8::try_from(id_or_zero(r, 3)?).unwrap_or(0);
             let error_message = if read_bool(r)? {
-                Some(Component::decode_limited(r, COMPONENT_MAX)?)
+                Some(RawComponent::read(r)?)
             } else {
                 None
             };

@@ -114,19 +114,15 @@ impl Environment {
 }
 
 impl Dimensions {
-    /// The dimensions `(key, dimension type)` in tick order, with the facts of their types from
-    /// `packs` (Vanilla's overworld values without packs).
-    pub(crate) fn new(
-        dimensions: Vec<(String, String)>,
-        packs: Option<&LoadedPacks>,
-        seed: i64,
-    ) -> Self {
+    /// The dimensions `(key, dimension type, seed)` in tick order, with the facts of their
+    /// types from `packs` (Vanilla's overworld values without packs).
+    pub(crate) fn new(dimensions: Vec<(String, String, i64)>, packs: Option<&LoadedPacks>) -> Self {
         let this = Dimensions(Arc::new(Registry {
             segments: std::array::from_fn(|_| OnceLock::new()),
             len: AtomicUsize::new(0),
             adding: Mutex::new(()),
         }));
-        for (id, kind) in dimensions {
+        for (id, kind, seed) in dimensions {
             let _ = this.register(&id, &kind, None, packs, seed);
         }
         this
@@ -137,10 +133,9 @@ impl Dimensions {
         Self::new(
             crate::server::VANILLA_DIMENSIONS
                 .iter()
-                .map(|d| ((*d).to_owned(), (*d).to_owned()))
+                .map(|d| ((*d).to_owned(), (*d).to_owned(), 0))
                 .collect(),
             None,
-            0,
         )
     }
 
@@ -163,6 +158,9 @@ impl Dimensions {
         packs: Option<&LoadedPacks>,
         seed: i64,
     ) -> Result<WorldId, String> {
+        if !soulshale_storage::valid_dimension_key(id) {
+            return Err(format!("{id:?} is not a valid dimension key"));
+        }
         let _adding = self.0.adding.lock().unwrap_or_else(PoisonError::into_inner);
         let len = self.0.len.load(Ordering::Acquire);
         if let Some(index) = (0..len).find(|&i| self.slot(i).is_some_and(|d| d.id == id)) {
@@ -517,6 +515,30 @@ fn vanilla_environment(kind: &str) -> DimensionFacts {
 /// The facts of dimension type `kind` (Vanilla's values without data packs).
 pub(crate) fn facts_of(packs: Option<&LoadedPacks>, kind: &str) -> DimensionFacts {
     type_facts(packs, kind).0
+}
+
+/// Vanilla's `DimensionType` checks of the build height: both multiples of 16, a height of
+/// 16 to 4064 blocks, and `min_y` .. `min_y + height` within -2032 .. 2032.
+pub(crate) fn check_bounds(min_y: i32, height: u32) -> Result<(), String> {
+    const Y_SIZE: i64 = 4064;
+    const MAX_Y: i64 = Y_SIZE / 2 - 1;
+    const MIN_Y: i64 = MAX_Y - Y_SIZE + 1;
+    let (min, size) = (i64::from(min_y), i64::from(height));
+    if !(16..=Y_SIZE).contains(&size) {
+        return Err(format!("height {height} is not between 16 and {Y_SIZE}"));
+    }
+    if size % 16 != 0 || min % 16 != 0 {
+        return Err(format!(
+            "min_y {min_y} and height {height} must be multiples of 16"
+        ));
+    }
+    if min < MIN_Y || min + size > MAX_Y + 1 {
+        return Err(format!(
+            "min_y {min_y} with height {height} leaves the build limits {MIN_Y} to {}",
+            MAX_Y + 1
+        ));
+    }
+    Ok(())
 }
 
 #[cfg(test)]

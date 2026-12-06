@@ -104,6 +104,28 @@ impl FrameDecoder {
         self.threshold = usize::try_from(threshold).ok();
     }
 
+    /// A decoder that continues a connection another process read up to here: its cipher
+    /// state ([`Cfb8::state`]), compression threshold and the bytes it received (decrypted)
+    /// but did not return as frames yet.
+    pub fn resume(cipher: Option<&[u8; 32]>, threshold: i32, buffered: &[u8]) -> Self {
+        let mut decoder = Self::new();
+        decoder.buf.extend_from_slice(buffered);
+        decoder.end = buffered.len();
+        decoder.cipher = cipher.map(Cfb8::resume);
+        decoder.set_compression(threshold);
+        decoder
+    }
+
+    /// The cipher state ([`Cfb8::state`]), to continue the connection in another process.
+    pub fn cipher_state(&self) -> Option<[u8; 32]> {
+        self.cipher.as_ref().map(Cfb8::state)
+    }
+
+    /// The bytes received (decrypted) but not yet returned as frames.
+    pub fn pending(&self) -> &[u8] {
+        self.buf.get(self.pos..self.end).unwrap_or_default()
+    }
+
     /// Bytes received but not yet returned as frames.
     pub fn buffered(&self) -> usize {
         self.end.saturating_sub(self.pos)
@@ -334,6 +356,17 @@ impl FrameEncoder {
     /// Sets the compression threshold (negative = off).
     pub fn set_compression(&mut self, threshold: i32) {
         self.threshold = usize::try_from(threshold).ok();
+    }
+
+    /// Continues encrypting a stream from its [`Cfb8::state`] (a connection another process
+    /// wrote to before).
+    pub fn resume_encryption(&mut self, state: &[u8; 32]) {
+        self.cipher = Some(Cfb8::resume(state));
+    }
+
+    /// The cipher state ([`Cfb8::state`]), to continue the connection in another process.
+    pub fn cipher_state(&self) -> Option<[u8; 32]> {
+        self.cipher.as_ref().map(Cfb8::state)
     }
 
     /// Sets the libdeflate level of outbound compression (1..=12).

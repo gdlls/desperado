@@ -10,6 +10,13 @@ use soulshale_protocol::packets::login::Hello;
 use soulshale_protocol::packets::play::serverbound as psb;
 use soulshale_protocol::types::{GameProfile, Uuid};
 use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+/// Logins of one player per [`JOIN_WINDOW`] at most.
+const JOINS_PER_WINDOW: u8 = 5;
+const JOIN_WINDOW: Duration = Duration::from_secs(60);
+/// Players whose recent logins are counted before old windows are pruned.
+const MAX_JOINS_TRACKED: usize = 4096;
 
 impl Session {
     pub(super) fn login(&mut self, request: &[u8]) {
@@ -17,17 +24,25 @@ impl Session {
         let verified = match login::verify(request, &self.shared.keys, online, login::now_secs()) {
             Ok(v) => v,
             Err(e) => {
-                log::info!("Bedrock login from {} refused: {e}", self.peer);
+                log::info!("Bedrock login from {} refused: {e}", self.shown());
                 self.kick(&format!("Login failed: {e}"));
                 return;
             }
         };
         let (uuid, name) = login::java_profile(&verified.identity, &self.shared.config.name_prefix);
+        if !self.join_allowed(uuid) {
+            log::info!(
+                "Bedrock login from {} refused: {name} reconnects too often",
+                self.peer
+            );
+            self.kick("Login failed: reconnecting too often, wait a minute");
+            return;
+        }
         let key = name.to_ascii_lowercase();
         if !self.shared.names.claim(&key, uuid) {
             log::info!(
                 "Bedrock login from {} refused: {name} is online as another player",
-                self.peer
+                self.shown()
             );
             self.kick("Login failed: this name is already in use");
             return;
@@ -86,7 +101,7 @@ impl Session {
             {
                 log::info!(
                     "Bedrock login from {} refused: the login key is not the connection's key",
-                    self.peer
+                    self.shown()
                 );
                 self.kick("Login failed: identity mismatch");
                 return;
@@ -111,6 +126,27 @@ impl Session {
         self.codec.enable_encryption(handshake.key);
         self.phase = Phase::Handshake;
         self.log_login(&verified.identity.gamertag);
+    }
+
+    /// Counts a login of `uuid`: at most [`JOINS_PER_WINDOW`] per [`JOIN_WINDOW`] (every join
+    /// sends the player's skin, up to 1 MiB, to every Bedrock player).
+    fn join_allowed(&self, uuid: u128) -> bool {
+        let now = Instant::now();
+        let Ok(mut joins) = self.shared.joins.lock() else {
+            return true;
+        };
+        if joins.len() >= MAX_JOINS_TRACKED {
+            joins.retain(|_, (start, _)| now.saturating_duration_since(*start) < JOIN_WINDOW);
+            if joins.len() >= MAX_JOINS_TRACKED && !joins.contains_key(&uuid) {
+                return true;
+            }
+        }
+        let entry = joins.entry(uuid).or_insert((now, 0));
+        if now.saturating_duration_since(entry.0) >= JOIN_WINDOW {
+            *entry = (now, 0);
+        }
+        entry.1 = entry.1.saturating_add(1);
+        entry.1 <= JOINS_PER_WINDOW
     }
 
     fn log_login(&self, gamertag: &str) {

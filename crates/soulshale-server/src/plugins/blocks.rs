@@ -5,7 +5,7 @@ use soulshale_abi::v2::blocks::{
     BellState, Light, block_limits, destroy_flag, set_mode, signal_kind, support_type, tick_kind,
 };
 use soulshale_abi::v2::{
-    Aabb, BlockBox, BlockPos, BlockState, ItemStack as Handle, Key, Uuid, Vec3, WorldHandle,
+    Aabb, BlockBox, BlockPos, BlockState, ItemStack as Handle, Key, Uuid, Value, Vec3, WorldHandle,
     block_state, status,
 };
 use soulshale_base::Direction;
@@ -184,7 +184,7 @@ fn light(w: &impl ReadWorld, pos: BlockPos) -> Result<Light> {
 }
 
 /// The item stacks plugins hold, as a world sees them.
-trait HeldStacks {
+pub(super) trait HeldStacks {
     fn stacks(&self) -> &super::items::Stacks;
 }
 
@@ -431,6 +431,10 @@ macro_rules! blocks_read {
             fn is_suffocating(&self, _world: WorldHandle, pos: BlockPos) -> Result<bool> {
                 is_suffocating(self, pos)
             }
+
+            fn prop(&self, _world: WorldHandle, pos: BlockPos, prop: u32) -> Result<Value> {
+                super::block_props::get(self, pos, prop)
+            }
         }
     };
 }
@@ -439,6 +443,16 @@ blocks_read!(PluginWorld<'_>);
 blocks_read!(LevelView<'_>);
 
 impl BlocksWrite for PluginWorld<'_> {
+    fn set_prop(
+        &mut self,
+        _world: WorldHandle,
+        pos: BlockPos,
+        prop: u32,
+        value: &Value,
+    ) -> Result<()> {
+        super::block_props::set(self, pos, prop, value)
+    }
+
     fn set(
         &mut self,
         _world: WorldHandle,

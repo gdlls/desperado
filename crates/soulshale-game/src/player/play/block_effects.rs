@@ -22,7 +22,7 @@ pub(super) fn apply_player_effects(ctx: &mut PlayContext<'_>, hand: Hand) {
                 // Bukkit's `FoodLevelChangeEvent` (cake): cancelled, nothing is eaten.
                 let Some(level) = crate::hook_events::food_level(
                     ctx.hooks,
-                    ctx.level.hook_world(),
+                    ctx.hook_world(),
                     ctx.actor.uuid,
                     old.saturating_add(nutrition),
                     None,

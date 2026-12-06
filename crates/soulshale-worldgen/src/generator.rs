@@ -19,7 +19,7 @@ use serde_json::Value;
 use soulshale_base::ChunkPos;
 use soulshale_base::random::RandomSource;
 use soulshale_base::scratch::ScratchPool;
-use soulshale_chunk::{BiomeId, Biomes, DensePool, HeightmapKind, PalettedContainer, facts};
+use soulshale_chunk::{DensePool, HeightmapKind, facts};
 use soulshale_data::block::{BlockId, BlockState};
 use soulshale_datapack::LoadedPacks;
 
@@ -47,9 +47,11 @@ use crate::volume::DensityVolume;
 
 mod column;
 mod memo;
+mod neighbours;
 mod regions;
 pub use column::NoiseColumn;
 pub use memo::{TerrainMemo, memo_key};
+pub use neighbours::NeighbourBiomes;
 
 /// A generation step of Vanilla's chunk pyramid that this crate implements.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -125,72 +127,6 @@ pub struct DimensionSpec<'a> {
     pub height: i32,
     /// Whether the dimension has sky light (dimension type `has_skylight`).
     pub has_sky_light: bool,
-}
-
-/// The noise biomes of a 3×3 chunk area around a chunk (row-major, `dz` outer, `dx` inner, the
-/// centre at index 4), as the terrain stage reads them from its neighbours.
-#[derive(Clone, Debug)]
-pub struct NeighbourBiomes {
-    min_section: i32,
-    chunks: [Vec<PalettedContainer<Biomes>>; 9],
-}
-
-impl NeighbourBiomes {
-    /// Collects the biomes of the 3×3 chunks around `center`; `chunk(dx, dz)` returns the
-    /// neighbour at that offset (offsets in `-1..=1`), which must have finished [`Stage::Biomes`].
-    pub fn collect<'a>(mut chunk: impl FnMut(i32, i32) -> &'a ProtoChunk) -> Self {
-        let mut min_section = 0;
-        let chunks = std::array::from_fn(|i| {
-            let (dx, dz) = (i as i32 % 3 - 1, i as i32 / 3 - 1);
-            let c = chunk(dx, dz);
-            min_section = c.min_y() >> 4;
-            c.biome_sections()
-                .iter()
-                .map(|s| s.biomes().clone())
-                .collect()
-        });
-        Self {
-            min_section,
-            chunks,
-        }
-    }
-
-    /// The biomes of the 3×3 chunks around a chunk: each chunk's biome containers, bottom
-    /// section first, in the order of [`Self::collect`]; `min_section` is the lowest section Y.
-    pub fn new(min_section: i32, chunks: [Vec<PalettedContainer<Biomes>>; 9]) -> Self {
-        Self {
-            min_section,
-            chunks,
-        }
-    }
-
-    /// `ChunkAccess.getNoiseBiome` of the chunk containing the quart, for quarts of the 3×3
-    /// area around `center`.
-    fn noise_biome(&self, center: ChunkPos, quart_x: i32, quart_y: i32, quart_z: i32) -> BiomeId {
-        let dx = (quart_x >> 2) - center.x;
-        let dz = (quart_z >> 2) - center.z;
-        debug_assert!((-1..=1).contains(&dx) && (-1..=1).contains(&dz));
-        let sections = &self.chunks[((dz + 1) * 3 + dx + 1) as usize];
-        let min_quart = self.min_section << 2;
-        let max_quart = min_quart + (sections.len() as i32) * 4 - 1;
-        let qy = quart_y.clamp(min_quart, max_quart);
-        let section = ((qy >> 2) - self.min_section) as usize;
-        sections[section].get_at((quart_x & 3) as u32, (qy & 3) as u32, (quart_z & 3) as u32)
-    }
-
-    /// `collectPossibleBiomes(region, 1)`: every biome in the 3×3 area, sorted.
-    fn possible_biomes(&self) -> Vec<BiomeId> {
-        let mut out = Vec::new();
-        for container in self.chunks.iter().flatten() {
-            container.for_each_count(|biome, count| {
-                if count > 0 && !out.contains(&biome) {
-                    out.push(biome);
-                }
-            });
-        }
-        out.sort_unstable();
-        out
-    }
 }
 
 /// What [`TerrainGenerator::generate_terrain_observed`] calls after each terrain step.
@@ -1313,12 +1249,15 @@ impl TerrainGenerator {
             hook(TerrainStep::Noise, chunk);
         }
 
-        let biome_at = |x: i32, y: i32, z: i32| {
-            self.biome_manager.get_biome(x, y, z, &mut |qx, qy, qz| {
-                neighbours.noise_biome(pos, qx, qy, qz)
-            })
-        };
         if steps.surface {
+            let possible = neighbours.possible_biomes();
+            let only = match possible.as_slice() {
+                [biome] => Some(*biome),
+                _ => None,
+            };
+            let biome_at = |x: i32, y: i32, z: i32| {
+                neighbours.zoomed_biome(self.biome_manager, pos, only, (x, y, z))
+            };
             self.material.build_surface(
                 &self.program,
                 ctx,
@@ -1326,7 +1265,7 @@ impl TerrainGenerator {
                 &self.biomes,
                 &volume,
                 &biome_at,
-                &neighbours.possible_biomes(),
+                &possible,
             );
         }
         observe(TerrainStep::Surface, chunk, dense);

@@ -4,12 +4,12 @@
 //! (type 0, 11 bytes) or full stat (type 0 with 4 padding bytes, 15 bytes) with that token.
 //! The full stat is cached for 5 seconds like in Vanilla. Tokens live up to 30 seconds.
 //!
-//! SEC-24 on top of Vanilla: packets per address (IPv6: per /64) and second are limited and the
-//! number of open challenges is bounded, so the listener cannot be used to flood others. Both
-//! take constant work per packet.
+//! SEC-24 on top of Vanilla: packets per address (IPv6: per /64) and second are limited, so the
+//! listener cannot be used to flood others. Challenges keep no state: a token is a MAC of the
+//! address, port and session id under a secret that rotates every 15 seconds, so spoofed
+//! sources cannot fill a table and lock real queries out. Both take constant work per packet.
 
 use crate::limits::AddressMap;
-use std::collections::HashMap;
 use std::net::{IpAddr, SocketAddr};
 use std::sync::{Arc, PoisonError, RwLock};
 use std::time::{Duration, Instant};
@@ -19,11 +19,12 @@ use tokio::net::UdpSocket;
 const GAME_TYPE: &str = "SMP";
 /// `GAME_ID`.
 const GAME_ID: &str = "MINECRAFT";
-/// Lifetime of a challenge (`CHALLENGE_CHECK_INTERVAL`).
+/// Lifetime of a challenge at most (`CHALLENGE_CHECK_INTERVAL`); a secret signs the tokens of
+/// half of it and checks them for one more half.
 const CHALLENGE_TIME: Duration = Duration::from_secs(30);
 /// Cache time of the full stat (`RESPONSE_CACHE_TIME`).
 const RULES_CACHE_TIME: Duration = Duration::from_secs(5);
-/// Open challenges and rate-limited addresses at most.
+/// Rate-limited addresses at most.
 const MAX_TRACKED: usize = 16_384;
 
 /// Settings and fixed values of the Query listener.
@@ -72,11 +73,63 @@ impl QueryPlayers {
     }
 }
 
-#[derive(Debug)]
-struct Challenge {
-    created: Instant,
-    token: i32,
-    session: [u8; 4],
+/// The secrets of the challenge tokens: the current one and the one before it.
+struct Secrets {
+    start: Instant,
+    epoch: u64,
+    current: [u8; 32],
+    previous: [u8; 32],
+}
+
+impl std::fmt::Debug for Secrets {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Secrets")
+    }
+}
+
+impl Secrets {
+    fn new(now: Instant) -> Self {
+        Self {
+            start: now,
+            epoch: 0,
+            current: crate::conn::rand_bytes(),
+            previous: crate::conn::rand_bytes(),
+        }
+    }
+
+    /// Rotates to the secret of `now`.
+    fn at(&mut self, now: Instant) -> &Self {
+        let half = CHALLENGE_TIME.as_secs().max(2) / 2;
+        let epoch = now
+            .saturating_duration_since(self.start)
+            .as_secs()
+            .checked_div(half)
+            .unwrap_or(0);
+        if epoch > self.epoch {
+            self.previous = if epoch == self.epoch.saturating_add(1) {
+                self.current
+            } else {
+                crate::conn::rand_bytes()
+            };
+            self.current = crate::conn::rand_bytes();
+            self.epoch = epoch;
+        }
+        self
+    }
+}
+
+/// The challenge token of `from` and `session` under `secret` (Vanilla's range, 0 to 2^24).
+fn token(secret: &[u8; 32], from: SocketAddr, session: [u8; 4]) -> i32 {
+    let mut data = Vec::with_capacity(24);
+    match from.ip() {
+        IpAddr::V4(ip) => data.extend_from_slice(&ip.octets()),
+        IpAddr::V6(ip) => data.extend_from_slice(&ip.octets()),
+    }
+    data.extend_from_slice(&from.port().to_be_bytes());
+    data.extend_from_slice(&session);
+    let mac = crate::velocity::hmac_sha256(secret, &data);
+    let [a, b, c, ..] = mac;
+    i32::from_le_bytes([a, b, c, 0])
 }
 
 /// The listener's state; one task owns it.
@@ -84,9 +137,7 @@ struct Challenge {
 pub struct QueryState {
     config: QueryConfig,
     players: Arc<QueryPlayers>,
-    challenges: HashMap<SocketAddr, Challenge>,
-    /// When expired challenges were last removed.
-    swept: Instant,
+    secrets: Secrets,
     rates: AddressMap<(Instant, u32)>,
     rules: Option<(Instant, Vec<u8>)>,
 }
@@ -97,8 +148,7 @@ impl QueryState {
         Self {
             config,
             players,
-            challenges: HashMap::new(),
-            swept: Instant::now(),
+            secrets: Secrets::new(Instant::now()),
             rates: AddressMap::new(Duration::from_secs(1), MAX_TRACKED),
             rules: None,
         }
@@ -122,26 +172,11 @@ impl QueryState {
         if !self.admit(from.ip(), now) {
             return None;
         }
-        if now.saturating_duration_since(self.swept) >= Duration::from_secs(1) {
-            self.swept = now;
-            self.challenges
-                .retain(|_, c| now.saturating_duration_since(c.created) < CHALLENGE_TIME);
-        }
+        let session = *packet.get(3..7)?.first_chunk::<4>()?;
+        let secrets = self.secrets.at(now);
         match kind {
             9 => {
-                let session = *packet.get(3..7)?.first_chunk::<4>()?;
-                if self.challenges.len() >= MAX_TRACKED {
-                    return None;
-                }
-                let token = i32::from_le_bytes(crate::conn::rand_bytes()).rem_euclid(16_777_216);
-                self.challenges.insert(
-                    from,
-                    Challenge {
-                        created: now,
-                        token,
-                        session,
-                    },
-                );
+                let token = token(&secrets.current, from, session);
                 // `"\t" + ident + challenge + "\0"`.
                 let mut out = vec![9];
                 out.extend_from_slice(String::from_utf8_lossy(&session).as_bytes());
@@ -150,18 +185,15 @@ impl QueryState {
                 Some(out)
             }
             0 => {
-                let challenge = self
-                    .challenges
-                    .get(&from)
-                    .filter(|c| now.saturating_duration_since(c.created) < CHALLENGE_TIME)?;
-                let token = packet
+                let sent = packet
                     .get(7..11)
                     .and_then(|b| b.first_chunk::<4>())
-                    .map_or(0, |b| i32::from_be_bytes(*b));
-                if token != challenge.token {
+                    .map(|b| i32::from_be_bytes(*b))?;
+                if sent != token(&secrets.current, from, session)
+                    && sent != token(&secrets.previous, from, session)
+                {
                     return None;
                 }
-                let session = challenge.session;
                 Some(if packet.len() == 15 {
                     self.full_stat(session, now)
                 } else {

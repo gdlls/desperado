@@ -2,13 +2,13 @@
 """The results of one run of `cargo xtask parity replay --segments` (#392), per recording.
 
 Usage: replay-results.py <state dir> <seconds> <max ticks> <parity-fuzz dir> <recording dir>...
-Writes <state dir>/state/results/<port>-<name>.json (verdict, first divergence, the result of
+Writes <state dir>/state/results/<port>[-<world>]-<name>.json (verdict, first divergence, the result of
 every segment and resync, the playtime it covered and the run's seconds shared by it), a line
 in <state dir>/state/cost.tsv, and keeps a recording with a divergence or a Soulshale failure
 in <state dir>/kept/<port>-<name>/ (meta, packets, the region files around the replayed
 regions of its worlds and checkpoints, and in replay/ the summary, the shrunk repros in found/,
 its scenarios and the worlds of its segments and resyncs, paths pointing there). Prints one
-line per recording for the replay viewer (#386): `| session_<start>_<port> | <verdict> |`.
+line per recording for the replay viewer (#386): `| session_<start>_<port>[_<world>] | <verdict> |`.
 Called by scripts/testserver/replay-recordings.sh."""
 import json, os, re, shutil, sys, time
 state, seconds, max_ticks, fuzz, dirs = sys.argv[1], int(sys.argv[2]), int(sys.argv[3]), sys.argv[4], sys.argv[5:]
@@ -40,7 +40,9 @@ def replayed(d):
 total = sum(replayed(d) for d in dirs) or 1
 for d in dirs:
     base = os.path.basename(d)
-    port, name = base.split("-", 1)
+    # <port>-<start>, or <port>-<world>-<start> for a recording of one of a server's worlds.
+    m = re.match(r"^(\d+)-(?:([a-z][a-z0-9]*)-)?(\d{4}-\d\d-\d\d_\d\d-\d\d-\d\d)$", base)
+    port, name = (m.group(1) + (f"/{m.group(2)}" if m.group(2) else ""), m.group(3)) if m else base.split("-", 1)
     real = os.path.realpath(d)
     own = [l for l in lines if os.path.realpath(l["session"]) == real]
     playtime = ticks(d)
@@ -147,4 +149,4 @@ for d in dirs:
     with open(os.path.join(state, "state", "cost.tsv"), "a") as f:
         f.write(f"{result['replayed']}\t{port}/{name}\t{playtime}\t{covered}\t{round(cost, 1)}\n")
     # The replay viewer's line: `session_<start>` with the start of the recording.
-    print("| session_{}_{} | {} |".format(re.sub(r"\D", "_", name), port, verdict.replace("|", "\\|")))
+    print("| session_{}_{} | {} |".format(re.sub(r"\D", "_", name), port.replace("/", "_"), verdict.replace("|", "\\|")))

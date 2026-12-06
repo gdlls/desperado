@@ -43,7 +43,8 @@ pub struct Floating {
 /// What the floating part of a connection tick reads of the player.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct FloatTick {
-    /// `isSleeping() || isPassenger() || isDeadOrDying()`: the player's own count stops.
+    /// `isSleeping() || isPassenger() || isDeadOrDying()`, or the player stands on a solid
+    /// entity: the player's own count stops.
     pub grounded: bool,
     /// `getGravity()` of the player.
     pub gravity: f64,
@@ -143,6 +144,27 @@ pub fn may_fly(player: &super::PlayerData) -> bool {
         || player.survival.spin_attack.is_some()
 }
 
+/// The player stands on a boat, a shulker or a happy ghast: the server's own move of the
+/// player collides with it below (`verticalCollisionBelow`), so it does not float.
+fn on_solid_entity(ents: &Entities, id: EntityId, aabb: Aabb) -> bool {
+    let below = Aabb {
+        min_y: aabb.min_y - PLAYER_GRAVITY,
+        max_y: aabb.min_y,
+        ..aabb
+    };
+    let mut boxes = Vec::new();
+    crate::block::piston::solid_entity_boxes(ents, id, below, &mut boxes);
+    let d = 1.0e-7;
+    boxes.iter().any(|b| {
+        b.max_y <= aabb.min_y + f64::from(1.0e-5_f32)
+            && b.max_y >= below.min_y
+            && b.min_x < aabb.max_x - d
+            && b.max_x > aabb.min_x + d
+            && b.min_z < aabb.max_z - d
+            && b.max_z > aabb.min_z + d
+    })
+}
+
 /// `getGravity()` of an entity that is no player: a mob's `gravity` attribute, a boat's 0.04;
 /// none without gravity.
 pub fn vehicle_gravity(ents: &Entities, vehicle: EntityId) -> f64 {
@@ -183,7 +205,8 @@ pub fn float_tick(ents: &Entities, id: EntityId) -> Option<FloatTick> {
     Some(FloatTick {
         grounded: player.survival.sleeping_pos.is_some()
             || root != id
-            || player.survival.health <= 0.0,
+            || player.survival.health <= 0.0
+            || on_solid_entity(ents, id, entity.aabb()),
         gravity,
         vehicle_gravity,
     })

@@ -51,6 +51,8 @@ struct HotSections {
     maybe_ticking: u64,
     /// Every block of the section is a redstone conductor.
     solid: u64,
+    /// The section has a block other than air (`!hasOnlyAir`).
+    non_air: u64,
 }
 
 impl HotSections {
@@ -76,6 +78,7 @@ impl HotSections {
                 0
             };
         self.solid = (self.solid & !bit) | if summary.all_conductors() { bit } else { 0 };
+        self.non_air = (self.non_air & !bit) | if summary.is_empty() { 0 } else { bit };
     }
 
     /// After a write the summary of `index` is not followed: assume the worst.
@@ -85,6 +88,7 @@ impl HotSections {
             let bit = 1u64 << index;
             self.maybe_ticking |= bit;
             self.solid &= !bit;
+            self.non_air |= bit;
         }
     }
 }
@@ -177,6 +181,7 @@ impl Chunk {
             Some(_) => HotSections {
                 maybe_ticking: u64::MAX,
                 solid: 0,
+                non_air: u64::MAX,
             },
             None => HotSections::of(&sections),
         };
@@ -416,6 +421,17 @@ impl Chunk {
         index < 64 && self.hot.solid & (1u64 << index) != 0
     }
 
+    /// The index of the highest section that may hold a block other than air (`None`: only
+    /// air). Never below the real one.
+    #[inline]
+    pub fn top_non_air_section(&self) -> Option<usize> {
+        if self.sections.len() > 64 {
+            return Some(self.sections.len() - 1);
+        }
+        let bits = self.hot.non_air & (u64::MAX >> (64 - self.sections.len().max(1)));
+        (bits != 0).then(|| 63 - bits.leading_zeros() as usize)
+    }
+
     /// Light.
     #[inline]
     pub fn light(&self) -> &ChunkLight {
@@ -553,6 +569,68 @@ impl Chunk {
         self.prime(|_| true);
     }
 
+    /// [`Self::set_block`] on every block of section `index` in entry order
+    /// (`(y << 8) | (z << 4) | x`), the section looked up once: `new(entry)` gives the state or
+    /// `None` to keep the block. The containers end up exactly as with `set_block` (same
+    /// writes in the same order); the heightmaps do not follow, call
+    /// [`Self::prime_live_heightmaps`] once after the last section. Whether a block changed.
+    pub fn write_section_blocks(
+        &mut self,
+        index: usize,
+        mut new: impl FnMut(usize) -> Option<BlockStateId>,
+    ) -> bool {
+        let mut values = [0u16; 4096];
+        self.section_blocks(index).copy_to(&mut values);
+        let mut non_air = DenseBlocks::count_all(&values);
+        // The writes `set_block` would make, as a bit per entry.
+        let mut writes = [0u64; 64];
+        let mut changed = false;
+        for (entry, value) in values.iter_mut().enumerate() {
+            let Some(state) = new(entry) else {
+                continue;
+            };
+            let flags = facts::block_flags(state);
+            // as `set_block`: air into a section of only air changes nothing
+            if (non_air == 0 && flags & facts::AIR != 0) || *value == state {
+                continue;
+            }
+            non_air = non_air
+                .wrapping_add(u16::from(flags & facts::AIR == 0))
+                .wrapping_sub(u16::from(facts::block_flags(*value) & facts::AIR == 0));
+            *value = state;
+            writes[entry >> 6] |= 1 << (entry & 63);
+            changed = true;
+        }
+        if !changed {
+            return false;
+        }
+        if let Some(dense) = &mut self.dense {
+            let (states, count) = dense.section_mut(index);
+            for (entry, &value) in values.iter().enumerate() {
+                // dense order: (z << 8) | (x << 4) | y
+                states[((entry & 0xF0) << 4) | ((entry & 15) << 4) | (entry >> 8)] = value;
+            }
+            *count = non_air;
+            return true;
+        }
+        let section = Arc::make_mut(&mut self.sections[index]);
+        for (word, mut bits) in (0u32..).zip(writes) {
+            while bits != 0 {
+                let entry = (word << 6) | bits.trailing_zeros();
+                bits &= bits - 1;
+                let state = values[entry as usize];
+                section.set_block(entry & 15, entry >> 8, (entry >> 4) & 15, state);
+            }
+        }
+        self.hot.refresh(index, section);
+        true
+    }
+
+    /// Recomputes the kept heightmaps [`Self::set_block`] follows (`HeightmapKind::LIVE`).
+    pub fn prime_live_heightmaps(&mut self) {
+        self.prime(|kind| HeightmapKind::LIVE.contains(&kind));
+    }
+
     /// Recomputes the kept heightmaps of the types `wanted` selects: one top-down scan per
     /// column finds the highest matching block of every type at once.
     fn prime(&mut self, wanted: impl Fn(HeightmapKind) -> bool) {
@@ -662,5 +740,62 @@ mod tests {
         // Writes copied the shared empty section instead of changing it.
         assert!(shared.summary().is_empty());
         assert_eq!(chunk.block(1, 400, 1), None);
+    }
+
+    #[test]
+    fn section_writes_match_set_block() {
+        test_support::install();
+        let states = [AIR, STONE, WATER, LEAVES, FLOWER];
+        // air first into empty sections (ignored), then mixed columns and air over blocks
+        let pick = |s: usize, entry: usize| -> Option<u16> {
+            let (x, z, y) = (entry & 15, (entry >> 4) & 15, entry >> 8);
+            match (x * 7 + z * 3 + y * 5 + s) % 9 {
+                0 | 1 => None,
+                n => Some(states[(n + y / 4) % states.len()]),
+            }
+        };
+        let coords = |s: i32, entry: u32| {
+            (
+                entry & 15,
+                -64 + s * 16 + (entry >> 8).cast_signed(),
+                (entry >> 4) & 15,
+            )
+        };
+        let empty = Chunk::new(-64, 64, 0, AIR);
+        let pool = crate::dense::DensePool::new(4);
+        let columns = vec![AIR; 256 * 64];
+        let dense = pool
+            .from_columns(&columns, 64, |_| true)
+            .expect("dense blocks");
+        let dense = Chunk::from_dense(
+            -4,
+            empty.sections().to_vec(),
+            dense,
+            ChunkLight::new(4),
+            Default::default(),
+        );
+        for start in [empty, dense] {
+            let mut expected = start.clone();
+            let mut actual = start;
+            expected.set_block(2, -50, 3, STONE);
+            actual.set_block(2, -50, 3, STONE);
+            for (s, index) in [(0i32, 0usize), (2, 2), (3, 3)] {
+                for (entry, at) in (0u32..4096).zip(0usize..) {
+                    if let Some(state) = pick(index, at) {
+                        let (x, y, z) = coords(s, entry);
+                        expected.set_block(x, y, z, state);
+                    }
+                }
+                actual.write_section_blocks(index, |entry| pick(index, entry));
+            }
+            actual.prime_live_heightmaps();
+            assert_eq!(actual, expected);
+            for s in 0..4 {
+                assert_eq!(
+                    actual.section_blocks(s).is_empty(),
+                    expected.section_blocks(s).is_empty()
+                );
+            }
+        }
     }
 }

@@ -22,6 +22,43 @@ pub fn fetch_profile_keys(timeout: Duration) -> Result<Vec<Vec<u8>>, String> {
     parse_profile_keys(&body)
 }
 
+/// Where Vanilla's authlib looks up a profile by name.
+pub const PROFILE_LOOKUP_URL: &str =
+    "https://api.minecraftservices.com/minecraft/profile/lookup/name/";
+
+/// `ProfileRepository.findProfileByName`: the UUID and the name as the account spells it;
+/// `None` when no account has the name or the service does not answer within `timeout`.
+pub fn lookup_profile(name: &str, timeout: Duration) -> Option<(u128, String)> {
+    let account_name = |n: &str| {
+        (1..=16).contains(&n.len()) && n.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+    };
+    if !account_name(name) {
+        return None;
+    }
+    let agent = ureq::Agent::config_builder()
+        .timeout_global(Some(timeout))
+        .http_status_as_error(false)
+        .build()
+        .new_agent();
+    let mut response = agent
+        .get(format!("{PROFILE_LOOKUP_URL}{name}"))
+        .call()
+        .ok()?;
+    if response.status().as_u16() != 200 {
+        return None;
+    }
+    let body = response
+        .body_mut()
+        .with_config()
+        .limit(16 * 1024)
+        .read_to_string()
+        .ok()?;
+    let json: serde_json::Value = serde_json::from_str(&body).ok()?;
+    let id = soulshale_protocol::types::Uuid::parse(json.get("id")?.as_str()?)?;
+    let found = json.get("name")?.as_str()?;
+    account_name(found).then(|| (id.0, found.to_owned()))
+}
+
 /// Parses the key set JSON.
 pub fn parse_profile_keys(body: &str) -> Result<Vec<Vec<u8>>, String> {
     let json: serde_json::Value = serde_json::from_str(body).map_err(|e| e.to_string())?;

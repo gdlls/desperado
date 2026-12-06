@@ -61,11 +61,8 @@ pub(super) fn item_damage_event(
     {
         return damage;
     }
-    let owner = crate::gameplay_events::ItemOwner::player(
-        ctx.hooks,
-        ctx.level.hook_world(),
-        ctx.actor.uuid,
-    );
+    let owner =
+        crate::gameplay_events::ItemOwner::player(ctx.hooks, ctx.hook_world(), ctx.actor.uuid);
     crate::gameplay_events::item_damage(Some(owner), stack, damage, original)
 }
 
@@ -82,11 +79,8 @@ pub(super) fn break_event_stack(
 /// `PlayerItemBreakEvent` of the acting player with the stack [`break_event_stack`] kept.
 pub(super) fn item_break_event(ctx: &PlayContext<'_>, before: Option<ItemStack>) {
     if let Some(before) = before {
-        let owner = crate::gameplay_events::ItemOwner::player(
-            ctx.hooks,
-            ctx.level.hook_world(),
-            ctx.actor.uuid,
-        );
+        let owner =
+            crate::gameplay_events::ItemOwner::player(ctx.hooks, ctx.hook_world(), ctx.actor.uuid);
         crate::gameplay_events::item_break(owner, &before);
     }
 }

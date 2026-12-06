@@ -63,9 +63,7 @@ fn wolf(t: &Tick<'_, '_>, id: EntityId) -> bool {
 }
 
 fn player(t: &Tick<'_, '_>, id: EntityId) -> bool {
-    t.ents
-        .player(id)
-        .is_some_and(|p| p.game_mode != soulshale_config::GameMode::Spectator)
+    t.ents.player(id).is_some_and(|p| !p.unseen())
 }
 
 /// `registerGoals` of the rabbit.

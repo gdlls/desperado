@@ -163,13 +163,78 @@ impl FormResponse {
                 .filter(|&i| i < buttons.len())
                 .map(FormResponse::Simple),
             Form::Custom { elements, .. } => match v {
-                Value::Array(values) if values.len() == elements.len() => {
+                Value::Array(values)
+                    if values.len() == elements.len()
+                        && elements.iter().zip(&values).all(|(e, v)| e.accepts(v)) =>
+                {
                     Some(FormResponse::Custom(values))
                 }
                 Value::Null => Some(FormResponse::Closed),
                 _ => None,
             },
         }
+    }
+}
+
+impl Element {
+    /// Whether `v` is an answer the element can give.
+    fn accepts(&self, v: &Value) -> bool {
+        match self {
+            Element::Label(_) => v.is_null(),
+            Element::Input { .. } => v.is_string(),
+            Element::Toggle { .. } => v.is_boolean(),
+            Element::Slider { min, max, .. } => v
+                .as_f64()
+                .is_some_and(|x| x >= f64::from(*min) - 1e-3 && x <= f64::from(*max) + 1e-3),
+            Element::Dropdown { options, .. } => index_below(v, options.len()),
+        }
+    }
+}
+
+fn index_below(v: &Value, len: usize) -> bool {
+    v.as_u64()
+        .and_then(|i| usize::try_from(i).ok())
+        .is_some_and(|i| i < len)
+}
+
+/// Whether `answer` is one the form of JSON `form` can give (`null`, closed, always is).
+/// Element types this frontend does not know accept any value.
+fn raw_answer_fits(form: &Value, answer: &Value) -> bool {
+    if answer.is_null() {
+        return true;
+    }
+    let len = |key: &str| form.get(key).and_then(Value::as_array).map_or(0, Vec::len);
+    match form.get("type").and_then(Value::as_str) {
+        Some("modal") => answer.is_boolean(),
+        Some("form") => index_below(answer, len("buttons")),
+        Some("custom_form") => {
+            let content = form
+                .get("content")
+                .and_then(Value::as_array)
+                .map_or(&[][..], Vec::as_slice);
+            let Some(values) = answer.as_array() else {
+                return false;
+            };
+            values.len() == content.len()
+                && content.iter().zip(values).all(|(e, v)| {
+                    let count =
+                        |key: &str| e.get(key).and_then(Value::as_array).map_or(0, Vec::len);
+                    let number = |key: &str| e.get(key).and_then(Value::as_f64);
+                    match e.get("type").and_then(Value::as_str) {
+                        Some("label") => v.is_null(),
+                        Some("input") => v.is_string(),
+                        Some("toggle") => v.is_boolean(),
+                        Some("dropdown") => index_below(v, count("options")),
+                        Some("step_slider") => index_below(v, count("steps")),
+                        Some("slider") => v.as_f64().is_some_and(|x| {
+                            number("min").is_none_or(|m| x >= m - 1e-3)
+                                && number("max").is_none_or(|m| x <= m + 1e-3)
+                        }),
+                        _ => true,
+                    }
+                })
+        }
+        _ => false,
     }
 }
 
@@ -224,8 +289,8 @@ impl BedrockPlayer {
 pub(crate) enum Pending {
     /// Built from a [`Form`]: answers are parsed against it.
     Typed(Form),
-    /// Sent as JSON: answers go out as JSON.
-    Raw,
+    /// Sent as JSON (the form's JSON): answers go out as JSON.
+    Raw(Value),
 }
 
 /// Forms of the frontend's players.
@@ -262,21 +327,22 @@ impl FormRegistry {
             return;
         };
         let handler = self.handler.read().ok().and_then(|h| h.clone());
+        // An answer the form cannot give (a modified client) counts as closing it.
         match form {
             Pending::Typed(form) => {
-                let Some(response) = FormResponse::parse(&form, data) else {
-                    return;
-                };
+                let response = FormResponse::parse(&form, data).unwrap_or(FormResponse::Closed);
                 if let Some(h) = handler {
                     h.response(player, id, response);
                 }
             }
-            Pending::Raw => {
-                // The answer goes out as JSON: only well-formed JSON, `null` means closed.
+            Pending::Raw(form) => {
+                // The answer goes out as JSON: only well-formed JSON that fits the form, `null`
+                // means closed.
                 let data = match data.map(|d| serde_json::from_str::<Value>(d.trim())) {
-                    None | Some(Ok(Value::Null)) => None,
-                    Some(Ok(_)) => data.map(str::trim),
-                    Some(Err(_)) => return,
+                    Some(Ok(v)) if !v.is_null() && raw_answer_fits(&form, &v) => {
+                        data.map(str::trim)
+                    }
+                    _ => None,
                 };
                 if let Some(h) = handler {
                     h.raw_response(player, id, data);
@@ -285,17 +351,24 @@ impl FormRegistry {
         }
     }
 
-    /// Forgets a player's forms.
-    pub fn leave(&self, player: u128) {
-        if let Ok(mut s) = self.sessions.lock() {
-            s.remove(&player);
+    /// Forgets a player's forms when `session` (its event sender) still owns them; whether it
+    /// did (a second login of the same player owns them instead).
+    pub fn leave(&self, player: u128, session: &mpsc::Sender<crate::session::Event>) -> bool {
+        let Ok(mut s) = self.sessions.lock() else {
+            return false;
+        };
+        if !s.get(&player).is_some_and(|tx| tx.same_channel(session)) {
+            return false;
         }
+        s.remove(&player);
+        drop(s);
         if let Ok(mut p) = self.players.lock() {
             p.remove(&player);
         }
         if let Ok(mut p) = self.pending.lock() {
             p.retain(|(u, _), _| *u != player);
         }
+        true
     }
 }
 
@@ -335,7 +408,8 @@ impl Forms {
             Some("form" | "modal" | "custom_form") => {}
             _ => return Err(SendError::Invalid),
         }
-        self.queue(player, Pending::Raw, value.to_string())
+        let json = value.to_string();
+        self.queue(player, Pending::Raw(value), json)
     }
 
     fn queue(&self, player: u128, form: Pending, json: String) -> Result<u32, SendError> {

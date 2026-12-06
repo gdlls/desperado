@@ -12,13 +12,12 @@
 use std::fmt::{self, Write as _};
 use std::io::{IsTerminal as _, Write as _};
 use std::path::Path;
-use std::sync::mpsc::{self, Sender};
 use std::sync::{Mutex, OnceLock, PoisonError};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use log::{Level, LevelFilter, Log, Metadata, Record};
 
-use crate::logfile::{self, Message};
+use crate::logfile::{self, LogFile};
 
 /// Where log lines go while the console line editor runs: it prints them above the input line.
 type Printer = Box<dyn rustyline::ExternalPrinter + Send>;
@@ -26,7 +25,51 @@ type Printer = Box<dyn rustyline::ExternalPrinter + Send>;
 static PRINTER: Mutex<Option<Printer>> = Mutex::new(None);
 
 /// The writer thread of `logs/latest.log`, once started.
-static FILE: OnceLock<Sender<Message>> = OnceLock::new();
+static FILE: OnceLock<LogFile> = OnceLock::new();
+
+/// Lines one place in the server's code logs per second on average below ERROR, in bursts of
+/// [`SITE_BURST`]: a client that triggers a warning with every packet cannot flood the log
+/// and the disk. What is left out is counted on the next line from that place.
+const SITE_RATE: f64 = 20.0;
+const SITE_BURST: f64 = 200.0;
+
+static SITES: Sites = Sites(Mutex::new(None));
+
+/// Per place in the code (file and line): tokens, last refill, lines left out.
+type SiteMap = std::collections::HashMap<(usize, u32), (f64, Instant, u64)>;
+
+struct Sites(Mutex<Option<SiteMap>>);
+
+impl Sites {
+    /// `None`: leave the line out; else the number of lines left out before it.
+    fn admit(&self, record: &Record<'_>) -> Option<u64> {
+        let (Some(file), Some(line)) = (record.file_static(), record.line()) else {
+            return Some(0);
+        };
+        if record.level() == Level::Error
+            || !record
+                .module_path_static()
+                .is_some_and(|m| m.starts_with("soulshale"))
+        {
+            return Some(0);
+        }
+        let now = Instant::now();
+        let mut sites = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let (tokens, last, left_out) = sites
+            .get_or_insert_with(Default::default)
+            .entry((file.as_ptr().addr(), line))
+            .or_insert((SITE_BURST, now, 0));
+        let elapsed = now.saturating_duration_since(*last).as_secs_f64();
+        *tokens = (*tokens + elapsed * SITE_RATE).min(SITE_BURST);
+        *last = now;
+        if *tokens < 1.0 {
+            *left_out = left_out.saturating_add(1);
+            return None;
+        }
+        *tokens -= 1.0;
+        Some(std::mem::take(left_out))
+    }
+}
 
 struct ConsoleLogger {
     level: LevelFilter,
@@ -43,6 +86,49 @@ impl Log for ConsoleLogger {
         if !self.enabled(record.metadata()) {
             return;
         }
+        let Some(left_out) = SITES.admit(record) else {
+            return;
+        };
+        if left_out > 0 {
+            self.emit(
+                &Record::builder()
+                    .level(record.level())
+                    .target(record.target())
+                    .module_path(record.module_path())
+                    .file(record.file())
+                    .line(record.line())
+                    .args(format_args!(
+                        "{} ({left_out} similar lines left out)",
+                        record.args()
+                    ))
+                    .build(),
+            );
+        } else {
+            self.emit(record);
+        }
+    }
+
+    fn flush(&self) {
+        let _ = std::io::stderr().flush();
+        if let Some(file) = FILE.get() {
+            file.flush();
+        }
+    }
+}
+
+thread_local! {
+    /// This thread is writing a log line: a panic there must not log through the logger again.
+    static IN_LOG: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+impl ConsoleLogger {
+    fn emit(&self, record: &Record<'_>) {
+        IN_LOG.with(|f| f.set(true));
+        self.write(record);
+        IN_LOG.with(|f| f.set(false));
+    }
+
+    fn write(&self, record: &Record<'_>) {
         let secs = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map_or(0, |d| d.as_secs());
@@ -70,17 +156,7 @@ impl Log for ConsoleLogger {
         }
         drop(printer);
         if let Some((file, line)) = file {
-            let _ = file.send(Message::Line(line));
-        }
-    }
-
-    fn flush(&self) {
-        let _ = std::io::stderr().flush();
-        if let Some(file) = FILE.get() {
-            let (answer, done) = mpsc::channel();
-            if file.send(Message::Flush(answer)).is_ok() {
-                let _ = done.recv();
-            }
+            file.line(line);
         }
     }
 }
@@ -112,11 +188,64 @@ fn write_line(
         state: State::Text,
         styled: !base.is_empty(),
     };
-    write!(codes, "{}", record.args())?;
+    let mut safe = Sanitize {
+        out: &mut codes,
+        left: MAX_MESSAGE_CHARS,
+        cut: 0,
+    };
+    write!(safe, "{}", record.args())?;
+    if safe.cut > 0 {
+        let cut = safe.cut;
+        write!(codes, "... ({cut} more characters)")?;
+    }
     if codes.styled {
         out.write_str("\x1b[0m")?;
     }
     out.write_str("\n")
+}
+
+/// Characters of a message written at most; the rest is counted instead.
+const MAX_MESSAGE_CHARS: usize = 16 * 1024;
+
+/// Neutralises what a client or plugin could smuggle into a message: control characters
+/// become visible escapes (`\u{1b}`), so a message cannot move the terminal's cursor, set
+/// its title or clipboard, or hide text, and a line break indents the next line, so a
+/// message cannot forge a log line of its own. Bidirectional overrides are escaped as well.
+struct Sanitize<'a, W> {
+    out: &'a mut W,
+    /// Characters still written.
+    left: usize,
+    /// Characters left out past the limit.
+    cut: usize,
+}
+
+impl<W: fmt::Write> fmt::Write for Sanitize<'_, W> {
+    fn write_str(&mut self, s: &str) -> fmt::Result {
+        let mut start = 0;
+        for (i, c) in s.char_indices() {
+            if self.left == 0 {
+                self.out.write_str(s.get(start..i).unwrap_or_default())?;
+                self.cut = self
+                    .cut
+                    .saturating_add(s.get(i..).unwrap_or_default().chars().count());
+                return Ok(());
+            }
+            self.left = self.left.saturating_sub(1);
+            let unsafe_char = (c.is_control() && c != '\t')
+                || matches!(c, '\u{2028}' | '\u{2029}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}');
+            if !unsafe_char {
+                continue;
+            }
+            self.out.write_str(s.get(start..i).unwrap_or_default())?;
+            start = i.saturating_add(c.len_utf8());
+            if c == '\n' {
+                self.out.write_str("\n    ")?;
+            } else {
+                write!(self.out, "\\u{{{:x}}}", u32::from(c))?;
+            }
+        }
+        self.out.write_str(s.get(start..).unwrap_or_default())
+    }
 }
 
 /// `fmt::Write` over an `io::Write`.
@@ -303,6 +432,40 @@ fn color() -> bool {
     console && crate::terminal::enable_vt()
 }
 
+/// Panics go through the logger (console and `latest.log`) with their thread, place and
+/// message, and the backtrace when `RUST_BACKTRACE` asks for it. A panic while a log line is
+/// written, or in the file's writer, uses the standard output of panics instead.
+fn install_panic_hook() {
+    let standard = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        let thread = std::thread::current();
+        // The file's writer cannot wait for itself.
+        if IN_LOG.with(std::cell::Cell::get) || thread.name() == Some(logfile::WRITER_THREAD) {
+            return standard(info);
+        }
+        let message = info
+            .payload()
+            .downcast_ref::<&str>()
+            .copied()
+            .or_else(|| info.payload().downcast_ref::<String>().map(String::as_str))
+            .unwrap_or("Box<dyn Any>");
+        let place = info
+            .location()
+            .map(|l| format!("{}:{}:{}", l.file(), l.line(), l.column()))
+            .unwrap_or_default();
+        let backtrace = std::backtrace::Backtrace::capture();
+        let trace = match backtrace.status() {
+            std::backtrace::BacktraceStatus::Captured => format!("\n{backtrace}"),
+            _ => String::new(),
+        };
+        log::error!(
+            "Thread '{}' panicked at {place}: {message}{trace}",
+            thread.name().unwrap_or("unnamed")
+        );
+        log::logger().flush();
+    }));
+}
+
 /// Installs the logger. The level comes from `SOULSHALE_LOG` (default `info`).
 pub fn init() {
     let level = std::env::var("SOULSHALE_LOG")
@@ -315,6 +478,7 @@ pub fn init() {
     }));
     if log::set_logger(logger).is_ok() {
         log::set_max_level(level);
+        install_panic_hook();
     }
 }
 
@@ -340,4 +504,61 @@ pub fn take_printer() -> Option<Printer> {
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
         .take()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A message through [`Codes`] in one piece and split at every character.
+    fn render(message: &str, color: bool) -> String {
+        let mut whole = String::new();
+        let mut codes = Codes {
+            out: &mut whole,
+            color,
+            base: "",
+            state: State::Text,
+            styled: false,
+        };
+        let _ = codes.write_str(message);
+        let mut split = String::new();
+        let mut codes = Codes {
+            out: &mut split,
+            color,
+            base: "",
+            state: State::Text,
+            styled: false,
+        };
+        for c in message.chars() {
+            let _ = codes.write_char(c);
+        }
+        assert_eq!(whole, split);
+        whole
+    }
+
+    #[test]
+    fn section_codes_become_terminal_colours() {
+        assert_eq!(
+            render("§2[P] §lbold§r plain §cred", true),
+            "\x1b[0;32m[P] \x1b[1mbold\x1b[0m plain \x1b[0;91mred"
+        );
+        assert_eq!(render("§Aup §q", true), "\x1b[0;92mup §q");
+    }
+
+    #[test]
+    fn hex_colours_become_true_colour() {
+        assert_eq!(
+            render("§x§a§b§c§d§e§fhex §x§1§2zz", true),
+            "\x1b[0;38;2;171;205;239mhex zz"
+        );
+    }
+
+    #[test]
+    fn codes_are_stripped_without_colours() {
+        assert_eq!(
+            render("§2[P] §lbold §x§a§b§c§d§e§fhex §rend", false),
+            "[P] bold hex end"
+        );
+        assert_eq!(render("no codes", false), "no codes");
+    }
 }

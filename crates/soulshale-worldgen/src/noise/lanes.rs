@@ -1,10 +1,15 @@
 //! Four `f32` lanes whose arithmetic is four scalar `f32` operations, lane by lane, with the
-//! same IEEE results (SSE2 on x86-64, which every x86-64 CPU has; plain arrays elsewhere).
+//! same IEEE results (SSE2 on x86-64, which every x86-64 CPU has; NEON on aarch64, which every
+//! aarch64 CPU has; plain arrays elsewhere).
 
 // SSE and SSE2 are part of every x86-64 target; the intrinsics below rely on it.
 #[cfg(all(target_arch = "x86_64", not(target_feature = "sse2")))]
 compile_error!("x86-64 without SSE2");
 
+#[cfg(target_arch = "aarch64")]
+use std::arch::aarch64::{
+    float32x4_t, vaddq_f32, vdupq_n_f32, vld1q_f32, vmulq_f32, vst1q_f32, vsubq_f32,
+};
 #[cfg(target_arch = "x86_64")]
 use std::arch::x86_64::{__m128, _mm_add_ps, _mm_mul_ps, _mm_set_ps, _mm_set1_ps, _mm_sub_ps};
 
@@ -25,7 +30,8 @@ pub(crate) fn has_avx2() -> bool {
 #[derive(Clone, Copy, Debug)]
 pub(super) struct F32x4(
     #[cfg(target_arch = "x86_64")] __m128,
-    #[cfg(not(target_arch = "x86_64"))] [f32; 4],
+    #[cfg(target_arch = "aarch64")] float32x4_t,
+    #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))] [f32; 4],
 );
 
 #[cfg(target_arch = "x86_64")]
@@ -68,7 +74,50 @@ impl F32x4 {
     }
 }
 
-#[cfg(not(target_arch = "x86_64"))]
+// NEON is part of every aarch64 target (`neon` is a baseline feature); its `fadd`, `fsub` and
+// `fmul` round like the scalar instructions (no fused multiply-add is formed from them).
+#[cfg(target_arch = "aarch64")]
+impl F32x4 {
+    #[inline(always)]
+    pub fn new(values: [f32; 4]) -> Self {
+        // SAFETY: NEON is enabled on every aarch64 target; `values` holds four `f32`s.
+        Self(unsafe { vld1q_f32(values.as_ptr()) })
+    }
+
+    #[inline(always)]
+    pub fn splat(value: f32) -> Self {
+        // SAFETY: NEON is enabled on every aarch64 target.
+        Self(unsafe { vdupq_n_f32(value) })
+    }
+
+    #[inline(always)]
+    pub fn to_array(self) -> [f32; 4] {
+        let mut out = [0.0f32; 4];
+        // SAFETY: NEON is enabled on every aarch64 target; `out` holds four `f32`s.
+        unsafe { vst1q_f32(out.as_mut_ptr(), self.0) };
+        out
+    }
+
+    #[inline(always)]
+    pub fn add(self, other: Self) -> Self {
+        // SAFETY: NEON is enabled on every aarch64 target.
+        Self(unsafe { vaddq_f32(self.0, other.0) })
+    }
+
+    #[inline(always)]
+    pub fn sub(self, other: Self) -> Self {
+        // SAFETY: NEON is enabled on every aarch64 target.
+        Self(unsafe { vsubq_f32(self.0, other.0) })
+    }
+
+    #[inline(always)]
+    pub fn mul(self, other: Self) -> Self {
+        // SAFETY: NEON is enabled on every aarch64 target.
+        Self(unsafe { vmulq_f32(self.0, other.0) })
+    }
+}
+
+#[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
 impl F32x4 {
     #[inline(always)]
     pub fn new(values: [f32; 4]) -> Self {

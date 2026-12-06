@@ -28,8 +28,13 @@ use soulshale_nbt::{Budget, Compound, List, Tag};
 use crate::codec::{Error, Reader, Result, write_varint};
 use crate::components::{MAX_NESTING, Registries};
 
+mod hash;
 mod nbt_to_wire;
+mod predicates;
 mod wire_to_nbt;
+
+pub use hash::hash;
+pub use predicates::{check_item_predicate, check_patch, check_predicate, check_predicates};
 
 /// `CustomData.COMPOUND_TAG_CODEC`: a compound, or an SNBT string of one
 /// (`TagParser.FLATTENED_CODEC`).

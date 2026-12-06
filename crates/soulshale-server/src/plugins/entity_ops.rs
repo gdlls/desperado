@@ -227,7 +227,7 @@ pub(super) fn merge_entity_nbt(
     let entities = w.0.entities_mut();
     let id = any_entity(entities, entity)?;
     if entities.player(id).is_some() {
-        return Err(status::INVALID_ARGUMENT);
+        return merge_player_tags(entities, id, nbt);
     }
     let old = crate::commands::entity_nbt(entities, id).ok_or(status::NOT_FOUND)?;
     let mut merged = old.clone();
@@ -236,6 +236,40 @@ pub(super) fn merge_entity_nbt(
         return Ok(());
     }
     crate::commands::apply_entity_nbt(entities, id, &merged).map_err(|_| status::INVALID_ARGUMENT)
+}
+
+/// A player's data is not merged (as `/data` refuses players), but its `Tags` are set as `/tag`
+/// changes them (a plugin's `addScoreboardTag`); any other key is `INVALID_ARGUMENT`.
+fn merge_player_tags(
+    entities: &mut soulshale_game::entities::Entities,
+    id: soulshale_world::entity::EntityId,
+    nbt: &Compound,
+) -> Result<()> {
+    let (Some(soulshale_nbt::Tag::List(list)), 1) = (nbt.get("Tags"), nbt.len()) else {
+        return Err(status::INVALID_ARGUMENT);
+    };
+    let wanted = list
+        .0
+        .iter()
+        .map(|t| {
+            t.as_str()
+                .map(str::to_owned)
+                .ok_or(status::INVALID_ARGUMENT)
+        })
+        .collect::<Result<Vec<_>>>()?;
+    let stale: Vec<String> = entities
+        .tags_of(id)
+        .iter()
+        .filter(|t| !wanted.contains(t))
+        .cloned()
+        .collect();
+    for tag in &stale {
+        entities.remove_tag(id, tag);
+    }
+    for tag in &wanted {
+        entities.add_tag(id, tag);
+    }
+    Ok(())
 }
 
 /// A `minecraft:mob_effect` by id.

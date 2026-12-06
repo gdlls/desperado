@@ -330,6 +330,7 @@ pub fn use_on(
     player: Option<EntityId>,
     may_build: bool,
     infinite: bool,
+    hand: u32,
 ) -> Placed {
     let at = pos.relative(face);
     let frame = kind == ids::ITEM_FRAME || kind == ids::GLOW_ITEM_FRAME;
@@ -382,7 +383,17 @@ pub fn use_on(
         decor,
     );
     super::stand::apply_entity_data_component(&mut level.entities, id, stack);
-    if !level.spawned(id, soulshale_abi::spawn_reason::DEFAULT, 0) {
+    // Bukkit's `HangingPlaceEvent`: cancelled, nothing is placed and the item stays.
+    let placing = crate::gameplay_actions::Placing {
+        player,
+        against: pos,
+        face,
+        hand,
+        item: stack,
+    };
+    if !level.place_event(crate::gameplay_actions::action::HANGING_PLACE, id, &placing)
+        || !level.spawned(id, soulshale_abi::spawn_reason::DEFAULT, 0)
+    {
         return Placed::Fail;
     }
     let pos = level
@@ -722,6 +733,7 @@ pub fn hurt_frame(
     cx: &mut MobContext,
     id: EntityId,
     source: &DamageSource,
+    amount: f32,
 ) -> bool {
     let Some(d) = ents.decor(id) else {
         return false;
@@ -732,13 +744,17 @@ pub fn hurt_frame(
     let can_hurt_fixed = env.types.is(source.kind, tag::BYPASSES_INVULNERABILITY)
         || super::creative(ents, source.cause);
     if f.fixed {
-        return can_hurt_fixed && super::hurt_attached(level, ents, env, cx, id, source);
+        return can_hurt_fixed && super::hurt_attached(level, ents, env, cx, id, source, amount);
     }
     if super::invulnerable_to_base(ents, env, d, source) {
         return false;
     }
     let drops_item = !env.types.is(source.kind, tag::IS_EXPLOSION) && !f.item.is_empty();
     if drops_item {
+        // Bukkit's `EntityDamageEvent`: cancelled, the item stays in the frame.
+        if crate::mob::combat::plugin_damage(Some(level), ents, env, id, source, amount).is_none() {
+            return false;
+        }
         let kind = ents.store.get(id).map_or(ids::ITEM_FRAME, |e| e.kind());
         drop_frame_item(level, ents, env, cx, id, source.cause, false);
         game_event(
@@ -751,7 +767,7 @@ pub fn hurt_frame(
         super::play_sound(ents, env, id, &frame_sound(kind, "remove_item"), 1.0, 1.0);
         return true;
     }
-    super::hurt_attached(level, ents, env, cx, id, source)
+    super::hurt_attached(level, ents, env, cx, id, source, amount)
 }
 
 /// `ItemFrame.interact`: puts the held item in, or turns the framed item.

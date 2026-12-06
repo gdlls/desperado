@@ -192,13 +192,17 @@ impl FeatureType for OreFeature {
         );
         let size_xz = 2 * (spread_ceil + max_radius);
         let size_y = 2 * (2 + max_radius);
-        for x in start.x..=start.x + size_xz {
-            for z in start.z..=start.z + size_xz {
-                if start.y <= ctx.level.height_at(HeightmapKind::OceanFloorWg, x, z) {
-                    let line = [x0, x1, y0, y1, z0, z1];
-                    return self.do_place(ctx, line, start, size_xz, size_y);
-                }
-            }
+        // Any column of the box reaching `start.y` (Vanilla tests them in x, then z order and
+        // stops at the first).
+        let max = (start.x + size_xz, start.z + size_xz);
+        if ctx.level.any_height_at_least(
+            HeightmapKind::OceanFloorWg,
+            (start.x, start.z),
+            max,
+            start.y,
+        ) {
+            let line = [x0, x1, y0, y1, z0, z1];
+            return self.do_place(ctx, line, start, size_xz, size_y);
         }
         false
     }

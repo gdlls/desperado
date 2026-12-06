@@ -20,6 +20,10 @@ pub const MENU_SLOTS: usize = 46;
 pub const HOTBAR: usize = 9;
 /// Off hand inventory index.
 pub const OFFHAND: usize = 40;
+/// Inventory index of the body slot (`Inventory.EQUIPMENT_SLOT_MAPPING`).
+pub const BODY: usize = 41;
+/// Inventory index of the saddle slot.
+pub const SADDLE: usize = 42;
 /// Size of the ender chest inventory.
 pub const ENDER_CHEST: usize = 27;
 
@@ -92,6 +96,9 @@ pub struct PlayerInventory {
     pub armor: [ItemStack; 4],
     /// Off hand.
     pub offhand: ItemStack,
+    /// The body and saddle equipment slots: only commands and plugins fill them.
+    pub body: ItemStack,
+    pub saddle: ItemStack,
     /// Selected hotbar slot.
     pub selected: usize,
     /// Crafting grid of the inventory menu.
@@ -132,6 +139,8 @@ impl Default for PlayerInventory {
             items: std::array::from_fn(|_| ItemStack::EMPTY),
             armor: std::array::from_fn(|_| ItemStack::EMPTY),
             offhand: ItemStack::EMPTY,
+            body: ItemStack::EMPTY,
+            saddle: ItemStack::EMPTY,
             selected: 0,
             craft: std::array::from_fn(|_| ItemStack::EMPTY),
             craft_result: ItemStack::EMPTY,
@@ -153,12 +162,14 @@ impl Default for PlayerInventory {
 impl PlayerInventory {
     // --- Inventory (`Inventory`) ---------------------------------------------------------
 
-    /// The stack at an inventory index (0–40).
+    /// The stack at an inventory index (0–42).
     pub fn get(&self, index: usize) -> &ItemStack {
         match index {
             0..=35 => self.items.get(index),
             36..=39 => self.armor.get(index - 36),
             OFFHAND => Some(&self.offhand),
+            BODY => Some(&self.body),
+            SADDLE => Some(&self.saddle),
             _ => None,
         }
         .unwrap_or(&ItemStack::EMPTY)
@@ -170,6 +181,8 @@ impl PlayerInventory {
             0..=35 => self.items.get_mut(index),
             36..=39 => self.armor.get_mut(index - 36),
             OFFHAND => Some(&mut self.offhand),
+            BODY => Some(&mut self.body),
+            SADDLE => Some(&mut self.saddle),
             _ => None,
         }
     }
@@ -186,7 +199,7 @@ impl PlayerInventory {
         self.items
             .iter()
             .chain(self.armor.iter())
-            .chain(std::iter::once(&self.offhand))
+            .chain([&self.offhand, &self.body, &self.saddle])
             .any(|s| !s.is_empty() && s.same_item_same_components(stack))
     }
 
@@ -494,10 +507,12 @@ impl PlayerInventory {
 
     /// The plugin events of a click on the inventory menu before it runs
     /// (`INVENTORY_CLICK`, `INVENTORY_DRAG`, `CRAFT_ITEM` on the result slot). `false` when
-    /// a plugin cancelled it: the caller skips the click and resends the menu.
+    /// a plugin cancelled it: the caller skips the click and resends the menu. `world` is what
+    /// the handlers may read of the player's world.
     pub fn click_events(
         &mut self,
         hooks: &dyn crate::hooks::GameHooks,
+        world: crate::hooks::HookWorld<'_>,
         player: u128,
         slot: i16,
         button: i8,
@@ -507,15 +522,15 @@ impl PlayerInventory {
             player,
             key: "minecraft:inventory",
             flags: 0,
+            world,
         };
         menu::click_event(self, hooks, info, slot, button, input)
             && (slot != 0
                 || menu::craft_item_event(
                     hooks,
                     info,
-                    &self.craft_result,
-                    &self.menu.carried,
-                    (&self.craft, 2, 2),
+                    self,
+                    |inv| (&inv.craft_result, &inv.menu.carried, (&inv.craft[..], 2, 2)),
                     slot,
                     button,
                     input,
@@ -708,6 +723,24 @@ pub(crate) fn take_ingredient<S: MenuSlots + ?Sized>(
     }
 }
 
+impl crate::hooks::LentMenu for PlayerInventory {
+    fn inventory(&self) -> &PlayerInventory {
+        self
+    }
+
+    fn inventory_mut(&mut self) -> &mut PlayerInventory {
+        self
+    }
+
+    fn slots(&self) -> &dyn MenuSlots {
+        self
+    }
+
+    fn slots_mut(&mut self) -> &mut dyn MenuSlots {
+        self
+    }
+}
+
 impl MenuSlots for PlayerInventory {
     fn state(&mut self) -> &mut MenuState {
         &mut self.menu
@@ -754,6 +787,10 @@ impl MenuSlots for PlayerInventory {
 
     fn result_container(&self, slot: usize) -> bool {
         matches!(slot_ref(slot), Some(SlotRef::Result))
+    }
+
+    fn inventory_slots_changed(&mut self) {
+        self.craft_changed();
     }
 
     fn slot_contents_changed(&mut self, slot: usize) {
@@ -907,12 +944,14 @@ pub fn destroy_speed(
 use soulshale_nbt::{Compound, List, Tag};
 
 /// Equipment keys of Vanilla's `equipment` compound with their inventory index.
-const EQUIPMENT_KEYS: [(&str, usize); 5] = [
+const EQUIPMENT_KEYS: [(&str, usize); 7] = [
     ("feet", 36),
     ("legs", 37),
     ("chest", 38),
     ("head", 39),
     ("offhand", OFFHAND),
+    ("body", BODY),
+    ("saddle", SADDLE),
 ];
 
 pub use crate::item_nbt::{stack_from_nbt, stack_to_nbt};

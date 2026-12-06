@@ -28,30 +28,7 @@ impl ScenarioWorld for GameWorld {
     }
 
     fn set_forced(&mut self, chunks: &[ChunkPos], forced: bool) -> Result<(), String> {
-        for &pos in chunks {
-            let Level {
-                chunks: runtime,
-                forced: set,
-                ..
-            } = &mut self.level;
-            set.set(runtime, pos, forced);
-        }
-        for round in 0..SETTLE_LIMIT {
-            // The chunk system and the entity manager only: no game tick. The recorder's
-            // `drainEveryTask` runs `prepareTickingChunk` too: chunks that became ticking
-            // post-process their generation before the next tick (#396). Its rounds run
-            // `ServerChunkCache.tick`, which purges the `unknown` tickets each time, and it
-            // needs at least two (the unloads or loads finish after the first), so the tickets
-            // of the reads before are gone afterwards (#432).
-            self.level.chunks.purge_stale_tickets();
-            self.level.tick_chunk_runtime();
-            self.level.tick_entity_manager();
-            self.level.post_process();
-            if round > 0 && self.settled() {
-                return Ok(());
-            }
-        }
-        Err("the chunk system does not settle".to_owned())
+        self.force(chunks, forced, Vec::new())
     }
 
     /// `MinecraftServer.stopServer` (every chunk saved with its entities, block entities and
@@ -782,4 +759,43 @@ pub(crate) fn observe_ticks(
         delay: t.trigger - now,
         priority: i32::from(t.priority.0),
     }));
+}
+
+impl GameWorld {
+    /// [`ScenarioWorld::set_forced`]; the tickets `expire` go before the chunk system runs
+    /// (the recorder's decoration tickets, which its settle's first purge removes).
+    pub(crate) fn force(
+        &mut self,
+        chunks: &[ChunkPos],
+        forced: bool,
+        expire: Vec<soulshale_world::chunks::TicketId>,
+    ) -> Result<(), String> {
+        for &pos in chunks {
+            let Level {
+                chunks: runtime,
+                forced: set,
+                ..
+            } = &mut self.level;
+            set.set(runtime, pos, forced);
+        }
+        for ticket in expire {
+            self.level.chunks.remove_ticket(ticket);
+        }
+        for round in 0..SETTLE_LIMIT {
+            // The chunk system and the entity manager only: no game tick. The recorder's
+            // `drainEveryTask` runs `prepareTickingChunk` too: chunks that became ticking
+            // post-process their generation before the next tick (#396). Its rounds run
+            // `ServerChunkCache.tick`, which purges the `unknown` tickets each time, and it
+            // needs at least two (the unloads or loads finish after the first), so the tickets
+            // of the reads before are gone afterwards (#432).
+            self.level.chunks.purge_stale_tickets();
+            self.level.tick_chunk_runtime();
+            self.level.tick_entity_manager();
+            self.level.post_process();
+            if round > 0 && self.settled() {
+                return Ok(());
+            }
+        }
+        Err("the chunk system does not settle".to_owned())
+    }
 }

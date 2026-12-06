@@ -767,6 +767,50 @@ impl<'a> PregenEvent<'a> {
     }
 }
 
+///  `CHUNKS_SAVED`. Since 2.12.
+///
+/// The record of [`ChunksSaved`](super::super::ChunksSaved).
+#[derive(Debug)]
+pub struct ChunksSavedEvent<'a> {
+    raw: &'a mut abi::events::ChunksSavedEvent,
+}
+
+impl<'a> Event<'a> for ChunksSavedEvent<'a> {
+    type Raw = abi::events::ChunksSavedEvent;
+
+    fn wrap(raw: &'a mut abi::events::ChunksSavedEvent) -> Self {
+        Self { raw }
+    }
+
+    fn header(&self) -> &abi::EventHeader {
+        &self.raw.header
+    }
+
+    fn header_mut(&mut self) -> &mut abi::EventHeader {
+        &mut self.raw.header
+    }
+}
+
+impl<'a> ChunksSavedEvent<'a> {
+    /// The record as the ABI passes it.
+    pub fn raw(&self) -> &abi::events::ChunksSavedEvent {
+        self.raw
+    }
+
+    ///  The world.
+    pub fn world(&self) -> abi::WorldHandle {
+        self.raw.world
+    }
+
+    ///  The chunks, each packed as `x & 0xffffffff | z << 32` (Vanilla's
+    ///  `ChunkPos.toLong`). A capture (`chunks.capture`) taken in the handler reads
+    ///  them at least as new as they were saved.
+    pub fn chunks(&self) -> &'a [i64] {
+        // SAFETY: the host's list is valid during the handler.
+        unsafe { crate::event::slice(self.raw.chunks) }
+    }
+}
+
 ///  `RAID_TRIGGER`, `RAID_SPAWN_WAVE`, `RAID_FINISH` and `RAID_STOP`.
 ///
 /// The record of [`RaidTrigger`](super::super::RaidTrigger), [`RaidSpawnWave`](super::super::RaidSpawnWave), [`RaidFinish`](super::super::RaidFinish), [`RaidStop`](super::super::RaidStop).

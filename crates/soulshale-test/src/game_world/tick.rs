@@ -491,6 +491,7 @@ impl GameWorld {
             &soulshale_game::hooks::NoHooks,
         );
         self.with_env(|level, ents, env, cx| {
+            let mut solids = Vec::new();
             for &id in &players {
                 let result = {
                     let Entities { store, players, .. } = &mut *ents;
@@ -510,6 +511,7 @@ impl GameWorld {
                 // `LivingEntity.tick`: `updatingUsingItem` after the base tick, before
                 // `aiStep`.
                 soulshale_game::player::using::tick(ents, env, id);
+                survival_player::client_travel::server_step_solids(ents, id, &mut solids);
                 let result = {
                     let Entities { store, players, .. } = &mut *ents;
                     let Some(mut entity) = store.get_mut(id) else {
@@ -518,7 +520,7 @@ impl GameWorld {
                     let Some(data) = players.get_mut(entity.as_ref().kind_row()) else {
                         continue;
                     };
-                    survival_player::do_tick_ai(&mut entity, data, env, result)
+                    survival_player::do_tick_ai(&mut entity, data, env, result, &solids)
                 };
                 // `pushEntities` and `touch` at the end of the player's `aiStep`.
                 soulshale_game::mob::living::player_ai_step_end(

@@ -413,11 +413,32 @@ fn use_without_item(
         .iter()
         .all(|m| matches!(m.content, soulshale_protocol::text::Content::Text(_)));
     if !other_editing(sign, uuid) && context.may_build && editable {
-        sign.editor = uuid;
-        level.request_sign_editor(context.player, pos, front);
+        if open_allowed(level, context.player, pos, front, false)
+            && let Some(BlockEntity::Sign(sign)) = level.block_entity_mut(pos)
+        {
+            sign.editor = uuid;
+            level.request_sign_editor(context.player, pos, front);
+        }
         return Interaction::SuccessServer;
     }
     Interaction::Pass
+}
+
+/// Paper's `PlayerOpenSignEvent` (`OPEN_SIGN`) before the editor of the sign at `pos` opens for
+/// `player` (`placed`: the sign was just placed): whether it may.
+pub(crate) fn open_allowed(
+    level: &Level,
+    player: EntityId,
+    pos: BlockPos,
+    front: bool,
+    placed: bool,
+) -> bool {
+    crate::gameplay_actions::allowed(
+        &level.entities,
+        crate::gameplay_actions::action::OPEN_SIGN,
+        player,
+        |a| a.pos(pos).value(i64::from(front)).cause(u32::from(placed)),
+    )
 }
 
 /// The dye colour of a stack's `dye` component (patched or the item's default).
@@ -536,8 +557,24 @@ pub fn update_text(
         log::warn!("A player just tried to change a non-editable sign");
         return;
     }
+    let logged = level
+        .logs_signs()
+        .then(|| level.block_entity_nbt(pos))
+        .flatten();
+    write_text(level, pos, player, front, lines);
+    if logged.is_some() {
+        level.log_sign_change(pos, player, logged);
+    }
+}
+
+/// [`update_text`] of an editable sign.
+fn write_text(level: &mut Level, pos: BlockPos, player: u128, front: bool, lines: &[String; 4]) {
     // `ChatFormatting.stripFormatting`.
     let mut plain: [String; 4] = std::array::from_fn(|i| strip_formatting(&lines[i]));
+    let writing = level.settings.writing;
+    for line in &mut plain {
+        writing.cut_sign_line(line);
+    }
     if let Some(hooks) = level.hooks_for(soulshale_abi::event::SIGN_CHANGE) {
         let mut ev = crate::hooks::Event {
             player,

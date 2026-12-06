@@ -8,8 +8,8 @@
 //! A provider is called from many worker threads at once and works with numeric block state
 //! ids: resolve them once with [`Server::block_state_id`](crate::Server::block_state_id) when
 //! the generator is created. Providers run outside the plugin lock (they must be thread-safe);
-//! a panic in a provider stops the server in order, because a world cannot continue without
-//! its generator.
+//! a panic or an error in a generator stops the generation of its world (chunks that need it
+//! wait, nothing incomplete is saved) while the server and the other worlds go on.
 
 use std::ffi::c_void;
 

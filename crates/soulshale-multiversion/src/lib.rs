@@ -254,6 +254,11 @@ impl Accepted {
         self.0.is_empty()
     }
 
+    /// The protocol numbers of the accepted versions.
+    pub fn protocols(&self) -> impl Iterator<Item = i32> + '_ {
+        self.0.iter().map(|v| v.protocol)
+    }
+
     /// The accepted version of a protocol number.
     pub fn version(&self, protocol: i32) -> Option<Version> {
         self.0.iter().copied().find(|v| v.protocol == protocol)

@@ -655,6 +655,9 @@ pub struct FeatureSet {
     pub biome_steps: Vec<Vec<Vec<PlacedFeatureId>>>,
     /// The biome source's possible biomes (`possibleBiomes()`), as a lookup.
     pub possible_biomes: FxHashSet<BiomeId>,
+    /// `generation.feature-seed`: the seed the features are placed with instead of the world
+    /// seed; 0 is the world seed (Vanilla).
+    pub feature_seed: std::sync::atomic::AtomicI64,
 }
 
 /// `FlatLevelGeneratorSettings.adjustGenerationSettings` for the biome of a flat generator: the
@@ -821,6 +824,7 @@ impl FeatureSet {
             step_index,
             biome_steps,
             possible_biomes: possible_biomes.iter().copied().collect(),
+            feature_seed: std::sync::atomic::AtomicI64::new(0),
         })
     }
 
@@ -858,6 +862,10 @@ impl FeatureSet {
         let origin = BlockPos::new(origin_x, level.min_y(), origin_z);
         let mut random = DecorationRandom::new(0);
         let decoration_seed = random.set_decoration_seed(level.seed(), origin_x, origin_z);
+        let feature_seed = match self.feature_seed.load(std::sync::atomic::Ordering::Relaxed) {
+            0 => decoration_seed,
+            seed => DecorationRandom::new(0).set_decoration_seed(seed, origin_x, origin_z),
+        };
 
         let mut possible: Vec<BiomeId> = Vec::new();
         for dz in -1..=1 {
@@ -908,7 +916,7 @@ impl FeatureSet {
             indices.dedup();
             for &index in &indices {
                 let id = features[index as usize];
-                random.set_feature_seed(decoration_seed, index, step as i32);
+                random.set_feature_seed(feature_seed, index, step as i32);
                 let mut ctx = FeatureContext {
                     level,
                     env: &self.env,

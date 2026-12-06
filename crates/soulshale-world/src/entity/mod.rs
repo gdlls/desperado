@@ -117,6 +117,9 @@ impl EntityFlags {
     /// A plugin fixed the pose (Paper's `setPose(pose, true)`): [`EntityMut::set_pose`] keeps
     /// it, only [`EntityMut::set_fixed_pose`] changes it.
     pub const POSE_FIXED: EntityFlags = EntityFlags(1 << 26);
+    /// A plugin locked the ticks it froze (Paper's `lockFreezeTicks`): powder snow neither
+    /// adds to nor thaws them.
+    pub const FREEZE_LOCKED: EntityFlags = EntityFlags(1 << 27);
 
     /// Shared flag `FLAG_ONFIRE`.
     pub const ON_FIRE: EntityFlags = EntityFlags(1 << 8);

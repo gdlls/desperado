@@ -329,7 +329,7 @@ pub fn tick_spin_attacks(
         ents.store.for_each_in(&spin.swept, false, |e| {
             let spectator = ents
                 .player(e)
-                .is_some_and(|p| p.game_mode == GameMode::Spectator);
+                .is_some_and(crate::player::PlayerData::unseen);
             if e != player && !spectator {
                 found.push(e);
             }

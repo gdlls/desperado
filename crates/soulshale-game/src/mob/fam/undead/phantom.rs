@@ -439,12 +439,10 @@ pub fn goal_can_continue(t: &mut Tick<'_, '_>, g: &mut Goal) -> bool {
             if t.other(target).is_none() {
                 return false;
             }
-            if t.ents.player(target).is_some_and(|p| {
-                matches!(
-                    p.game_mode,
-                    soulshale_config::GameMode::Creative | soulshale_config::GameMode::Spectator
-                )
-            }) {
+            if t.ents
+                .player(target)
+                .is_some_and(crate::player::PlayerData::unseen_or_creative)
+            {
                 return false;
             }
             if ps(t.mob_ref()).phase != AttackPhase::Swoop {
@@ -640,7 +638,7 @@ pub fn phantom_spawner_tick(
         .entities
         .players
         .iter()
-        .filter(|(_, p)| p.game_mode != soulshale_config::GameMode::Spectator)
+        .filter(|(_, p)| !p.unseen())
         .filter_map(|(id, _)| level.entities.store.get(id).map(|e| (id, e.pos())))
         .collect();
     let mut spawned = 0;

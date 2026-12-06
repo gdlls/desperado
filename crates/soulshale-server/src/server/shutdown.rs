@@ -1,0 +1,115 @@
+//! Vanilla's `stopServer`: saving everything when the server stops, and handing the players
+//! to a new server process for a restart with `restart.keep-players`.
+
+use std::panic::{self, AssertUnwindSafe};
+use std::sync::atomic::Ordering;
+
+use super::{Server, WorldMsg, Worlds};
+use crate::world::WorldId;
+
+impl Server {
+    /// Vanilla's `stopServer`: save everything with flush, stop the threads, release the world.
+    #[cfg(test)]
+    pub(super) fn shutdown(self) {
+        let _ = self.shutdown_keeping(false);
+    }
+
+    /// [`Server::shutdown`]; a restart with `restart.keep-players` (with `may_keep`: not after
+    /// a crash) detaches the players' connections instead of kicking them and returns them.
+    pub(super) fn shutdown_keeping(
+        mut self,
+        may_keep: bool,
+    ) -> Option<soulshale_net::handover::Package> {
+        // Saving may take long; the watchdog must not kill the process now.
+        self.watch.progress.store(0, Ordering::Relaxed);
+        log::info!("Stopping server");
+        self.global.operator.pregen.save(self.global.operator.dir());
+        crate::operator::trim::stop(&self.global);
+        self.global.plugins.disable_all();
+        let message = crate::operator::restart::kick_message(&self.global).unwrap_or_else(|| {
+            soulshale_protocol::text::Component::translatable(
+                "multiplayer.disconnect.server_shutdown",
+                vec![],
+            )
+        });
+        let package = (may_keep && self.global.operator.restart.keeps_players())
+            .then(|| {
+                self.net
+                    .as_ref()
+                    .map(|n| n.network.hand_over(message.clone()))
+            })
+            .flatten();
+        if let Some(package) = &package {
+            log::info!(
+                "Handing {} players to the new server process",
+                package.players()
+            );
+        }
+        // Handed-over and kicked by the network alike; Bedrock players still get the message.
+        for player in self.global.players.snapshot() {
+            player.sink.kick(message.clone());
+        }
+        log::info!("Saving players");
+        log::info!("Saving worlds");
+        let level = &self.config.properties.level_name;
+        let mut unsaved = Vec::new();
+        match self.worlds {
+            Worlds::Sequential(mut worlds) => {
+                for world in worlds.iter_mut().flatten() {
+                    log::info!("Saving chunks for level '{level}'/{}", world.dimension());
+                    let global = &self.global;
+                    if panic::catch_unwind(AssertUnwindSafe(|| world.stop(global, true))).is_err() {
+                        unsaved.push(world.dimension().to_owned());
+                    }
+                }
+            }
+            Worlds::Parallel(threads) => {
+                for (index, thread) in threads.iter().enumerate() {
+                    let Some(thread) = thread else {
+                        continue;
+                    };
+                    let dimension = u16::try_from(index)
+                        .ok()
+                        .and_then(|i| self.global.dimensions.name(WorldId(i)))
+                        .unwrap_or("?");
+                    log::info!("Saving chunks for level '{level}'/{dimension}");
+                    let _ = thread.sender.send(WorldMsg::Stop { save: true });
+                }
+                for (index, thread) in threads.into_iter().enumerate() {
+                    if let Some(thread) = thread
+                        && thread.handle.join().is_err()
+                    {
+                        let name = u16::try_from(index)
+                            .ok()
+                            .and_then(|i| self.global.dimensions.name(WorldId(i)));
+                        unsaved.push(name.unwrap_or("?").to_owned());
+                    }
+                }
+            }
+        }
+        self.global.systems.save(&self.global.level.data);
+        self.global.level.save();
+        self.global.level.writer().flush();
+        self.io.shutdown();
+        if unsaved.is_empty() {
+            log::info!("All dimensions are saved");
+        } else {
+            log::error!("Not saved after a crash: {}", unsaved.join(", "));
+        }
+        if let Some(backup) = self.backup.take()
+            && !backup.is_finished()
+        {
+            log::info!("Waiting for the running backup to finish");
+            self.global.operator.backups.stop_upload();
+            let _ = backup.join();
+        }
+        if let Some(net) = self.net.take() {
+            net.shutdown();
+        }
+        self.compute.scheduler().shutdown();
+        if let Some(watchdog) = self.watchdog.take() {
+            watchdog.stop();
+        }
+        package
+    }
+}

@@ -472,32 +472,20 @@ fn pathfind_randomly_towards(t: &mut Tick<'_, '_>, target: BlockPos) {
 
 /// `BeePollinateGoal.findNearbyFlower`: the first reachable flower by Manhattan distance.
 fn find_nearby_flower(t: &mut Tick<'_, '_>) -> Option<BlockPos> {
+    // `findBlocksInBoxByManhattanDistance(blockPosition(), 5)`: Vanilla's order decides which
+    // of several reachable flowers the bee takes.
     let c = t.block_pos();
-    for d in 0..=15 {
-        for dy in -5_i32..=5 {
-            for dx in -5_i32..=5 {
-                let rest = d - dy.abs() - dx.abs();
-                if !(0..=5).contains(&rest) {
-                    continue;
-                }
-                for dz in if rest == 0 {
-                    vec![0]
-                } else {
-                    vec![-rest, rest]
-                } {
-                    let p = BlockPos::new(c.x + dx, c.y + dy, c.z + dz);
-                    if !attracts_bees(t.level.block(p)) {
-                        continue;
-                    }
-                    let path = nav::create_path_to(t, p, 1);
-                    if path.is_some_and(|p| p.reached) {
-                        return Some(p);
-                    }
-                }
-            }
+    let mut found = None;
+    crate::mob::brain::behavior::for_manhattan(c, 5, 5, |p| {
+        if attracts_bees(t.level.block(p))
+            && nav::create_path_to(t, p, 1).is_some_and(|p| p.reached)
+        {
+            found = Some(p);
+            return true;
         }
-    }
-    None
+        false
+    });
+    found
 }
 
 /// `BaseBeeGoal.canUse`: the bee's own check, then not angry (the wander goal has no anger

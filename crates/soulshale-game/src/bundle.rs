@@ -21,14 +21,6 @@ pub struct Fraction {
     den: i64,
 }
 
-fn gcd(a: i64, b: i64) -> i64 {
-    let (mut a, mut b) = (a.abs(), b.abs());
-    while b != 0 {
-        (a, b) = (b, a % b);
-    }
-    a.max(1)
-}
-
 impl Fraction {
     /// `ZERO`.
     pub const ZERO: Fraction = Fraction { num: 0, den: 1 };
@@ -37,28 +29,42 @@ impl Fraction {
 
     /// `getFraction(num, den)`.
     pub fn new(num: i64, den: i64) -> Fraction {
+        Fraction::reduced(i128::from(num), i128::from(den))
+    }
+
+    /// `num / den` reduced; a value whose reduced terms do not fit counts as a full bundle
+    /// (`ONE`), as such weights only come from many unusual stack sizes.
+    fn reduced(num: i128, den: i128) -> Fraction {
         let den = if den == 0 { 1 } else { den };
-        let g = gcd(num, den);
+        let (mut a, mut b) = (num.abs(), den.abs());
+        while b != 0 {
+            (a, b) = (b, a % b);
+        }
+        let g = a.max(1);
         let sign = if den < 0 { -1 } else { 1 };
-        Fraction {
-            num: sign * num / g,
-            den: sign * den / g,
+        match (i64::try_from(sign * num / g), i64::try_from(sign * den / g)) {
+            (Ok(num), Ok(den)) => Fraction { num, den },
+            _ => Fraction::ONE,
         }
     }
 
     fn add(self, o: Fraction) -> Fraction {
-        Fraction::new(
-            self.num.saturating_mul(o.den) + o.num.saturating_mul(self.den),
-            self.den.saturating_mul(o.den),
-        )
+        self.combine(o, 1)
     }
 
     fn sub(self, o: Fraction) -> Fraction {
-        self.add(Fraction::new(-o.num, o.den))
+        self.combine(o, -1)
+    }
+
+    /// `self + sign * o`.
+    fn combine(self, o: Fraction, sign: i128) -> Fraction {
+        let (num, den) = (i128::from(self.num), i128::from(self.den));
+        let (o_num, o_den) = (i128::from(o.num), i128::from(o.den));
+        Fraction::reduced(num * o_den + sign * o_num * den, den * o_den)
     }
 
     fn mul(self, n: i64) -> Fraction {
-        Fraction::new(self.num.saturating_mul(n), self.den)
+        Fraction::reduced(i128::from(self.num) * i128::from(n), i128::from(self.den))
     }
 
     /// `compareTo(ONE) >= 0`.
@@ -73,7 +79,8 @@ impl Fraction {
             return 0;
         }
         // (rest.num / rest.den) / (w.num / w.den), truncated towards zero.
-        let q = rest.num.saturating_mul(item_weight.den) / rest.den.saturating_mul(item_weight.num);
+        let q = i128::from(rest.num) * i128::from(item_weight.den)
+            / (i128::from(rest.den) * i128::from(item_weight.num));
         i32::try_from(q.max(0)).unwrap_or(i32::MAX)
     }
 }

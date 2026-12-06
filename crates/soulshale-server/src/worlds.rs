@@ -41,8 +41,21 @@ use crate::world_setup::WorldGen;
 const SCARCE_MAX_JOBS: usize = 16;
 
 /// The dimension key of the extra world `name`: `minecraft:<name in lower case>`. Names are
-/// folder names of letters, digits, `_`, `-` and `.`.
+/// folder names of letters, digits, `_`, `-` and `.`; a namespaced key of another namespace
+/// (a plugin's `WorldCreator` key, e.g. `iris:name`) is the key itself, a dimension of the
+/// default world ([`world_folder`]).
 pub(crate) fn dimension_key(name: &str) -> Result<String, String> {
+    if let Some((namespace, _)) = name.split_once(':') {
+        if namespace != "minecraft"
+            && soulshale_storage::valid_dimension_key(name)
+            && name == name.to_ascii_lowercase()
+        {
+            return Ok(name.to_owned());
+        }
+        return Err(format!(
+            "invalid world key {name:?}: a lower case namespaced key of another namespace than minecraft"
+        ));
+    }
     let valid = !name.is_empty()
         && name.len() <= 64
         && !name.starts_with('.')
@@ -70,6 +83,10 @@ pub(crate) struct WorldSpec {
     /// `None`: a random one.
     pub(crate) seed: Option<i64>,
     pub(crate) generate_structures: bool,
+    /// A data pack's dimension type for a new world; `None`: the environment's.
+    pub(crate) dimension_type: Option<String>,
+    /// The spawn of a new world (position, yaw) instead of the search; `None`: searched.
+    pub(crate) spawn: Option<([f64; 3], f32)>,
 }
 
 impl WorldSpec {
@@ -94,6 +111,12 @@ impl WorldSpec {
             generator: generator.to_owned(),
             seed: world.seed,
             generate_structures: world.structures,
+            dimension_type: (!world.dimension_type.is_empty())
+                .then(|| world.dimension_type.to_owned()),
+            // a position inside the world's limits, else searched
+            spawn: world.spawn.filter(|(pos, yaw)| {
+                yaw.is_finite() && pos.iter().all(|c| c.is_finite() && c.abs() < 3.0e7)
+            }),
         })
     }
 
@@ -106,7 +129,29 @@ impl WorldSpec {
             generator: world.generator.clone(),
             seed: crate::world_setup::parse_seed(&world.seed),
             generate_structures: world.generate_structures,
+            dimension_type: None,
+            spawn: None,
         })
+    }
+
+    /// The dimension type of a new world: the data pack's it names, else its environment's.
+    /// Fails for a type no loaded data pack has.
+    pub(crate) fn kind(&self, packs: Option<&LoadedPacks>) -> Result<&str, String> {
+        let Some(kind) = self.dimension_type.as_deref() else {
+            return Ok(self.environment.kind());
+        };
+        packs
+            .and_then(|p| p.registry("minecraft:dimension_type"))
+            .and_then(|r| r.get(kind))
+            .map(|_| kind)
+            .ok_or_else(|| format!("no data pack has the dimension type {kind}"))
+    }
+
+    /// The name of the world's type for logs: its dimension type, else its environment's name.
+    pub(crate) fn type_name(&self) -> &str {
+        self.dimension_type
+            .as_deref()
+            .unwrap_or(self.environment.name())
     }
 
     /// The generator JSON of the new world (`None`: the classic flat layers, only without
@@ -254,8 +299,13 @@ impl WorldFactory {
             .create(&info, DimensionId(index)),
             _ => self.storage.create(&info, DimensionId(index)),
         };
+        // Trims (#715) watch what the world writes while they work.
+        let (store, watch) = soulshale_storage::trim::WatchedStore::wrap(
+            store.map_err(|e| StartError::io(&info.dir, e))?,
+        );
+        global.operator.trim.register(id, watch);
         let slots = ChunkSlots {
-            store: store.map_err(|e| StartError::io(&info.dir, e))?,
+            store,
             // Records that fail to decode are copied aside before the chunk is generated
             // again and saved over them (#142).
             codec: match place.format {
@@ -456,6 +506,16 @@ impl WorldFolder {
     }
 }
 
+/// The folder of a world of a plugin's namespaced key (another namespace than `minecraft`,
+/// e.g. `iris:name`) in the default world `level_dir`: a dimension of it, where Paper keeps
+/// it and where the data pack dimension of that key loads at the next start; `None` for other
+/// keys.
+pub(crate) fn plugin_key_dir(level_dir: &Path, key: &str) -> Option<PathBuf> {
+    key.split_once(':')
+        .is_some_and(|(namespace, _)| namespace != "minecraft")
+        .then(|| soulshale_storage::dimension_dir(level_dir, key))
+}
+
 /// The folder of the extra world `name`: its own `<name>/` (Soulshale, Spigot, CraftBukkit),
 /// unless that holds no world and the default world `level_name` has a dimension folder of the
 /// world's key with saved world settings, which is where Paper 26 keeps the worlds it creates
@@ -466,6 +526,12 @@ pub(crate) fn world_folder(
     name: &str,
     key: &str,
 ) -> WorldFolder {
+    if let Some(path) = plugin_key_dir(&server_dir.join(level_name), key) {
+        return WorldFolder {
+            path,
+            in_default: true,
+        };
+    }
     let own = server_dir.join(name);
     let settings = |dir: &Path| {
         soulshale_storage::saved_data_path(dir, crate::world_setup::WORLD_GEN_SETTINGS).is_file()

@@ -431,3 +431,42 @@ impl PoolAliasLookup {
             .map_or(pool, |(_, target)| *target)
     }
 }
+
+/// The templates (qualified) that the (legacy) single elements of every registry pool name,
+/// also inside list elements, sorted and each once.
+pub(crate) fn pool_templates(packs: &soulshale_datapack::LoadedPacks) -> Vec<String> {
+    fn collect(json: &Value, out: &mut Vec<String>) {
+        match json {
+            Value::Object(object) => {
+                let single = object
+                    .get("element_type")
+                    .and_then(Value::as_str)
+                    .is_some_and(|t| t.ends_with("single_pool_element"));
+                if single && let Some(location) = object.get("location").and_then(Value::as_str) {
+                    out.push(qualify(location));
+                }
+                for value in object.values() {
+                    collect(value, out);
+                }
+            }
+            Value::Array(values) => {
+                for value in values {
+                    collect(value, out);
+                }
+            }
+            _ => {}
+        }
+    }
+    let mut out = Vec::new();
+    for entry in packs
+        .registry(TEMPLATE_POOL_REGISTRY)
+        .map_or(&[][..], |r| r.entries())
+    {
+        if let Ok(json) = serde_json::from_str::<Value>(entry.json.get()) {
+            collect(&json, &mut out);
+        }
+    }
+    out.sort_unstable();
+    out.dedup();
+    out
+}

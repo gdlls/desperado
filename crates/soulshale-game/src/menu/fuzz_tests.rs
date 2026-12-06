@@ -39,6 +39,7 @@ const WHO: Opener = Opener {
     spectator: false,
     infinite: false,
     disconnected: false,
+    vanished: false,
 };
 
 fn weight(s: &Scenario, id: u16) -> i64 {

@@ -24,8 +24,43 @@ network::listen(true, packet_state::PLAY, id).handle(|packet| {
   packets of the Minecraft version the plugin is built for.
 
 `network::send` sends a packet to a player, `network::receive` handles one as if the player had
-sent it; `Player::plugin_message` sends on a plugin channel (`load.channel("ns:name")` registers
-one players may send on).
+sent it.
+
+## Plugin channels
+
+Mods talk to server plugins over plugin channels (custom payloads):
+
+```rust
+load.channel("mymod:request")?;                         // in load: players may send on it
+load.on::<event::PlayerPluginMessage>().handle(|_, _ctx, e| {
+    let reply = handle(e.channel(), e.data());
+    Player::new(e.player()).plugin_message("mymod:reply", &reply)
+})?;
+load.on::<event::PlayerJoin>().handle(|_, _ctx, e| {
+    // Mod loaders such as Fabric send on a channel only once the server announced it.
+    Player::new(e.player()).announce_channels(&["mymod:request"])
+})?;
+```
+
+Messages go both ways in the play state; a configuration-state exchange uses the packet
+listeners and `raw::network::send_connection`, `hold_configuration` and
+`release_configuration`.
+
+## Services off the tick
+
+A plugin may run its own servers next to the game: a UDP socket for voice, an HTTP server for a
+web page. Start their threads in `enable` and stop them in `disable`. From those threads:
+
+- `Player::positions()` and `Player::position()` read where players are (world, position, eye,
+  rotation, alive, spectator) without waiting for any world: what each world published at the
+  end of its last tick. Cheap enough to call per received packet; prefer one `positions()` per
+  batch of work.
+- `Player::has_permission`, `Player::name`, `Player::info`, `Player::client` (its address),
+  `Player::plugin_message` and the other `Player` calls work from any thread.
+- Changing game state goes through a task on its owner (see [Scheduler](plugins-scheduler.md)).
+
+Players reach such a service on its own port: document that it must be opened (and published
+in Docker, e.g. `-p 24454:24454/udp`).
 
 ## Anti-cheat checks
 

@@ -18,6 +18,13 @@ impl ServerWorld {
         spawn
     }
 
+    /// [`ServerWorld::search_initial_spawn`] of the Nether or End before its first tick: the
+    /// dimension type's ceiling (`hasCeiling`) decides where a column's search starts.
+    pub(crate) fn search_dimension_spawn(&mut self, has_ceiling: bool) -> soulshale_base::BlockPos {
+        self.level.spawner_env.env.has_ceiling = has_ceiling;
+        self.search_initial_spawn(None)
+    }
+
     /// The search of [`ServerWorld::search_initial_spawn`].
     fn spiral_spawn_search(&mut self, flat_height: Option<i32>) -> soulshale_base::BlockPos {
         let level = &mut self.level;

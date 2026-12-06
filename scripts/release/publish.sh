@@ -91,8 +91,8 @@ gh run watch -R "$REPO" "$run" --interval 60 --exit-status >/dev/null \
 name="soulshale-${VERSION}-mc${MC}"
 assets="$(gh release view "$TAG" -R "$REPO" --json assets -q '.assets[].name')"
 for f in "$name-linux-x86_64" "$name-windows-x86_64.exe" "$name-macos-aarch64" \
-    "$name-linux-x86_64.tar.gz" "$name-linux-aarch64.tar.gz" "$name-windows-x86_64.zip" \
-    "$name-macos-aarch64.tar.gz" "$name-macos-x86_64.tar.gz" "$name-all-platforms.zip" \
+    "$name-linux-x86_64.tar.xz" "$name-linux-aarch64.tar.xz" "$name-windows-x86_64.zip" \
+    "$name-macos-aarch64.tar.xz" "$name-macos-x86_64.tar.xz" "$name-all-platforms.zip" \
     SHA256SUMS; do
     grep -qx "$f" <<<"$assets" || fail "release $TAG lacks $f"
 done
@@ -110,6 +110,8 @@ if [[ "$old" == "$VERSION" ]]; then
 else
     old_esc="${old//./\\.}"
     sed -i "s/${old_esc}/${VERSION}/g" "$page"
+    # The Linux and macOS archives are .tar.xz (#677); the website may still link .tar.gz.
+    sed -i -E "s/(soulshale-${VERSION//./\\.}-mc[0-9.]+-(linux|macos)-[a-z0-9_]+)\.tar\.gz/\1.tar.xz/g" "$page"
     grep -q "$old" "$page" && fail "website still names $old after the switch"
     git -C "$tmp/site" commit -q -am "Switch the download page to the Soulshale $VERSION release" \
         -m "Download links, structured data and heading now point to the $TAG GitHub release."

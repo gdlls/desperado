@@ -33,7 +33,7 @@ fn ours(p: u32) -> bool {
     (prop::SPAWN_REASON..=prop::HOOK_MAX_LURE_TIME).contains(&p)
 }
 
-fn value(tag: u32) -> Value {
+pub(super) fn value(tag: u32) -> Value {
     Value {
         tag,
         i: 0,
@@ -49,21 +49,21 @@ fn value(tag: u32) -> Value {
     }
 }
 
-fn int(i: i64) -> Value {
+pub(super) fn int(i: i64) -> Value {
     Value {
         i,
         ..value(value_tag::INT)
     }
 }
 
-fn flag(on: bool) -> Value {
+pub(super) fn flag(on: bool) -> Value {
     Value {
         i: i64::from(on),
         ..value(value_tag::BOOL)
     }
 }
 
-fn float(f: f64) -> Value {
+pub(super) fn float(f: f64) -> Value {
     Value {
         f,
         ..value(value_tag::FLOAT)
@@ -81,7 +81,7 @@ fn vec3(v: GameVec3) -> Value {
     }
 }
 
-fn block(p: BlockPos) -> Value {
+pub(super) fn block(p: BlockPos) -> Value {
     vec3(GameVec3::new(
         f64::from(p.x),
         f64::from(p.y),
@@ -89,7 +89,7 @@ fn block(p: BlockPos) -> Value {
     ))
 }
 
-fn uuid(u: u128) -> Value {
+pub(super) fn uuid(u: u128) -> Value {
     Value {
         uuid: Uuid::from_u128(u),
         ..value(value_tag::UUID)
@@ -97,7 +97,7 @@ fn uuid(u: u128) -> Value {
 }
 
 /// The UUID of an entity of the world, nil for none.
-fn uuid_of(ents: &Entities, id: Option<EntityId>) -> Value {
+pub(super) fn uuid_of(ents: &Entities, id: Option<EntityId>) -> Value {
     uuid(id.and_then(|i| ents.store.get(i)).map_or(0, |e| e.uuid()))
 }
 
@@ -107,7 +107,7 @@ pub(super) fn world_uuid(dimension: &str) -> u128 {
 }
 
 /// A whole number a property takes (a bool, an int or a whole float within `i32`).
-fn whole(v: &Value) -> Result<i32> {
+pub(super) fn whole(v: &Value) -> Result<i32> {
     let n = match v.tag {
         value_tag::BOOL | value_tag::INT => v.i,
         value_tag::FLOAT if v.f.fract() == 0.0 && v.f.abs() <= f64::from(i32::MAX) => {
@@ -120,7 +120,7 @@ fn whole(v: &Value) -> Result<i32> {
     i32::try_from(n).map_err(|_| status::INVALID_ARGUMENT)
 }
 
-fn boolean(v: &Value) -> Result<bool> {
+pub(super) fn boolean(v: &Value) -> Result<bool> {
     match whole(v)? {
         0 => Ok(false),
         1 => Ok(true),
@@ -147,7 +147,7 @@ fn number(v: &Value) -> Result<f64> {
 }
 
 /// The block a [`value_tag::VEC3`] names, `None` for [`value_tag::NONE`].
-fn block_of(v: &Value) -> Result<Option<BlockPos>> {
+pub(super) fn block_of(v: &Value) -> Result<Option<BlockPos>> {
     match v.tag {
         value_tag::NONE => Ok(None),
         value_tag::VEC3
@@ -515,6 +515,21 @@ fn write_kind(ents: &mut Entities, id: EntityId, p: u32, v: &Value) -> Result<()
             let to = block_of(v)?;
             let m = ents.mob_mut(id).ok_or(status::INVALID_ARGUMENT)?;
             m.boss.dragon_mut().ok_or(status::INVALID_ARGUMENT)?.podium = to;
+        }
+        prop::LIGHTNING_CAUSE => {
+            // Settable since 2.12: a player of the world or nil.
+            if v.tag != value_tag::UUID {
+                return Err(status::INVALID_ARGUMENT);
+            }
+            let cause = if v.uuid.is_nil() {
+                None
+            } else {
+                Some(
+                    ents.player_by_uuid(v.uuid.to_u128())
+                        .ok_or(status::INVALID_ARGUMENT)?,
+                )
+            };
+            ents.bolt_mut(id).ok_or(status::INVALID_ARGUMENT)?.cause = cause;
         }
         _ => return Err(status::INVALID_ARGUMENT),
     }

@@ -43,6 +43,7 @@ impl v2::WorldsGlobal for FakeServer {
             folder: Str::new("world"),
             min_y: -64,
             height: 384,
+            dimension_type: Str::new("minecraft:overworld"),
         });
         Ok(())
     }
@@ -195,6 +196,15 @@ impl v2::BlocksGlobal for FakeServer {
 }
 
 impl v2::BlocksRead for FakeWorld {
+    fn prop(
+        &self,
+        _: soulshale_abi::v2::WorldHandle,
+        _: soulshale_abi::v2::BlockPos,
+        _: u32,
+    ) -> v2::Result<soulshale_abi::v2::Value> {
+        Err(v2::Error::unsupported())
+    }
+
     fn get(&self, _: WorldHandle, pos: BlockPos) -> Result<BlockState> {
         let log = BlockId::by_name("minecraft:oak_log").map(|b| u32::from(b.default_state().0));
         match log {
@@ -273,6 +283,24 @@ impl v2::BlocksWrite for FakeWorld {
 }
 
 impl v2::WorldsRead for FakeWorld {
+    fn prop(
+        &self,
+        _: soulshale_abi::v2::WorldHandle,
+        _: u32,
+    ) -> v2::Result<soulshale_abi::v2::Value> {
+        Err(v2::Error::unsupported())
+    }
+
+    fn plugin_data(
+        &self,
+        _: soulshale_abi::v2::WorldHandle,
+        _: u32,
+        _: i32,
+        _: i32,
+    ) -> v2::Result<Vec<u8>> {
+        Err(v2::Error::unsupported())
+    }
+
     fn game_time(&self, _: WorldHandle) -> Result<i64> {
         Ok(0)
     }

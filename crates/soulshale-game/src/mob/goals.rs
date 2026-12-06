@@ -11,7 +11,6 @@
 
 use soulshale_base::random::RandomSource;
 use soulshale_base::{Aabb, BlockPos, Vec3};
-use soulshale_config::GameMode;
 use soulshale_world::entity::EntityId;
 
 use super::kinds::Kind;
@@ -797,8 +796,7 @@ pub(crate) fn can_attack(t: &Tick<'_, '_>, target: EntityId) -> bool {
         if t.env.difficulty == Difficulty::Peaceful {
             return false;
         }
-        return !p.survival.is_dead_or_dying()
-            && matches!(p.game_mode, GameMode::Survival | GameMode::Adventure);
+        return !p.survival.is_dead_or_dying() && !p.unseen_or_creative();
     }
     t.ents
         .mob(target)
@@ -816,7 +814,7 @@ pub(crate) fn test_player(
     let Some(p) = t.ents.player(target) else {
         return false;
     };
-    if p.survival.is_dead_or_dying() || p.game_mode == GameMode::Spectator {
+    if p.survival.is_dead_or_dying() || p.unseen() {
         return false;
     }
     if combat && !can_attack(t, target) {
@@ -907,7 +905,7 @@ pub(crate) fn tempting_player(t: &mut Tick<'_, '_>, items: TemptItems) -> Option
         let Some(pd) = t.ents.player(id) else {
             continue;
         };
-        if pd.survival.is_dead_or_dying() || pd.game_mode == GameMode::Spectator {
+        if pd.survival.is_dead_or_dying() || pd.unseen() {
             continue;
         }
         let holds = [
@@ -990,7 +988,7 @@ pub(super) fn attack_bounding_box(t: &Tick<'_, '_>) -> Aabb {
 fn is_creative_or_spectator(t: &Tick<'_, '_>, id: EntityId) -> bool {
     t.ents
         .player(id)
-        .is_some_and(|p| matches!(p.game_mode, GameMode::Creative | GameMode::Spectator))
+        .is_some_and(crate::player::PlayerData::unseen_or_creative)
 }
 
 /// `getWalkTargetValue(pos)`.
@@ -1050,7 +1048,7 @@ pub(crate) fn set_target_why(t: &mut Tick<'_, '_>, target: Option<EntityId>, rea
 }
 
 /// `EnderMan.setTarget`: a target makes it creepy and faster (+0.15) and remembers the time;
-/// none takes both back.
+/// none takes both back and clears `DATA_STARED_AT`.
 pub(crate) fn enderman_set_target(t: &mut Tick<'_, '_>, target: Option<EntityId>) {
     let tick = t.mob_ref().tick_count;
     let m = t.mob();
@@ -1064,6 +1062,9 @@ pub(crate) fn enderman_set_target(t: &mut Tick<'_, '_>, target: Option<EntityId>
         _ => {}
     }
     kinds::set_creepy(t, target.is_some());
+    if target.is_none() {
+        kinds::set_stared_at(t, false);
+    }
 }
 
 /// The plugins' target event (`soulshale_abi::event::ENTITY_TARGET`) of the mob `id` about

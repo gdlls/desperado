@@ -17,8 +17,9 @@ use soulshale_game::survival::rules::Difficulty;
 use soulshale_world::entity::{EntityId, NetworkIds, Rotation};
 use std::sync::Mutex;
 
-/// A scenario entity besides players like `ScenarioEntities.mob` makes it: a minecart, or a
-/// mob created with its seed, `finalizeSpawn` with the level random, made a baby if asked.
+/// A scenario entity besides players like `ScenarioEntities.mob` makes it: a minecart, a leash
+/// knot, or a mob created with its seed, `finalizeSpawn` with the level random, made a baby if
+/// asked.
 pub(crate) fn spawn_mob(
     level: &mut Level,
     network_ids: &NetworkIds,
@@ -46,6 +47,16 @@ pub(crate) fn spawn_mob(
             e.set_velocity(Vec3::new(m[0], m[1], m[2]));
         }
         return Ok(id);
+    }
+    if EntityTypeId::by_name(&spec.kind) == Some(soulshale_data::entity::ids::LEASH_KNOT) {
+        let pos = BlockPos::containing(spec.pos[0], spec.pos[1], spec.pos[2]);
+        let knot = soulshale_game::mob::tame::new_knot(
+            &mut level.entities,
+            network_ids,
+            pos,
+            spec.uuid(index),
+        );
+        return Ok(knot);
     }
     let kind = EntityTypeId::by_name(&spec.kind)
         .and_then(Kind::of)

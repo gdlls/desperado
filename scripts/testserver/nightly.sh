@@ -97,6 +97,12 @@ step light-sweep 20 cargo xtask light sweep --seed "$(($(date -u +%s) / 86400 + 
 step roundtrip 30 cargo xtask roundtrip --jobs 2
 [ -f target/roundtrip/summary.md ] && cp target/roundtrip/summary.md "$out/roundtrip.md"
 
+# What server owners do to their folder (#713): files deleted, damaged or read-only, kill -9,
+# two servers, switched settings, worlds copied from and to Vanilla and Paper; new findings
+# (not in xtask/robustness/known.txt) fail the step. Two scenarios at a time.
+step robustness 30 cargo xtask robustness --jobs 2
+[ -f target/robustness/summary.md ] && cp target/robustness/summary.md "$out/robustness.md"
+
 # Session replays (#152, #257) are no nightly step: the replay worker (#392,
 # replay-worker.sh) replays the recordings outside the nightly window. As a step one long
 # recording overran its 50 minutes, was killed and left no time for the steps below (#415).

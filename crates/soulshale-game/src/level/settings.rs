@@ -24,6 +24,83 @@ pub struct ExploitSettings {
     pub gravity_block_duplication: bool,
 }
 
+/// Limits of what players write into books and signs (`writing`); 0 keeps Vanilla's limits.
+/// Switches of the structure searches in the tick (`performance.structure-searches`). The
+/// default is Vanilla.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct StructureSearchSettings {
+    /// Exploration maps search their structure; `false`: as if none were found.
+    pub treasure_maps: bool,
+    /// Cartographer maps may lead to structures other maps lead to.
+    pub trade_maps_find_discovered: bool,
+    /// Loot table maps may lead to discovered structures; `None`: as the table says.
+    pub loot_maps_find_discovered: Option<bool>,
+    /// Fed dolphins search treasure.
+    pub dolphin_treasure: bool,
+}
+
+impl Default for StructureSearchSettings {
+    fn default() -> Self {
+        StructureSearchSettings {
+            treasure_maps: true,
+            trade_maps_find_discovered: false,
+            loot_maps_find_discovered: None,
+            dolphin_treasure: true,
+        }
+    }
+}
+
+impl StructureSearchSettings {
+    /// Whether an exploration map skips structures other maps lead to: `table` is the map
+    /// function's `skip_existing_chunks`, `trade` tells a cartographer's offer.
+    pub fn skip_known(&self, table: bool, trade: bool) -> bool {
+        if trade {
+            table && !self.trade_maps_find_discovered
+        } else {
+            self.loot_maps_find_discovered.map_or(table, |find| !find)
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct WritingSettings {
+    /// Most UTF-8 bytes of one saved book page.
+    pub book_page_max_bytes: usize,
+    /// Most UTF-8 bytes of all pages of a saved or signed book.
+    pub book_max_bytes: usize,
+    /// Most characters (UTF-16 units) of a sign line.
+    pub sign_line_max_length: usize,
+}
+
+impl WritingSettings {
+    /// Whether these pages stay within the book limits.
+    pub fn book_fits(&self, pages: &[String]) -> bool {
+        let page_ok =
+            |p: &String| self.book_page_max_bytes == 0 || p.len() <= self.book_page_max_bytes;
+        let total = pages
+            .iter()
+            .map(String::len)
+            .fold(0usize, usize::saturating_add);
+        pages.iter().all(page_ok) && (self.book_max_bytes == 0 || total <= self.book_max_bytes)
+    }
+
+    /// `line` cut to the sign line limit.
+    pub fn cut_sign_line(&self, line: &mut String) {
+        if self.sign_line_max_length == 0 || line.len() <= self.sign_line_max_length {
+            return;
+        }
+        let mut units = 0usize;
+        let end = line
+            .char_indices()
+            .find(|(_, c)| {
+                units = units.saturating_add(c.len_utf16());
+                units > self.sign_line_max_length
+            })
+            .map_or(line.len(), |(i, _)| i);
+        line.truncate(end);
+    }
+}
+
 impl Default for ExploitSettings {
     fn default() -> Self {
         ExploitSettings {
@@ -99,6 +176,12 @@ pub struct LevelSettings {
     pub portal_dimension: bool,
     /// Exploit switches (D1).
     pub exploits: ExploitSettings,
+    /// What the world hides of the items other players see (`anticheat.obfuscation.items`).
+    pub item_obfuscation: crate::item_obfuscation::ItemObfuscation,
+    /// Book and sign limits.
+    pub writing: WritingSettings,
+    /// Switches of the structure searches in the tick.
+    pub structure_searches: StructureSearchSettings,
     /// Ticks a hopper waits after moving an item (`HopperBlockEntity.MOVE_ITEM_SPEED`, 8).
     pub hopper_transfer_cooldown: i32,
     /// Ticks a hopper waits after finding nothing to move (Vanilla 1: every tick).
@@ -140,6 +223,40 @@ pub struct LevelSettings {
     pub dimension: String,
     /// Spawn protection of this world (set by the server every tick).
     pub spawn_protection: SpawnProtection,
+    /// Paper's void damage settings of this world (plugins change them).
+    pub void_damage: VoidDamage,
+}
+
+/// Paper's void damage of a world (`isVoidDamageEnabled`, `getVoidDamageAmount`,
+/// `getVoidDamageMinBuildHeightOffset`): the default is Vanilla's (4 damage per tick from 64
+/// blocks below the lowest block).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct VoidDamage {
+    /// Whether living entities below the world take damage.
+    pub enabled: bool,
+    /// The damage per tick.
+    pub amount: f32,
+    /// Where it starts, relative to the world's lowest block.
+    pub offset: f64,
+}
+
+impl Default for VoidDamage {
+    fn default() -> Self {
+        VoidDamage {
+            enabled: true,
+            amount: 4.0,
+            offset: -64.0,
+        }
+    }
+}
+
+impl VoidDamage {
+    /// The damage a living entity at height `y` takes in a world whose lowest block is
+    /// `min_y`, `None` above the threshold (`LivingEntity.onBelowWorld` from
+    /// `Entity.checkBelowWorld`).
+    pub fn damage_at(&self, y: f64, min_y: i32) -> Option<f32> {
+        (self.enabled && y < f64::from(min_y) + self.offset).then_some(self.amount)
+    }
 }
 
 /// `isUnderSpawnProtection` of a world: the square around the world spawn that players other
@@ -198,6 +315,9 @@ impl Default for LevelSettings {
             cloud_height: Some(192.33),
             portal_dimension: true,
             exploits: ExploitSettings::default(),
+            item_obfuscation: crate::item_obfuscation::ItemObfuscation::default(),
+            writing: WritingSettings::default(),
+            structure_searches: StructureSearchSettings::default(),
             hopper_transfer_cooldown: 8,
             hopper_check_cooldown: 1,
             xp_merge_radius: 0.5,
@@ -210,6 +330,7 @@ impl Default for LevelSettings {
             universal_anger: false,
             projectiles_can_break_blocks: true,
             spawn_protection: SpawnProtection::default(),
+            void_damage: VoidDamage::default(),
             block_explosion_drop_decay: true,
             mob_explosion_drop_decay: true,
             players_sleeping_percentage: 100,

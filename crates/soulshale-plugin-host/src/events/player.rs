@@ -11,6 +11,66 @@ use crate::PluginHost;
 use crate::v2::events::convert::Conv;
 
 impl PluginHost {
+    /// A voice chat event of the built-in voice chat (`VOICE_CONNECTED`, `VOICE_DISCONNECTED`,
+    /// `VOICE_SPEAK`, ABI 2 kinds of ABI 2 only): whether a handler cancelled it (only
+    /// `VOICE_SPEAK` may be). Runs on the calling voice thread, on no owner; no plugin
+    /// listening costs one mask check.
+    pub fn voice_event(&self, kind: u32, player: u128, whispering: bool) -> bool {
+        let slot = kinds::host_kind(kind);
+        if !matches!(
+            slot,
+            kinds::VOICE_CONNECTED | kinds::VOICE_DISCONNECTED | kinds::VOICE_SPEAK
+        ) || !self.inner.events.wants(slot)
+        {
+            return false;
+        }
+        let cancelled = self.inner.fire_kind(
+            slot,
+            None,
+            false,
+            &mut Both(
+                |_: &mut bool, _: bus::Handlers<'_>| {},
+                |c: &mut bool, _: &mut Conv, h: bus::Handlers<'_>| {
+                    record!(
+                        h,
+                        c,
+                        kind,
+                        e2::VoiceEvent {
+                            player: abi::v2::Uuid::from_u128(player),
+                            whispering: u32::from(whispering),
+                        }
+                    );
+                },
+            ),
+        );
+        cancelled && slot == kinds::VOICE_SPEAK
+    }
+
+    /// A player who authenticated is about to log in, before the server's checks
+    /// (`PLAYER_PRE_LOGIN`, Bukkit's `AsyncPlayerPreLoginEvent`). Runs on the calling login
+    /// thread; handlers may block. `None` when no plugin listens.
+    pub fn player_pre_login(
+        &self,
+        player: u128,
+        name: &str,
+        address: &str,
+    ) -> Option<LoginOutcome> {
+        let mut event = crate::GameEvent {
+            kind: abi::host_slot::PLAYER_PRE_LOGIN,
+            player,
+            key: name,
+            text: address,
+            ..crate::GameEvent::default()
+        };
+        if !self.game_event(None, &mut event) {
+            return None;
+        }
+        Some(LoginOutcome {
+            refused: event.cancelled,
+            message: event.text_out,
+        })
+    }
+
     /// A player logs in after the server's checks: `reason` is one of
     /// [`abi::login_reason`], `message` the refusal as JSON (empty when allowed). Runs on the
     /// global owner. `None` when no plugin listens.
@@ -319,6 +379,8 @@ impl PluginHost {
         let pos = block_pos(block.map_or([0; 3], |b| b.pos));
         let face = block.map_or(0, |b| b.face);
         let state = block.map_or("", |b| b.state);
+        let cursor = block.and_then(|b| b.cursor);
+        let [cx, cy, cz] = cursor.unwrap_or([0.0; 3]);
         !self.inner.fire_kind(
             kind,
             access,
@@ -360,6 +422,12 @@ impl PluginHost {
                             pos,
                             face,
                             state: conv.state(state),
+                            cursor: soulshale_abi::v2::Vec3 {
+                                x: cx,
+                                y: cy,
+                                z: cz
+                            },
+                            has_cursor: u32::from(cursor.is_some())
                         }
                     );
                 },

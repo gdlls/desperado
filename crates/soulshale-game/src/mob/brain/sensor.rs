@@ -7,7 +7,6 @@
 )]
 
 use soulshale_base::Aabb;
-use soulshale_config::GameMode;
 use soulshale_world::entity::EntityId;
 
 use super::{MemValue, MemoryType, Tick, Visible, brain, brain_ref, sensing};
@@ -230,11 +229,7 @@ fn nearest_players(t: &mut Tick<'_, '_>) {
     let mut players: Vec<(f64, EntityId)> = found
         .iter()
         .copied()
-        .filter(|&id| {
-            t.ents
-                .player(id)
-                .is_some_and(|pd| pd.game_mode != GameMode::Spectator)
-        })
+        .filter(|&id| t.ents.player(id).is_some_and(|pd| !pd.unseen()))
         .filter_map(|id| {
             let d = t.ents.store.get(id)?.pos().distance_to_sqr(p);
             (d < r * r).then_some((d, id))
@@ -396,7 +391,7 @@ fn tempting(t: &mut Tick<'_, '_>, tag: Option<&'static str>) {
         let Some(pd) = t.ents.player(id) else {
             continue;
         };
-        if pd.game_mode == GameMode::Spectator || pd.survival.is_dead_or_dying() {
+        if pd.unseen() || pd.survival.is_dead_or_dying() {
             continue;
         }
         let holds = [EquipmentSlot::MainHand, EquipmentSlot::OffHand]

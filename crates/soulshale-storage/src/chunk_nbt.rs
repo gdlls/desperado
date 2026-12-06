@@ -122,7 +122,7 @@ fn mutf8_name(bytes: &[u8]) -> soulshale_nbt::Result<Cow<'_, str>> {
 
 /// A block entity from its compound payload; `None` without a position.
 fn block_entity(raw: &[u8]) -> soulshale_nbt::Result<Option<BlockEntityData>> {
-    let mut budget = Budget::file();
+    let mut budget = Budget::record(raw.len());
     let mut c = Cursor::new(raw, &mut budget);
     let (mut x, mut y, mut z, mut kind) = (None, None, None, None);
     c.enter_compound()?;
@@ -149,6 +149,20 @@ fn block_entity(raw: &[u8]) -> soulshale_nbt::Result<Option<BlockEntityData>> {
         kind,
         nbt: nbt.into(),
     }))
+}
+
+/// `BlockEntity.getPosFromTag`: a stored block entity outside its chunk is moved into it (same
+/// position within its chunk), so a chunk never places one in a neighbour.
+pub(crate) fn in_chunk(chunk: ChunkPos, pos: BlockPos) -> BlockPos {
+    if pos.x >> 4 == chunk.x && pos.z >> 4 == chunk.z {
+        return pos;
+    }
+    log::warn!("Block entity at {pos:?} found in the wrong chunk {chunk:?}, moved into it");
+    BlockPos::new(
+        chunk.x * 16 + (pos.x & 15),
+        pos.y,
+        chunk.z * 16 + (pos.z & 15),
+    )
 }
 
 fn invalid(message: impl Into<String>) -> io::Error {
@@ -201,17 +215,18 @@ impl Codec {
     /// A chunk of an older data version is read as a tree once, upgraded by the data fixers
     /// and decoded again; it is saved in the current version.
     pub fn read_bytes(&self, pos: ChunkPos, nbt: &[u8]) -> io::Result<ProtoChunk> {
-        let mut budget = Budget::file();
+        let mut budget = Budget::record(nbt.len());
         let mut cursor = Cursor::new(nbt, &mut budget);
         let error = match self.stream(pos, &mut cursor, true) {
             Ok(chunk) => return Ok(chunk),
             Err(ReadError::Old) => {
-                let mut root = soulshale_nbt::read::read_named(&mut &nbt[..], &mut Budget::file())
-                    .map_err(|e| invalid(format!("chunk {pos:?}: NBT: {e:?}")))?;
+                let mut root =
+                    soulshale_nbt::read::read_named(&mut &nbt[..], &mut Budget::record(nbt.len()))
+                        .map_err(|e| invalid(format!("chunk {pos:?}: NBT: {e:?}")))?;
                 crate::datafix::upgrade_chunk(&mut root, &self.info.dimension);
                 let mut upgraded = Vec::with_capacity(nbt.len());
                 soulshale_nbt::write::write_named("", &root, &mut upgraded).map_err(nbt_err)?;
-                let mut budget = Budget::file();
+                let mut budget = Budget::record(upgraded.len());
                 let mut cursor = Cursor::new(&upgraded, &mut budget);
                 match self.stream(pos, &mut cursor, false) {
                     Ok(chunk) => return Ok(chunk),
@@ -336,8 +351,9 @@ impl Codec {
                     for _ in 0..n {
                         let raw = c.skip(element)?;
                         if element == TagType::Compound
-                            && let Some(entity) = block_entity(raw)?
+                            && let Some(mut entity) = block_entity(raw)?
                         {
+                            entity.pos = in_chunk(pos, entity.pos);
                             block_entities.push(entity);
                         }
                     }
@@ -642,8 +658,11 @@ impl Codec {
     pub fn write(&self, chunk: &ProtoChunk) -> io::Result<Compound> {
         let mut root = match &chunk.extra {
             Some(bytes) => {
-                match soulshale_nbt::read::read_network(&mut &bytes[..], &mut Budget::file())
-                    .map_err(nbt_err)?
+                match soulshale_nbt::read::read_network(
+                    &mut &bytes[..],
+                    &mut Budget::record(bytes.len()),
+                )
+                .map_err(nbt_err)?
                 {
                     Some(Tag::Compound(c)) => c,
                     _ => Compound::new(),
@@ -744,9 +763,11 @@ impl Codec {
         let mut entities = Vec::with_capacity(chunk.block_entities.len());
         let full = chunk.status == ChunkStatus::Full;
         for entity in &chunk.block_entities {
-            if let Some(mut tag) =
-                soulshale_nbt::read::read_network(&mut &entity.nbt[..], &mut Budget::file())
-                    .map_err(nbt_err)?
+            if let Some(mut tag) = soulshale_nbt::read::read_network(
+                &mut &entity.nbt[..],
+                &mut Budget::record(entity.nbt.len()),
+            )
+            .map_err(nbt_err)?
             {
                 if full {
                     mark_for_saving(&mut tag);
@@ -890,7 +911,8 @@ fn mark_for_saving(tag: &mut Tag) {
 /// A full chunk's block entity (binary network NBT) as an Anvil record stores it; `None` if
 /// it is stored unchanged.
 pub(crate) fn marked_for_saving(nbt: &[u8]) -> Option<Vec<u8>> {
-    let mut tag = soulshale_nbt::read::read_network(&mut &nbt[..], &mut Budget::file()).ok()??;
+    let mut tag =
+        soulshale_nbt::read::read_network(&mut &nbt[..], &mut Budget::record(nbt.len())).ok()??;
     if matches!(&tag, Tag::Compound(c) if c.get("keepPacked").is_some()) {
         return None;
     }
@@ -1076,8 +1098,9 @@ pub fn read_entities(pos: ChunkPos, root: &Compound) -> io::Result<Vec<Arc<[u8]>
 pub fn write_entities(pos: ChunkPos, entities: &[Arc<[u8]>]) -> io::Result<Compound> {
     let mut list = Vec::with_capacity(entities.len());
     for entity in entities {
-        if let Some(tag) = soulshale_nbt::read::read_network(&mut &entity[..], &mut Budget::file())
-            .map_err(nbt_err)?
+        if let Some(tag) =
+            soulshale_nbt::read::read_network(&mut &entity[..], &mut Budget::record(entity.len()))
+                .map_err(nbt_err)?
         {
             list.push(tag);
         }
@@ -1111,7 +1134,7 @@ pub fn write_poi(pos: ChunkPos, poi: &[u8]) -> io::Result<Compound> {
     let mut root = if poi.is_empty() {
         Compound::new()
     } else {
-        match soulshale_nbt::read::read_network(&mut &poi[..], &mut Budget::file())
+        match soulshale_nbt::read::read_network(&mut &poi[..], &mut Budget::record(poi.len()))
             .map_err(nbt_err)?
         {
             Some(Tag::Compound(c)) => c,

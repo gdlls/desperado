@@ -1,10 +1,15 @@
-//! `/soulshale profile`: a phase profiler that runs only while a profile is taken (#250).
+//! `/soulshale profile` and `/soulshale lag`: a phase profiler that runs only while a
+//! measurement is taken (#250, #665).
 //!
-//! Without a profile a world tick pays one relaxed atomic load and a branch per phase. While
-//! one runs, each world times its tick phases and every ticked entity (by type and chunk)
-//! into its own [`WorldProfile`]: nothing on the hot path is shared between worlds. At the
-//! end the server takes the worlds' profiles between their ticks, writes a text report under
-//! the server folder and sends a summary to whoever started the profile.
+//! Without a measurement a world tick pays one relaxed atomic load and a branch per phase.
+//! While one runs, each world times its tick phases, every ticked entity, block entity,
+//! scheduled tick and block event (by kind and chunk) into its own [`WorldProfile`]: nothing on
+//! the hot path is shared between worlds. The plugin host times each plugin's calls. At the end
+//! the server takes the worlds' profiles between their ticks; a profile writes a text report
+//! under the server folder and sends a summary, a lag measurement keeps its ranked
+//! [`lag::LagReport`] for the pages of `/soulshale lag`.
+
+pub(crate) mod lag;
 
 use std::fmt::Write as _;
 use std::sync::Mutex;
@@ -14,6 +19,8 @@ use std::time::{Duration, Instant};
 use soulshale_base::ChunkPos;
 use soulshale_base::hash::FxHashMap;
 use soulshale_data::entity::EntityTypeId;
+use soulshale_game::level::timings::BlockTimings;
+use soulshale_plugin_host::PluginTime;
 
 use crate::commands::CommandSource;
 
@@ -110,11 +117,10 @@ impl Phase {
     }
 }
 
-/// The time of the ticked entities by type and by chunk.
+/// The time of the ticked entities by type and chunk.
 #[derive(Debug, Default)]
 pub(crate) struct EntityProfile {
-    by_type: FxHashMap<EntityTypeId, (Duration, u64)>,
-    by_chunk: FxHashMap<ChunkPos, (Duration, u64)>,
+    pub(crate) by: FxHashMap<(EntityTypeId, ChunkPos), (Duration, u64)>,
     current: Option<(EntityTypeId, ChunkPos, Instant)>,
 }
 
@@ -134,12 +140,9 @@ impl EntityProfile {
     fn close(&mut self, now: Instant) {
         if let Some((kind, chunk, start)) = self.current.take() {
             let spent = now.saturating_duration_since(start);
-            let t = self.by_type.entry(kind).or_default();
-            t.0 += spent;
-            t.1 += 1;
-            let c = self.by_chunk.entry(chunk).or_default();
-            c.0 += spent;
-            c.1 += 1;
+            let slot = self.by.entry((kind, chunk)).or_default();
+            slot.0 += spent;
+            slot.1 += 1;
         }
     }
 }
@@ -155,6 +158,8 @@ pub(crate) struct WorldProfile {
     /// Synchronous chunk loads during the profile.
     pub(crate) sync_loads: (u64, Duration),
     pub(crate) entities: EntityProfile,
+    /// Block entities, scheduled ticks and block events.
+    pub(crate) blocks: BlockTimings,
 }
 
 impl WorldProfile {
@@ -166,6 +171,7 @@ impl WorldProfile {
             sync_loads_at_start: sync_loads,
             sync_loads: (0, Duration::ZERO),
             entities: EntityProfile::default(),
+            blocks: BlockTimings::default(),
         }
     }
 
@@ -184,6 +190,16 @@ impl WorldProfile {
         self.last = now;
     }
 
+    /// The world's measured tick time by phase.
+    pub(crate) fn phases(&self) -> impl Iterator<Item = (Phase, Duration)> + '_ {
+        Phase::ALL.into_iter().zip(self.phases.iter().copied())
+    }
+
+    /// The world ticks measured.
+    pub(crate) fn ticks(&self) -> u64 {
+        self.ticks
+    }
+
     #[cfg(test)]
     pub(crate) fn add(&mut self, phase: Phase, time: Duration) {
         if let Some(slot) = self.phases.get_mut(phase.index()) {
@@ -192,9 +208,19 @@ impl WorldProfile {
     }
 }
 
+/// What a measurement is for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Kind {
+    /// `/soulshale profile`: a report file and a summary.
+    Profile,
+    /// `/soulshale lag`: the ranked lag report.
+    Lag,
+}
+
 /// A profile being taken.
 struct Session<S> {
     source: S,
+    kind: Kind,
     until: Instant,
     started: Instant,
     server: [Duration; 3],
@@ -214,10 +240,13 @@ pub(crate) struct ServerLaps {
 /// A finished profile's server part, handed to the report with the worlds' parts.
 pub(crate) struct Finished<S = CommandSource> {
     pub(crate) source: S,
+    pub(crate) kind: Kind,
     pub(crate) wall: Duration,
     pub(crate) ticks: u64,
     pub(crate) server: [Duration; 3],
     pub(crate) tick_time: Duration,
+    /// The plugins' own time (the server adds it when the measurement ends).
+    pub(crate) plugins: Vec<PluginTime>,
 }
 
 /// The profiler of the server (in [`Global`](crate::global::Global)).
@@ -253,8 +282,8 @@ impl<S> Profiler<S> {
         self.active.load(Ordering::Relaxed)
     }
 
-    /// Starts a profile of `seconds`; `false` when one runs or is still being collected.
-    pub(crate) fn start(&self, source: S, seconds: u32) -> bool {
+    /// Starts a measurement of `seconds`; `false` when one runs or is still being collected.
+    pub(crate) fn start(&self, source: S, kind: Kind, seconds: u32) -> bool {
         let mut session = self
             .session
             .lock()
@@ -265,6 +294,7 @@ impl<S> Profiler<S> {
         let now = Instant::now();
         *session = Some(Session {
             source,
+            kind,
             until: now + Duration::from_secs(u64::from(seconds)),
             started: now,
             server: [Duration::ZERO; 3],
@@ -273,6 +303,21 @@ impl<S> Profiler<S> {
         });
         self.active.store(true, Ordering::Release);
         true
+    }
+
+    /// Ends a running measurement of `kind` with the next server tick; `false` without one.
+    pub(crate) fn stop(&self, kind: Kind) -> bool {
+        let mut session = self
+            .session
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        match session.as_mut() {
+            Some(running) if running.kind == kind => {
+                running.until = Instant::now();
+                true
+            }
+            _ => false,
+        }
     }
 
     /// The server tick ended (only called while active): adds its laps; returns the finished
@@ -300,10 +345,12 @@ impl<S> Profiler<S> {
         self.active.store(false, Ordering::Release);
         Some(Finished {
             source: session.source,
+            kind: session.kind,
             wall: session.started.elapsed(),
             ticks: session.ticks,
             server: session.server,
             tick_time: session.tick_time,
+            plugins: Vec::new(),
         })
     }
 
@@ -333,6 +380,7 @@ pub(crate) struct Report {
     pub(crate) phases: Vec<Row>,
     pub(crate) entity_types: Vec<Row>,
     pub(crate) chunks: Vec<Row>,
+    pub(crate) plugins: Vec<Row>,
     pub(crate) sync_loads: (u64, Duration),
 }
 
@@ -388,14 +436,19 @@ pub(crate) fn report<S>(finished: &Finished<S>, worlds: &[(String, WorldProfile)
                 ));
             }
         }
-        for (kind, (time, count)) in &world.entities.by_type {
-            let t = types.entry(*kind).or_default();
-            t.0 += *time;
-            t.1 += *count;
+        let mut by_chunk: FxHashMap<ChunkPos, (Duration, u64)> = FxHashMap::default();
+        for ((kind, pos), (time, count)) in &world.entities.by {
+            for slot in [
+                types.entry(*kind).or_default(),
+                by_chunk.entry(*pos).or_default(),
+            ] {
+                slot.0 += *time;
+                slot.1 += *count;
+            }
         }
-        for (pos, (time, count)) in &world.entities.by_chunk {
-            let mut r = row(format!("{short} {} {}", pos.x, pos.z), *time, *count);
-            r.chunk = Some((dimension.clone(), *pos));
+        for (pos, (time, count)) in by_chunk {
+            let mut r = row(format!("{short} {} {}", pos.x, pos.z), time, count);
+            r.chunk = Some((dimension.clone(), pos));
             chunks.push(r);
         }
         sync_loads.0 += world.sync_loads.0;
@@ -418,6 +471,12 @@ pub(crate) fn report<S>(finished: &Finished<S>, worlds: &[(String, WorldProfile)
     entity_types.truncate(TOP);
     chunks.sort_by(by_time);
     chunks.truncate(TOP);
+    let mut plugins: Vec<Row> = finished
+        .plugins
+        .iter()
+        .map(|p| row(p.name.clone(), p.time, p.calls))
+        .collect();
+    plugins.sort_by(by_time);
     Report {
         seconds: finished.wall.as_secs_f64(),
         ticks: finished.ticks,
@@ -425,6 +484,7 @@ pub(crate) fn report<S>(finished: &Finished<S>, worlds: &[(String, WorldProfile)
         phases,
         entity_types,
         chunks,
+        plugins,
         sync_loads,
     }
 }
@@ -455,6 +515,7 @@ pub(crate) fn report_text(report: &Report, version: &str) -> String {
         ("Tick phases", &report.phases),
         ("Entities by type", &report.entity_types),
         ("Chunks by entity time", &report.chunks),
+        ("Plugins (own time, calls)", &report.plugins),
     ] {
         let _ = writeln!(out, "\n{title}:");
         for r in rows {
@@ -475,10 +536,12 @@ mod tests {
     fn finished(ticks: u64, tick_ms: u64) -> Finished<()> {
         Finished {
             source: (),
+            kind: Kind::Profile,
             wall: Duration::from_secs(1),
             ticks,
             server: [Duration::from_millis(ticks), Duration::ZERO, Duration::ZERO],
             tick_time: Duration::from_millis(ticks * tick_ms),
+            plugins: Vec::new(),
         }
     }
 
@@ -490,18 +553,18 @@ mod tests {
         world.add(Phase::Chunks, Duration::from_millis(30));
         let zombie = EntityTypeId::by_name("minecraft:zombie").unwrap();
         let cow = EntityTypeId::by_name("minecraft:cow").unwrap();
+        world.entities.by.insert(
+            (zombie, ChunkPos::new(1, 2)),
+            (Duration::from_millis(40), 100),
+        );
         world
             .entities
-            .by_type
-            .insert(zombie, (Duration::from_millis(40), 100));
+            .by
+            .insert((cow, ChunkPos::new(1, 2)), (Duration::from_millis(10), 20));
         world
             .entities
-            .by_type
-            .insert(cow, (Duration::from_millis(20), 40));
-        world
-            .entities
-            .by_chunk
-            .insert(ChunkPos::new(1, 2), (Duration::from_millis(50), 120));
+            .by
+            .insert((cow, ChunkPos::new(0, 0)), (Duration::from_millis(10), 20));
         let report = report(
             &finished(20, 5),
             &[("minecraft:overworld".to_owned(), world)],
@@ -540,8 +603,8 @@ mod tests {
         p.next(pig, ChunkPos::new(0, 0));
         p.next(pig, ChunkPos::new(0, 1));
         p.finish();
-        assert_eq!(p.by_type.get(&pig).map(|t| t.1), Some(2));
-        assert_eq!(p.by_chunk.len(), 2);
+        assert_eq!(p.by.values().map(|t| t.1).sum::<u64>(), 2);
+        assert_eq!(p.by.len(), 2);
         assert!(p.current.is_none());
     }
 
@@ -549,9 +612,9 @@ mod tests {
     fn one_profile_at_a_time() {
         let profiler = Profiler::<()>::default();
         assert!(!profiler.is_active());
-        assert!(profiler.start((), 0));
+        assert!(profiler.start((), Kind::Profile, 0));
         assert!(profiler.is_active());
-        assert!(!profiler.start((), 0));
+        assert!(!profiler.start((), Kind::Profile, 0));
         let laps = ServerLaps {
             before: Duration::from_millis(1),
             worlds: Duration::from_millis(2),
@@ -563,8 +626,8 @@ mod tests {
             .expect("zero seconds end at once");
         assert_eq!(done.ticks, 1);
         assert!(!profiler.is_active());
-        assert!(!profiler.start((), 0), "still collecting");
+        assert!(!profiler.start((), Kind::Profile, 0), "still collecting");
         profiler.collected();
-        assert!(profiler.start((), 0));
+        assert!(profiler.start((), Kind::Profile, 0));
     }
 }

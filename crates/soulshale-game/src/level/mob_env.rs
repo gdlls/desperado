@@ -63,6 +63,7 @@ pub fn with_mob_env<R>(
             dimension: "",
             raining_at: &raining,
             border: Some(&level_ref.border),
+            void_damage: level_ref.settings.void_damage,
             enter_gateway: &mut no_gateway,
             random: &mut random,
             out: &mut out,
@@ -71,6 +72,8 @@ pub fn with_mob_env<R>(
             hook_world: crate::hooks::HookWorld {
                 level: Some(level_ref),
                 entities: None,
+                player: None,
+                attributes: None,
             },
             display_name: &names,
             entity_team: &|_| None,

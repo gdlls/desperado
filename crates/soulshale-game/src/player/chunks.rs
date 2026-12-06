@@ -149,6 +149,7 @@ pub struct PlayerChunks {
     batch_quota: f32,
     unacknowledged_batches: i32,
     max_unacknowledged_batches: i32,
+    /// The batch [`PlayerChunks::choose_next_chunks`] chose, until it is sent.
     scratch: Vec<ChunkPos>,
     /// [`PlayerChunks::sent_radius`] by centre, until `pending` changes.
     sent_radius: Option<(ChunkPos, i32)>,
@@ -272,6 +273,18 @@ impl PlayerChunks {
         })
     }
 
+    /// The chunks the client has (Paper's `Player.getSentChunks`): those in view that went out
+    /// at least once.
+    pub fn for_each_sent(&self, mut f: impl FnMut(ChunkPos)) {
+        if let Some(view) = self.view {
+            view.for_each(|pos| {
+                if !self.pending.contains(&pos) || self.refreshing.contains(&pos) {
+                    f(pos);
+                }
+            });
+        }
+    }
+
     /// A plugin's `World.refreshChunk`: a chunk in view goes out again with a later batch.
     /// Whether it is in view.
     pub fn resend(&mut self, pos: ChunkPos) -> bool {
@@ -390,6 +403,16 @@ impl PlayerChunks {
     /// ready, so a batch stays small while the nearest still generate. With
     /// [`set_pacing`](Self::set_pacing) the first batch and the framing differ.
     pub fn send_next_chunks(&mut self, source: &dyn ChunkSource, sink: &dyn PacketSink) {
+        self.choose_next_chunks(source, sink);
+        self.send_chosen_chunks(source, sink);
+    }
+
+    /// The first half of [`Self::send_next_chunks`]: chooses this tick's batch
+    /// ([`Self::chosen_chunks`], nearest first) with only [`ChunkSource::is_ready`]; it goes
+    /// out with [`Self::send_chosen_chunks`]. The two halves let a world encode the chunk
+    /// packets its players chose once, between them.
+    pub fn choose_next_chunks(&mut self, source: &dyn ChunkSource, sink: &dyn PacketSink) {
+        self.scratch.clear();
         self.still_ticks = self.still_ticks.saturating_add(1);
         // A congested connection gets its chunks once it drained, the nearest then.
         if self.unacknowledged_batches >= self.max_unacknowledged_batches || sink.is_congested() {
@@ -401,7 +424,12 @@ impl PlayerChunks {
         }
         let max_batch_size = rate.max(1.0);
         self.batch_quota = (self.batch_quota + rate).min(max_batch_size);
-        self.send_batch(source, sink);
+        self.choose_batch(source);
+    }
+
+    /// The chunks [`Self::choose_next_chunks`] chose, until they are sent.
+    pub fn chosen_chunks(&self) -> &[ChunkPos] {
+        &self.scratch
     }
 
     /// [`Self::send_next_chunks`] between ticks, for chunks that went live then: a batch of
@@ -409,16 +437,19 @@ impl PlayerChunks {
     /// only per tick), so the rate stays the same. It leaves room for the next tick's batch
     /// under the client's limit of unacknowledged batches.
     pub fn send_ready_chunks(&mut self, source: &dyn ChunkSource, sink: &dyn PacketSink) {
+        self.scratch.clear();
         if self.unacknowledged_batches.saturating_add(1) >= self.max_unacknowledged_batches
             || sink.is_congested()
         {
             return;
         }
-        self.send_batch(source, sink);
+        self.choose_batch(source);
+        self.send_chosen_chunks(source, sink);
     }
 
-    /// One batch of the pending chunks that are ready, nearest first, within the quota.
-    fn send_batch(&mut self, source: &dyn ChunkSource, sink: &dyn PacketSink) {
+    /// Chooses one batch of the pending chunks that are ready, nearest first, within the
+    /// quota ([`Self::chosen_chunks`]).
+    fn choose_batch(&mut self, source: &dyn ChunkSource) {
         if self.batch_quota < 1.0 || self.pending.is_empty() {
             return;
         }
@@ -428,8 +459,7 @@ impl PlayerChunks {
         let center = self.focus().unwrap_or(view.center);
         // The quota is at most 64 here.
         let mut max = usize::try_from(soulshale_base::math::floor_f(self.batch_quota)).unwrap_or(0);
-        let mut chosen = std::mem::take(&mut self.scratch);
-        chosen.clear();
+        let chosen = &mut self.scratch;
         chosen.extend(
             self.pending
                 .iter()
@@ -454,6 +484,12 @@ impl PlayerChunks {
             chosen.truncate(max);
         }
         chosen.sort_unstable_by_key(key);
+    }
+
+    /// Sends the batch [`Self::choose_next_chunks`] chose: the second half of
+    /// [`Self::send_next_chunks`].
+    pub fn send_chosen_chunks(&mut self, source: &dyn ChunkSource, sink: &dyn PacketSink) {
+        let mut chosen = std::mem::take(&mut self.scratch);
         let mut packets = Vec::with_capacity(chosen.len());
         for &pos in &chosen {
             if let Some(packet) = source.chunk_packet(pos) {
@@ -469,11 +505,13 @@ impl PlayerChunks {
                 }
             }
         }
+        chosen.clear();
         self.scratch = chosen;
         if packets.is_empty() {
             return;
         }
         // Small batches only while the client has answered every earlier one.
+        let first = self.max_unacknowledged_batches == 1;
         let batches = if self.fast_fill && !first && self.unacknowledged_batches == 0 {
             (packets.len() / MIN_SPLIT_BATCH).clamp(1, MAX_SPLIT_BATCHES)
         } else {

@@ -91,6 +91,10 @@ impl ChunkGenerator for Populating {
     fn spawns_original_mobs(&self) -> bool {
         self.inner.spawns_original_mobs()
     }
+
+    fn failed(&self) -> bool {
+        self.inner.failed()
+    }
 }
 
 impl Populating {

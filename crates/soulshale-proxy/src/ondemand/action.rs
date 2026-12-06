@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{ChildStdin, Command, Stdio};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use super::{BoxFuture, Exited, Ops};
@@ -21,6 +21,27 @@ const DOCKER_STOP_SECONDS: u32 = 60;
 pub(crate) struct System {
     /// Console input of the processes `command` starts launched, by server.
     inputs: Mutex<HashMap<String, ChildStdin>>,
+    /// Process ids of the processes `command` starts launched that still run, by server.
+    children: Arc<Mutex<HashMap<String, u32>>>,
+}
+
+fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Whether a process still reads the pipe `stdin` writes to (also a process a previous proxy
+/// process started): the write end reports an error once every reader has closed it.
+#[cfg(unix)]
+fn has_reader(stdin: &ChildStdin) -> bool {
+    use std::os::fd::AsRawFd;
+    let mut poll = libc::pollfd {
+        fd: stdin.as_raw_fd(),
+        events: libc::POLLOUT,
+        revents: 0,
+    };
+    // SAFETY: one valid `pollfd` for a descriptor `stdin` owns; a timeout of zero never waits.
+    let ready = unsafe { libc::poll(&raw mut poll, 1, 0) };
+    !(ready == 1 && poll.revents & (libc::POLLERR | libc::POLLHUP) != 0)
 }
 
 impl Ops for System {
@@ -98,6 +119,43 @@ impl Ops for System {
         Box::pin(async move { super::ping(&address).await })
     }
 
+    fn running(&self, name: &str) -> Option<bool> {
+        if lock(&self.children).contains_key(name) {
+            return Some(true);
+        }
+        #[cfg(unix)]
+        {
+            let mut inputs = lock(&self.inputs);
+            let reader = has_reader(inputs.get(name)?);
+            if !reader {
+                inputs.remove(name);
+            }
+            Some(reader)
+        }
+        #[cfg(not(unix))]
+        None
+    }
+
+    fn kill(&self, name: &str, force: bool) {
+        let Some(pid) = lock(&self.children).get(name).copied() else {
+            return;
+        };
+        #[cfg(unix)]
+        {
+            let Ok(pid) = libc::pid_t::try_from(pid) else {
+                return;
+            };
+            let signal = if force { libc::SIGKILL } else { libc::SIGTERM };
+            // SAFETY: plain system call; the process is still in `children`, so its waiting
+            // thread has not reaped it and its id cannot belong to another process.
+            if unsafe { libc::kill(pid, signal) } != 0 {
+                log::debug!("Cannot signal {name}: {}", std::io::Error::last_os_error());
+            }
+        }
+        #[cfg(not(unix))]
+        let _ = (pid, force);
+    }
+
     #[cfg(unix)]
     fn inputs(&self) -> Vec<(String, std::os::fd::OwnedFd)> {
         use std::os::fd::AsFd;
@@ -169,16 +227,24 @@ impl System {
             .spawn()
             .map_err(|e| format!("cannot run {command:?}: {e}"))?;
         if let Some(stdin) = child.stdin.take() {
-            self.inputs
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .insert(name.to_owned(), stdin);
+            lock(&self.inputs).insert(name.to_owned(), stdin);
         }
+        let pid = child.id();
+        lock(&self.children).insert(name.to_owned(), pid);
+        let children = Arc::clone(&self.children);
+        let server = name.to_owned();
         // One waiting thread per started process: it reaps the process and reports its end.
         std::thread::Builder::new()
             .name(format!("on-demand {name}"))
             .spawn(move || {
-                exited(match child.wait() {
+                let status = child.wait();
+                {
+                    let mut children = lock(&children);
+                    if children.get(&server) == Some(&pid) {
+                        children.remove(&server);
+                    }
+                }
+                exited(match status {
                     Ok(status) if status.success() => Ok(()),
                     Ok(status) => Err(status.to_string()),
                     Err(e) => Err(e.to_string()),
@@ -188,19 +254,10 @@ impl System {
         Ok(())
     }
 
-    /// Writes `line` to the console of the process that started server `name`.
+    /// Writes `line` to the console of the process that started server `name`; the input
+    /// is kept, it tells when the process has ended.
     fn input(&self, name: &str, line: &str) -> Result<(), String> {
-        let stdin = self
-            .inputs
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .remove(name);
-        let Some(mut stdin) = stdin else {
-            return Err("the proxy did not start its process".to_owned());
-        };
-        writeln!(stdin, "{line}")
-            .and_then(|()| stdin.flush())
-            .map_err(|e| format!("cannot write to its console: {e}"))
+        self.console(name, line)
     }
 }
 

@@ -556,6 +556,14 @@ pub trait ChunkGenerator: Send + Sync {
         true
     }
 
+    /// Whether the generator failed for good (a plugin's generator returned an error): the
+    /// world starts no more generation steps (chunks that need one wait; stored chunks still
+    /// load) and drops a step that ran while it failed, so no chunk is kept or saved with a
+    /// step missing. The other worlds go on.
+    fn failed(&self) -> bool {
+        false
+    }
+
     /// The terrain step with only the parts of `steps`, calling `hook` with each target after
     /// each part (also after a part that does not run). For plugin generators that run their
     /// own steps between the built-in ones (Bukkit's `shouldGenerate*`). The default runs the

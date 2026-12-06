@@ -146,6 +146,25 @@ decl! {
             /// Since 2.3. A player or the console ran a command the server does not know
             /// ([`UnknownCommandEvent`](crate::v2::events::UnknownCommandEvent)).
             UNKNOWN_COMMAND = 0x133,
+            /// Since 2.10. A player who authenticated is about to log in, before the server's
+            /// own checks (Bukkit's `AsyncPlayerPreLoginEvent`;
+            /// [`LoginEvent`](crate::v2::events::LoginEvent), `reason` `ALLOWED`). Runs on a login
+            /// thread, not on an owner: handlers may wait (a database, a lookup) and touch no
+            /// world. Cancellable: the player is refused with `message_out`, for good.
+            PLAYER_PRE_LOGIN = 0x134,
+            /// Since 2.13. A player's voice chat connection is up: the built-in voice chat
+            /// (`voice.enabled`, Simple Voice Chat clients) authenticated it
+            /// ([`VoiceEvent`](crate::v2::events::VoiceEvent)). Runs on the voice thread, not on an
+            /// owner: touch no world, keep it short.
+            VOICE_CONNECTED = 0x135,
+            /// Since 2.13. A player's voice chat connection is gone: timeout, leave or quit
+            /// ([`VoiceEvent`](crate::v2::events::VoiceEvent)). Runs on the voice thread.
+            VOICE_DISCONNECTED = 0x136,
+            /// Since 2.13. A player speaks into the voice chat, per audio frame (about 50 a
+            /// second) ([`VoiceEvent`](crate::v2::events::VoiceEvent)); cancellable: the frame
+            /// is dropped (muting). Runs on the voice thread; only fired while a handler is
+            /// subscribed.
+            VOICE_SPEAK = 0x137,
             /// An entity is about to take damage ([`EntityDamageEvent`](crate::v2::events::EntityDamageEvent)); cancellable.
             ENTITY_DAMAGE = 0x201,
             /// A mob died ([`EntityDeathEvent`](crate::v2::events::EntityDeathEvent)).
@@ -428,7 +447,9 @@ decl! {
             INVENTORY_CLICK = 0x602,
             /// A player drags its cursor stack over slots ([`DragEvent`](crate::v2::events::DragEvent)); cancellable.
             INVENTORY_DRAG = 0x603,
-            /// A player's menu closed ([`MenuEvent`](crate::v2::events::MenuEvent)).
+            /// A player's menu closed ([`MenuEvent`](crate::v2::events::MenuEvent)). Since 2.11
+            /// also when the player closes its own inventory (container 0,
+            /// `minecraft:inventory`, flag `CLIENT`).
             INVENTORY_CLOSE = 0x604,
             /// A crafting grid's result is computed ([`CraftPrepareEvent`](crate::v2::events::CraftPrepareEvent)).
             CRAFT_PREPARE = 0x605,
@@ -573,6 +594,11 @@ decl! {
             /// Since 2.9. A chunk pregeneration ended: done or cancelled
             /// ([`PregenEvent`](crate::v2::events::PregenEvent)). Runs on the global owner.
             WORLD_PREGEN_FINISH = 0x714,
+            /// Since 2.12. Chunks of a world were handed to storage with changed blocks
+            /// ([`ChunksSavedEvent`](crate::v2::events::ChunksSavedEvent)): autosave, `/save-all`,
+            /// unloading; batched, once per tick for the chunks since the last. For maps and
+            /// indexes that follow the world's changes. Runs on the world's owner.
+            CHUNKS_SAVED = 0x715,
             /// Since 2.7. A raid is about to start ([`RaidEvent`](crate::v2::events::RaidEvent)); cancellable.
             RAID_TRIGGER = 0x801,
             /// Since 2.7. A raid's wave spawned ([`RaidEvent`](crate::v2::events::RaidEvent)).
@@ -613,6 +639,12 @@ decl! {
             /// nested. It gets its own context; the outer call's context is refused until the
             /// handler returns. Without it such a call is dropped.
             NESTED = 2,
+            /// Since 2.10. For a `serialized` plugin: the handler of an event that runs on no
+            /// owner ([`event::PLAYER_PRE_LOGIN`]; since 2.13 also [`event::VOICE_CONNECTED`],
+            /// [`event::VOICE_DISCONNECTED`] and [`event::VOICE_SPEAK`]) runs without the
+            /// plugin's lock, at the same time as its other calls; it and what it touches must
+            /// be thread-safe. No effect on other kinds.
+            CONCURRENT = 4,
         }
     }
     structs {

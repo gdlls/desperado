@@ -26,6 +26,7 @@ impl WorldPlayers {
             crate::scoreboard::left(global, uuid);
             global.systems.bossbars().player_disconnected(uuid);
             if let Some(entry) = global.players.remove(Uuid(uuid)) {
+                crate::voice::leave(global, uuid);
                 global
                     .players
                     .broadcast(&join::player_info_remove(uuid), None);

@@ -215,6 +215,20 @@ decl! {
             /// The sum of its result values (what `execute store result` stores of one result).
             pub result: i32,
         }
+        /// (2.2) A top-level command of the server's own tree.
+        pub struct ServerCommand {
+            /// Size of this record in bytes.
+            pub size: u32,
+            /// Its name, e.g. `teleport`, `tp` or `minecraft:version`.
+            pub name: Str,
+            /// The permission node a permission provider decides it by, e.g.
+            /// `minecraft.command.teleport` (also for its alias `tp`); empty for none.
+            pub permission: Str,
+            /// The permission level needed when no provider decides (0 = everyone .. 4 = owners).
+            pub level: u32,
+            /// Non-zero for an alias that redirects to another command.
+            pub alias: Bool,
+        }
         /// A request for suggestions of a custom provider.
         pub struct SuggestRequest {
             /// Size of this record in bytes.
@@ -235,7 +249,7 @@ output_by_pointer!(CommandResult);
 
 interface! {
     /// Command trees, running commands and permissions.
-    pub interface Commands = "soulshale.commands" (2, 1), export soulshale_commands {
+    pub interface Commands = "soulshale.commands" (2, 2), export soulshale_commands {
         /// Adds a command tree, also after `load`: the server adds the trees registered during
         /// a tick at its next tick and sends every player its command tree again. A top-level
         /// name of a server command replaces it (the server's stays as `minecraft:<name>`), one
@@ -263,10 +277,14 @@ interface! {
         /// a command of the calling plugin the line runs (`execute as @a run <its command>`)
         /// reaches it nested, with its own context. A command run from inside a running
         /// command nests at most 16 deep, then [`status::ERROR`]. [`status::WRONG_OWNER`] when the context
-        /// does not own `world` (e.g. the read-only view of an event while the world ticks;
-        /// [`Commands::run_console`] queues instead); [`status::NOT_FOUND`] for a player or
-        /// entity sender that is not in `world`.
+        /// does not own `world` (e.g. the read-only view of an event while the world ticks:
+        /// queue the line for the world's owner with the same sender, never as the console);
+        /// [`status::NOT_FOUND`] for a player or entity sender that is not in `world`.
         fn run(ctx: Ctx, world: WorldHandle, sender: In<Sender>, line: Str) -> CommandResult [write(world)];
+        /// (2.2) The top-level commands of the server's command tree (Vanilla's, the
+        /// server's and the plugins' added so far) in registration order, with the permission
+        /// nodes they are checked by (Bukkit's `minecraft.command.<name>` for Vanilla's).
+        fn server_commands(plugin: PluginId) -> Each<ServerCommand> [global];
     }
 }
 

@@ -565,12 +565,12 @@ impl PlayLevel for WorldLevel<'_> {
     fn use_end_crystal(
         &mut self,
         on: BlockPos,
-        player: Option<soulshale_world::entity::EntityId>,
+        placing: &soulshale_game::gameplay_actions::Placing<'_>,
     ) -> bool {
         let seed = self.level.random().next_long();
         let uuid =
             soulshale_game::mob::random_uuid(&mut soulshale_base::random::LegacyRandom::new(seed));
-        soulshale_game::mob::boss::dragon::fight::use_end_crystal(self.level, uuid, on, player)
+        soulshale_game::mob::boss::dragon::fight::use_end_crystal(self.level, uuid, on, placing)
     }
 
     fn is_unobstructed(&self, state: BlockState, pos: BlockPos) -> bool {
@@ -780,6 +780,7 @@ pub fn tick_item(
     };
     scratch.gone.clear();
     item_entity::solid_boxes(entities, id, &mut scratch.solid);
+    let friction = entities.friction(id);
     let Entities { store, items, .. } = entities;
     let Some(entity) = store.get(id) else {
         return burn;
@@ -798,6 +799,7 @@ pub fn tick_item(
         lifetime,
         fast_lava: level.settings.fast_lava,
         no_gravity: entity.flags().contains(EntityFlags::NO_GRAVITY),
+        friction,
     };
     let Some(data) = items.get_mut(row) else {
         return burn;

@@ -30,7 +30,7 @@ pub struct Worlds {
     /// Friends a world owner may invite. Default 20.
     pub max_invites: usize,
     /// Worlds a player may create and delete within an hour together (zero = no limit).
-    /// Default no limit.
+    /// Default 10.
     pub max_changes_per_hour: usize,
     /// Server `/lobby` sends to (empty = the first of `try`). Default empty.
     pub lobby: String,
@@ -52,7 +52,7 @@ impl Default for Worlds {
             max_worlds: 1000,
             delete_after: Duration::ZERO,
             max_invites: 20,
-            max_changes_per_hour: 0,
+            max_changes_per_hour: 10,
             lobby: String::new(),
             lobby_message: String::new(),
             on_demand: std::sync::Arc::new(OnDemand {
@@ -100,7 +100,13 @@ impl Worlds {
                 u64::try_from(days).unwrap_or(0).saturating_mul(86_400),
             ),
             max_invites: super::usize_of(int(&mut t, "max-invites", 20, 0, 1000)?),
-            max_changes_per_hour: super::usize_of(int(&mut t, "max-changes-per-hour", 0, 0, 1000)?),
+            max_changes_per_hour: super::usize_of(int(
+                &mut t,
+                "max-changes-per-hour",
+                10,
+                0,
+                1000,
+            )?),
             lobby: string(&mut t, "lobby", "")?,
             lobby_message: string(&mut t, "lobby-message", "")?,
             on_demand: on_demand.map_or(d.on_demand, std::sync::Arc::new),

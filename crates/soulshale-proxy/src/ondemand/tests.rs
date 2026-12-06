@@ -141,8 +141,14 @@ async fn start_timeout_fails_and_next_join_tries_again() {
     assert!(error.contains("did not answer within 1 s"), "{error}");
     assert_eq!(on_demand.state("s"), State::Stopped);
     fake.broken.store(false, Ordering::SeqCst);
+    // Not at once after a failure: the next start waits.
+    let error = on_demand.ensure("s", "127.0.0.1:1", &s).await.unwrap_err();
+    assert!(error.contains("next try is possible in 5 s"), "{error}");
+    assert_eq!(fake.starts.load(Ordering::SeqCst), 1);
+    on_demand.server("s").inner().retry_at = None;
     assert_eq!(on_demand.ensure("s", "127.0.0.1:1", &s).await, Ok(false));
     assert_eq!(fake.starts.load(Ordering::SeqCst), 2);
+    assert_eq!(on_demand.server("s").inner().failures, 0);
 }
 
 #[tokio::test]

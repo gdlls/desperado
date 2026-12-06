@@ -623,17 +623,35 @@ pub(super) fn dismount(w: &mut PluginWorld<'_>, passenger: u128) -> Result<()> {
 /// An attribute of a living entity as `AttributeArgument` reads it (`speed` is
 /// `minecraft:speed`): `INVALID_ARGUMENT` when the entity does not have it
 /// (`commands.attribute.failed.entity`, `...no_attribute`).
-fn attribute_of(entities: &Entities, id: EntityId, name: &str) -> Result<Attribute> {
+fn attribute_of(entities: &Entities, id: EntityId, name: &str, lent: bool) -> Result<Attribute> {
     use soulshale_game::effect::attribute_map as map;
     let kind = entities.store.get(id).ok_or(status::NOT_FOUND)?.kind();
     let attribute = attribute_named(name)?;
-    let living = entities.player(id).is_some() || entities.mob(id).is_some();
+    let living = lent || entities.player(id).is_some() || entities.mob(id).is_some();
     let has = map::has_attribute(kind, attribute) || map::registered(entities, id, attribute);
     if living && has {
         Ok(attribute)
     } else {
         Err(status::INVALID_ARGUMENT)
     }
+}
+
+/// The attributes of a player whose data is out of the level, when the hook lends them (the
+/// acting player during the events of its own packets).
+fn lent_player<'w>(
+    w: &'w impl ReadWorld,
+    entities: &Entities,
+    id: EntityId,
+    uuid: u128,
+) -> Option<soulshale_game::hooks::LentAttributes<'w>> {
+    if entities.player(id).is_some() {
+        return None;
+    }
+    w.lent_attributes(uuid)
+}
+
+fn lent_kind(entities: &Entities, id: EntityId) -> Result<soulshale_data::entity::EntityTypeId> {
+    Ok(entities.store.get(id).ok_or(status::NOT_FOUND)?.kind())
 }
 
 /// An attribute of the Vanilla registry by its id (`movement_speed` is
@@ -662,7 +680,11 @@ pub(super) fn attribute(w: &impl ReadWorld, entity: u128, name: &str) -> Result<
     use soulshale_game::effect::attribute_map as map;
     let entities = w.entities()?;
     let id = any_entity(entities, entity)?;
-    let a = attribute_of(entities, id, name)?;
+    if let Some(lent) = lent_player(w, entities, id, entity) {
+        let a = attribute_of(entities, id, name, true)?;
+        return Ok(map::lent(lent_kind(entities, id)?, &lent, a));
+    }
+    let a = attribute_of(entities, id, name, false)?;
     let base = map::base(entities, id, a).map_err(|_| status::INVALID_ARGUMENT)?;
     let value = map::value(entities, id, a).map_err(|_| status::INVALID_ARGUMENT)?;
     Ok((base, value))
@@ -678,8 +700,13 @@ pub(super) fn modifiers(
     use soulshale_game::effect::attribute_map as map;
     let entities = w.entities()?;
     let id = any_entity(entities, entity)?;
-    let a = attribute_of(entities, id, name)?;
-    for m in map::modifiers_of(entities, id, a).map_err(|_| status::INVALID_ARGUMENT)? {
+    let lent = lent_player(w, entities, id, entity);
+    let a = attribute_of(entities, id, name, lent.is_some())?;
+    let list = match lent {
+        Some(lent) => map::lent_modifiers(&lent, a),
+        None => map::modifiers_of(entities, id, a).map_err(|_| status::INVALID_ARGUMENT)?,
+    };
+    for m in list {
         let op = match m.operation {
             Operation::AddValue => attribute_op::ADD_VALUE,
             Operation::AddMultipliedBase => attribute_op::ADD_MULTIPLIED_BASE,
@@ -690,12 +717,13 @@ pub(super) fn modifiers(
     Ok(())
 }
 
-/// The players an entity is shown to: the tracker's `seenBy` of the last update.
+/// The players an entity is shown to: the tracker's `seenBy` (of the last update, or as the
+/// tracker pairs an entity added since).
 pub(super) fn viewers(w: &PluginWorld<'_>, entity: u128) -> Result<Vec<u128>> {
     let entities = w.0.entities();
     let id = any_entity(entities, entity)?;
     Ok(w.0
-        .seen_by(id)
+        .viewers_now(id)
         .iter()
         .filter_map(|&p| entities.store.get(p).map(|e| e.uuid()))
         .collect())
@@ -710,10 +738,14 @@ pub(super) fn set_attribute_base(
 ) -> Result<()> {
     let entities = w.0.entities_mut();
     let id = any_entity(entities, entity)?;
-    let a = attribute_of(entities, id, name)?;
-    if a.sanitize(value) != value {
-        return Err(status::INVALID_ARGUMENT);
-    }
+    let a = attribute_of(entities, id, name, false)?;
+    // `setBaseValue` keeps any value (the attribute's value is clamped to its range); one that
+    // is not finite is stored clamped, so the entity's saved data stays a number.
+    let value = if value.is_finite() {
+        value
+    } else {
+        a.sanitize(value)
+    };
     soulshale_game::effect::attribute_map::set_base(entities, id, a, value, false)
         .map_err(|_| status::INVALID_ARGUMENT)
 }
@@ -731,7 +763,7 @@ pub(super) fn attribute_modifier(
     use soulshale_game::effect::attribute_map as map;
     let entities = w.0.entities_mut();
     let id = any_entity(entities, entity)?;
-    let a = attribute_of(entities, id, name)?;
+    let a = attribute_of(entities, id, name, false)?;
     let Some((amount, operation)) = change else {
         return map::remove_modifier(entities, id, a, modifier, false)
             .map_err(|_| status::NOT_FOUND);

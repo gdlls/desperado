@@ -113,24 +113,28 @@ impl Worlds {
             );
             return;
         }
+        let dir = self.world_dir(owner);
+        let discarded = tokio::task::spawn_blocking(move || super::discard(&dir))
+            .await
+            .unwrap_or(false);
+        if !discarded {
+            self.lock().deleting.remove(&owner);
+            shared.control_by_name(
+                &name,
+                Control::Chat(bad(&[
+                    "Your world's folder could not be deleted. Please try again later.",
+                ])),
+            );
+            return;
+        }
         {
             let mut state = self.lock();
             state.worlds.retain(|w| w.owner != owner);
             state.runtime.remove(&owner);
+            state.making.remove(&owner);
+            state.deleting.remove(&owner);
             self.save(&mut state);
         }
-        let dir = self.world_dir(owner);
-        let removed = tokio::task::spawn_blocking(move || match std::fs::remove_dir_all(&dir) {
-            Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
-                log::warn!("Cannot delete {}: {e}", dir.display());
-            }
-            _ => {}
-        })
-        .await;
-        if let Err(e) = removed {
-            log::warn!("Deleting the folder of {server} failed: {e}");
-        }
-        self.lock().deleting.remove(&owner);
         log::info!("Deleted the world of {name}");
         shared.control_by_name(
             &name,
@@ -142,8 +146,28 @@ impl Worlds {
         );
     }
 
-    /// Sends the players on `server` to the lobby and stops it; whether it is stopped.
+    /// Sends the players on `server` to the lobby, stops it and waits until its process has
+    /// ended (saved), not only until it stops answering; whether it has.
     async fn stop_for_delete(&self, shared: &Arc<Shared>, server: &str, owner: Uuid) -> bool {
+        if !self.stop_server(shared, server, owner).await {
+            return false;
+        }
+        let deadline = later(
+            self.settings()
+                .on_demand
+                .stop_timeout
+                .saturating_add(LEAVE_WAIT),
+        );
+        while !shared.on_demand.stopped(server) {
+            if Instant::now() >= deadline {
+                return false;
+            }
+            tokio::time::sleep(POLL).await;
+        }
+        true
+    }
+
+    async fn stop_server(&self, shared: &Arc<Shared>, server: &str, owner: Uuid) -> bool {
         let on_it = |p: &crate::Online| p.server.as_deref() == Some(server);
         if let Some(lobby) = self.lobby(shared) {
             let lobby: Arc<str> = Arc::from(lobby.as_str());

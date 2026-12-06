@@ -49,7 +49,9 @@ pub(crate) fn provider_answer_exact(inner: &Inner, player: u128, node: &str) -> 
         )
     };
     let mut answer = abi::permission::UNDEFINED;
-    let s = plugin.call("permission check", || {
+    // A pure query: it may nest into a call of the provider running on this thread (a command
+    // its task dispatches for a player). A refused or failed check denies.
+    let s = plugin.call_query("permission check", || {
         // SAFETY: the provider's function and user data are valid for the life of its library.
         unsafe {
             check(
@@ -62,8 +64,8 @@ pub(crate) fn provider_answer_exact(inner: &Inner, player: u128, node: &str) -> 
     });
     match (s, answer) {
         (status::OK, abi::permission::ALLOW) => Some(true),
-        (status::OK, abi::permission::DENY) => Some(false),
-        _ => None,
+        (status::OK, abi::permission::UNDEFINED) => None,
+        _ => Some(false),
     }
 }
 

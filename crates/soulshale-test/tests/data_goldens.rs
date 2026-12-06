@@ -156,6 +156,133 @@ fn items() {
     assert_none(&errors);
 }
 
+/// Installs the dynamic registries of the Vanilla data pack like a server at start.
+fn install_registries() {
+    static INSTALLED: OnceLock<()> = OnceLock::new();
+    INSTALLED.get_or_init(|| {
+        let packs = packs();
+        let mut info = soulshale_protocol::item::RegistryInfo::default();
+        for r in packs.registries() {
+            info.sizes.insert(r.name.to_owned(), r.entries().len());
+            info.names.insert(
+                r.name.to_owned(),
+                r.entries().iter().map(|e| e.id.clone()).collect(),
+            );
+        }
+        for registry in packs.tagged_registries() {
+            let tags = packs
+                .tags(registry)
+                .map(|t| t.keys().cloned().collect())
+                .unwrap_or_default();
+            info.tags.insert(registry.to_owned(), tags);
+        }
+        soulshale_protocol::item::install_registries(info);
+    });
+}
+
+/// Component hashes (`HashedPatchMap`) of every default component of every item and of sample
+/// values against Vanilla's `HashOps`.
+#[test]
+fn component_hashes() {
+    use soulshale_protocol::components_nbt::{self as conv, hash, is_transient};
+    use soulshale_protocol::item::InstalledRegistries;
+    install_registries();
+    let golden = golden("component_hashes");
+    let mut errors = Vec::new();
+
+    let mut lines = std::collections::BTreeMap::<&str, Vec<String>>::new();
+    for (item, info) in ITEMS.iter().enumerate() {
+        let item = u16::try_from(item).expect("item id");
+        for t in 0..soulshale_protocol::components::TYPE_COUNT {
+            let t = u16::try_from(t).expect("component type");
+            if is_transient(t) {
+                continue;
+            }
+            let Some(value) = soulshale_protocol::item_defaults::default_component(item, t) else {
+                continue;
+            };
+            let name = conv::type_name(t).expect("component type name");
+            match hash(t, &value, &InstalledRegistries) {
+                Ok(h) => lines
+                    .entry(name)
+                    .or_default()
+                    .push(format!("{} {h}", info.name)),
+                Err(e) => errors.push(format!("{} {name}: {e}", info.name)),
+            }
+        }
+    }
+    let defaults = golden["defaults"].as_object().expect("defaults");
+    same_keys(
+        "default component type",
+        defaults.keys(),
+        lines.keys().copied(),
+        &mut errors,
+    );
+    for (name, ours) in &lines {
+        let Some(g) = defaults.get(*name) else {
+            continue;
+        };
+        let hash = lines_hash(ours.iter().map(String::as_str));
+        if g["count"] != ours.len() || g["hash"] != hash.as_str() {
+            errors.push(format!(
+                "defaults {name}: {} values hash {hash}, expected {g}; first: {:?}",
+                ours.len(),
+                ours.first()
+            ));
+        }
+    }
+
+    for sample in golden["samples"].as_array().expect("samples") {
+        let (Some(name), Some(snbt), Some(expected)) =
+            (sample[0].as_str(), sample[1].as_str(), sample[2].as_i64())
+        else {
+            panic!("bad sample {sample}");
+        };
+        let t = conv::type_by_name(name).expect("component type");
+        let tag = soulshale_nbt::snbt::parse(snbt).expect("sample SNBT");
+        let ours = conv::from_nbt(t, &tag, &InstalledRegistries)
+            .map_err(|e| e.to_string())
+            .and_then(|wire| hash(t, &wire, &InstalledRegistries).map_err(|e| e.to_string()));
+        if ours != Ok(i32::try_from(expected).expect("int hash")) {
+            errors.push(format!("{name} {snbt}: {ours:?}, expected {expected}"));
+        }
+    }
+    assert_none(&errors);
+}
+
+/// Values the client decodes with persistent codecs from NBT (component predicates, `lock`,
+/// `show_item` components): accepted exactly when Vanilla's codec accepts them.
+#[test]
+fn predicate_checks() {
+    use soulshale_protocol::components_nbt as conv;
+    use soulshale_protocol::item::InstalledRegistries;
+    install_registries();
+    let Ok(Value::Array(cases)) = data("predicate_checks") else {
+        panic!("golden predicate_checks is not an array");
+    };
+    let mut errors = Vec::new();
+    for case in &cases {
+        let (Some(kind), Some(snbt), Some(accepted)) =
+            (case[0].as_str(), case[1].as_str(), case[2].as_bool())
+        else {
+            panic!("bad case {case}");
+        };
+        let tag = soulshale_nbt::snbt::parse(snbt).expect("case SNBT");
+        let ours = match kind {
+            "predicates" => conv::check_predicates(&tag, &InstalledRegistries),
+            "item" => conv::check_item_predicate(&tag, &InstalledRegistries),
+            "patch" => conv::check_patch(&tag, &InstalledRegistries),
+            _ => panic!("unknown kind {kind}"),
+        };
+        if ours.is_ok() != accepted {
+            errors.push(format!(
+                "{kind} {snbt}: {ours:?}, Vanilla accepts: {accepted}"
+            ));
+        }
+    }
+    assert_none(&errors);
+}
+
 #[test]
 fn packet_ids() {
     let golden = golden("packets");

@@ -9,7 +9,6 @@
 use soulshale_base::random::{LegacyRandom, RandomSource};
 use soulshale_base::{BlockPos, Vec3};
 use soulshale_chunk::HeightmapKind;
-use soulshale_config::GameMode;
 use soulshale_world::entity::{EntityFlags, EntityId};
 
 use super::path::{Node, Path};
@@ -358,9 +357,7 @@ pub fn nearest_player(
             continue;
         };
         // `canBeSeenByAnyone` and the combat check (`canBeSeenAsEnemy`).
-        if p.survival.is_dead_or_dying()
-            || matches!(p.game_mode, GameMode::Spectator | GameMode::Creative)
-        {
+        if p.survival.is_dead_or_dying() || p.unseen_or_creative() {
             continue;
         }
         let pos = e.pos();
@@ -457,10 +454,9 @@ pub fn on_crystal_destroyed_tick(t: &mut Tick<'_, '_>, player: Option<EntityId>)
 
 /// `dragon.canAttack(target)`: `canBeSeenAsEnemy`.
 fn can_attack(ents: &Entities, id: EntityId) -> bool {
-    ents.player(id).is_some_and(|p| {
-        !p.survival.is_dead_or_dying()
-            && !matches!(p.game_mode, GameMode::Spectator | GameMode::Creative)
-    }) || ents.mob(id).is_some_and(crate::mob::MobData::is_alive)
+    ents.player(id)
+        .is_some_and(|p| !p.survival.is_dead_or_dying() && !p.unseen_or_creative())
+        || ents.mob(id).is_some_and(crate::mob::MobData::is_alive)
 }
 
 /// `strafePlayer(player)`.

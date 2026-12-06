@@ -37,6 +37,7 @@ RELEASE_TARGETS = [
 BUNDLED = {
     "aws-lc-sys": ["aws-lc/LICENSE"],
     "libdeflate-sys": ["libdeflate/COPYING"],
+    "tikv-jemalloc-sys": ["jemalloc/COPYING"],
 }
 RULE = "=" * 79
 
@@ -60,7 +61,7 @@ def cargo_about(targets):
         cmd = [
             "cargo", "about", "generate", "--format", "json", "--fail", "--locked",
             "-c", str(path), "-m", str(ROOT / "crates/soulshale/Cargo.toml"),
-            "--features", "mimalloc", "-o", str(out),
+            "--features", "release-allocator", "-o", str(out),
         ]
         try:
             subprocess.run(cmd, check=True, cwd=ROOT)

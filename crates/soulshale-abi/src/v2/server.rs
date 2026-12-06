@@ -67,7 +67,7 @@ output_by_pointer!(ServerStats);
 
 interface! {
     /// The server as a whole.
-    pub interface Server = "soulshale.server" (2, 3), export soulshale_server {
+    pub interface Server = "soulshale.server" (2, 4), export soulshale_server {
         /// Tick statistics and player counts.
         fn stats(plugin: PluginId) -> ServerStats [global];
         /// Replaces the server list's message of the day.
@@ -138,6 +138,19 @@ interface! {
         /// (`MinecraftServer.tickTimesNanos`, Paper's `getTickTimes`): entry `tick % 100` is
         /// that tick's, 0 for a tick that has not run yet.
         fn tick_times(plugin: PluginId) -> Each<i64> [global];
+        /// Since 2.4. Sets how many players may be online (`max-players`, Bukkit's
+        /// `setMaxPlayers`) until the server stops; the server list shows it.
+        /// [`status::INVALID_ARGUMENT`] when negative.
+        fn set_max_players(plugin: PluginId, max: i32) [global];
+        /// Since 2.4. Sets the seconds without players after which the server pauses
+        /// (`pause-when-empty-seconds`) until it stops; 0 or less never pauses.
+        fn set_pause_when_empty(plugin: PluginId, seconds: i32) [global];
+        /// Since 2.4. Makes `world` the world players respawn in without a bed or anchor
+        /// ([`Server::respawn_world`]): the dimension of the respawn data, saved with it.
+        fn set_respawn_world(plugin: PluginId, world: WorldHandle) [global];
+        /// Since 2.4. Sends every player the recipes, tags and advancements anew
+        /// (Bukkit's `updateResources`).
+        fn update_resources(plugin: PluginId) [global];
     }
 }
 

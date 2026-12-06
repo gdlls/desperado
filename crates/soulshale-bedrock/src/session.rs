@@ -48,8 +48,16 @@ mod connect;
 mod inbound;
 mod java;
 
+/// Java skins loaded at the same time.
+pub(crate) const SKIN_FETCHES: usize = 4;
 /// Eye height of a standing player; Bedrock positions players at their eyes.
 const EYE: f64 = 1.62;
+/// Bytes queued for a client before its login is done (the server sends only a few small
+/// packets then).
+const PRE_LOGIN_SEND_QUEUE: usize = 256 << 10;
+/// Time a client has to send its login (a real client sends it within a second or two; the
+/// rest of the login keeps [`BedrockConfig::login_timeout`]).
+const PRE_LOGIN_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// State shared by all sessions of one frontend.
 pub(crate) struct Shared {
@@ -63,13 +71,21 @@ pub(crate) struct Shared {
     pub status: Arc<Status>,
     pub guid: i64,
     pub entity_types: FxHashSet<String>,
-    /// Loaded Java skins by texture URL (`None` while loading).
-    pub java_skins: Mutex<FxHashMap<String, Option<Arc<Skin>>>>,
+    /// Java skins by texture URL.
+    pub java_skins: Mutex<FxHashMap<String, crate::skin::JavaSkin>>,
+    /// Java skin loads running at the same time ([`SKIN_FETCHES`]).
+    pub skin_fetches: tokio::sync::Semaphore,
+    /// Java skin loads waiting or running.
+    pub skin_queue: std::sync::atomic::AtomicUsize,
     pub forms: Arc<crate::forms::FormRegistry>,
     /// The server tags of the last session that set them (shared while equal).
     pub tags: Mutex<std::sync::Weak<crate::items::Tags>>,
     /// Java names of logged-in Bedrock players.
     pub names: crate::names::Names,
+    /// Connections not playing yet (see [`crate::PendingSlot`]).
+    pub pending: Arc<std::sync::atomic::AtomicU32>,
+    /// Recent logins per player: start of the window and logins in it.
+    pub joins: Mutex<FxHashMap<u128, (Instant, u8)>>,
 }
 
 /// Messages to a session from other tasks.
@@ -321,6 +337,12 @@ pub(crate) struct Session {
     closing: Option<Instant>,
     pub done: bool,
     window: (Instant, u32),
+    /// Start of the current byte-budget window and the plain bytes received in it.
+    inflated: (Instant, usize),
+    /// Whether the first UDP datagram set `peer` (`NetherNet` only).
+    udp_peer: bool,
+    /// The connection's slot among the sessions before login (freed once playing).
+    pending: Option<crate::PendingSlot>,
     uuid: u128,
     name: String,
     /// The name this session holds in [`Shared::names`].
@@ -389,6 +411,8 @@ pub(crate) struct Session {
     records: FxHashMap<[i32; 3], String>,
     /// Send the whole inventory after this packet (a request was refused).
     inventory_resync: bool,
+    /// When the whole inventory was last sent for a refused request.
+    last_resync: Option<Instant>,
     inventory_open: bool,
     /// Names of the `minecraft:world_clock` registry (ids of `set_time`).
     world_clocks: Vec<String>,
@@ -422,6 +446,11 @@ impl std::fmt::Debug for Session {
 }
 
 impl Session {
+    /// The client's address for a log line (`log-ips`).
+    pub(crate) fn shown(&self) -> soulshale_net::LoggedAddr<SocketAddr> {
+        soulshale_net::logged_addr(self.peer, self.shared.config.log_ips)
+    }
+
     pub(crate) fn new(shared: Arc<Shared>, peer: SocketAddr, link: Link, now: Instant) -> Self {
         let c = &shared.config;
         let codec = Codec::new(
@@ -449,6 +478,9 @@ impl Session {
             closing: None,
             done: false,
             window: (now, 0),
+            inflated: (now, 0),
+            udp_peer: false,
+            pending: None,
             uuid: 0,
             name: String::new(),
             claimed_name: None,
@@ -493,6 +525,7 @@ impl Session {
             next_head: 0,
             next_probe: 0,
             inventory_resync: false,
+            last_resync: None,
             inventory_open: false,
             world_clocks: Vec::new(),
             equipment: play::Equipment::default(),
@@ -512,6 +545,9 @@ impl Session {
     // ---- Output ---------------------------------------------------------------------------
 
     fn send(&mut self, packet: u32, body: &[u8]) {
+        if self.done {
+            return;
+        }
         if self.phase == Phase::Joining
             && packet != id::DISCONNECT
             && self.world.as_ref().is_none_or(|w| !w.started)
@@ -522,6 +558,10 @@ impl Session {
         self.sent_ids.push(packet);
         self.dump_packet(crate::dump::CLIENTBOUND, packet, body);
         batch::push_packet(&mut self.batch, packet, body);
+        if self.batch.len() >= self.shared.config.max_batch_size {
+            // One translation step must not build an unbounded batch.
+            self.flush_batch();
+        }
     }
 
     fn dump_packet(&mut self, kind: u8, packet: u32, body: &[u8]) {
@@ -539,9 +579,18 @@ impl Session {
         }
         let payload = self.codec.encode(&self.batch);
         self.batch.clear();
-        match &mut self.link {
-            Link::Rak(rak) => rak.send_game(&payload),
-            Link::Net(net) => net.send_game(&payload),
+        let overloaded = match &mut self.link {
+            Link::Rak(rak) => {
+                rak.send_game(&payload);
+                rak.overloaded()
+            }
+            Link::Net(net) => {
+                net.send_game(&payload);
+                net.overloaded(self.shared.config.raknet.max_send_queue)
+            }
+        };
+        if overloaded && self.closing.is_none() {
+            self.close_silently("the client does not keep up with the data sent");
         }
     }
 
@@ -570,7 +619,7 @@ impl Session {
         } else {
             log::info!(
                 "Bedrock connection {} closed during {:?}: {message}",
-                self.peer,
+                self.shown(),
                 self.phase
             );
         }
@@ -590,7 +639,7 @@ impl Session {
         } else {
             log::info!(
                 "Bedrock connection {} lost during {:?}: {why}",
-                self.peer,
+                self.shown(),
                 self.phase
             );
         }
@@ -600,7 +649,7 @@ impl Session {
         };
         log::info!(
             "Bedrock connection {} after {:.1}s: sent {}, received {}; {transport}",
-            self.peer,
+            self.shown(),
             self.started.elapsed().as_secs_f32(),
             self.sent_ids,
             self.received_ids
@@ -656,13 +705,25 @@ impl Session {
             return;
         }
         let (overloaded, backlog) = match &self.link {
-            Link::Rak(rak) => (rak.overloaded(), rak.backlog()),
+            Link::Rak(rak) => (rak.overloaded() || rak.stalled(now), rak.backlog()),
             Link::Net(net) => (net.overloaded(c.raknet.max_send_queue), net.backlog()),
         };
-        if overloaded {
+        let pre_login = matches!(
+            self.phase,
+            Phase::NetworkSettings | Phase::Login | Phase::Handshake
+        );
+        if overloaded || (pre_login && backlog > PRE_LOGIN_SEND_QUEUE) {
             self.kick("Connection too slow");
             return;
         }
+        if pre_login
+            && self.phase != Phase::Handshake
+            && now.saturating_duration_since(self.started) > PRE_LOGIN_TIMEOUT
+        {
+            self.kick("Login timed out");
+            return;
+        }
+        self.resync_inventory(now);
         self.flush_book(now);
         // Chunk flow control: acknowledge a batch once RakNet has sent most of it.
         let backlog_ok = backlog < self.shared.config.chunk_backlog;
@@ -967,6 +1028,7 @@ impl Session {
             w.listed.insert(self.uuid);
         }
         self.phase = Phase::Playing;
+        self.pending = None;
         for (packet, body) in std::mem::take(&mut self.held) {
             self.send(packet, &body);
         }
@@ -1200,13 +1262,12 @@ impl Session {
 
 impl Drop for Session {
     fn drop(&mut self) {
+        // A newer session of the same player (a second login) owns the entries by now.
         if self.uuid != 0
+            && self.shared.forms.leave(self.uuid, &self.events_tx)
             && let Ok(mut skins) = self.shared.skins.lock()
         {
             skins.remove(&self.uuid);
-        }
-        if self.uuid != 0 {
-            self.shared.forms.leave(self.uuid);
         }
         if let Some(key) = &self.claimed_name {
             self.shared.names.release(key, self.uuid);
@@ -1221,12 +1282,15 @@ pub(crate) async fn run(
     peer: SocketAddr,
     link: Link,
     mut datagrams: mpsc::Receiver<(SocketAddr, Vec<u8>)>,
+    pending: crate::PendingSlot,
 ) {
+    let shown = soulshale_net::logged_addr(peer, shared.config.log_ips);
     match &link {
-        Link::Rak(rak) => log::info!("Bedrock connection from {peer} (MTU {})", rak.mtu()),
-        Link::Net(_) => log::info!("Bedrock connection from {peer} (NetherNet)"),
+        Link::Rak(rak) => log::info!("Bedrock connection from {shown} (MTU {})", rak.mtu()),
+        Link::Net(_) => log::info!("Bedrock connection from {shown} (NetherNet)"),
     }
     let mut s = Session::new(shared, peer, link, Instant::now());
+    s.pending = Some(pending);
     let mut java: Option<mpsc::Receiver<Vec<u8>>> = None;
     let mut events = s.events_rx.take();
     let mut tick = tokio::time::interval(Duration::from_millis(10));

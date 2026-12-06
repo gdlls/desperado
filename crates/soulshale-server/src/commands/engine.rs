@@ -65,15 +65,39 @@ impl Callback {
         matches!(self, Callback::Empty)
     }
 
+    /// Whether it holds further callbacks (chains of them can be as deep as an execution is
+    /// long: they are walked and dropped without recursion).
+    fn is_nested(&self) -> bool {
+        matches!(self, Callback::Chain(_) | Callback::Announce(_))
+    }
+
     /// `onResult`.
     pub(crate) fn fire(&self, env: &mut Env<'_>, success: bool, value: i32) {
-        match self {
-            Callback::Empty => {}
-            Callback::Store(store) => execute::store(store, env, success, value),
-            Callback::Chain(pair) => {
-                pair.0.fire(env, success, value);
-                pair.1.fire(env, success, value);
+        if !self.is_nested() {
+            self.fire_one(env, success, value);
+            return;
+        }
+        let mut pending = vec![self];
+        while let Some(callback) = pending.pop() {
+            match callback {
+                Callback::Chain(pair) => {
+                    pending.push(&pair.1);
+                    pending.push(&pair.0);
+                }
+                Callback::Announce(inner) => {
+                    callback.fire_one(env, success, value);
+                    pending.push(&inner.2);
+                }
+                _ => callback.fire_one(env, success, value),
             }
+        }
+    }
+
+    /// `onResult` of this callback alone (an announcement without its inner callback).
+    fn fire_one(&self, env: &mut Env<'_>, success: bool, value: i32) {
+        match self {
+            Callback::Empty | Callback::Chain(_) => {}
+            Callback::Store(store) => execute::store(store, env, success, value),
             Callback::Accumulate(acc) => {
                 acc.any.store(true, Ordering::Relaxed);
                 let _ = acc
@@ -83,7 +107,7 @@ impl Callback {
                     });
             }
             Callback::Announce(inner) => {
-                let (source, id, next) = &**inner;
+                let (source, id, _) = &**inner;
                 source.send_success(
                     env.global,
                     Component::translatable_args(
@@ -95,7 +119,6 @@ impl Callback {
                     ),
                     true,
                 );
-                next.fire(env, success, value);
             }
             Callback::Record(out) => out
                 .lock()
@@ -119,6 +142,39 @@ impl Callback {
                         .push(c.source.clone());
                 }
             }
+        }
+    }
+}
+
+impl Drop for Callback {
+    fn drop(&mut self) {
+        // Unlinks nested callbacks this one alone holds, so dropping a deep chain does not
+        // recurse once per link.
+        fn unlink(callback: &mut Callback, out: &mut Vec<Callback>) {
+            let mut take = |c: &mut Callback| {
+                if c.is_nested() {
+                    out.push(std::mem::take(c));
+                }
+            };
+            match callback {
+                Callback::Chain(pair) => {
+                    if let Some(pair) = Arc::get_mut(pair) {
+                        take(&mut pair.0);
+                        take(&mut pair.1);
+                    }
+                }
+                Callback::Announce(inner) => {
+                    if let Some(inner) = Arc::get_mut(inner) {
+                        take(&mut inner.2);
+                    }
+                }
+                _ => {}
+            }
+        }
+        let mut pending = Vec::new();
+        unlink(self, &mut pending);
+        while let Some(mut callback) = pending.pop() {
+            unlink(&mut callback, &mut pending);
         }
     }
 }
@@ -1074,5 +1130,25 @@ fn run_command(line: &Line, source: &CommandSource, mods: Mods, env: &mut Env<'_
 pub(crate) fn handle_error(source: &CommandSource, env: &Env<'_>, e: &CommandError, forked: bool) {
     if !forked {
         source.send_failure(env.global, super::error_message(e));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A chain as deep as `return run function` under `execute store` builds over a long
+    /// execution drops without recursing once per link.
+    #[test]
+    fn deep_callback_chains_drop_without_recursion() {
+        let count = Arc::new(AtomicI32::new(0));
+        let mut chain = Callback::Empty;
+        for _ in 0..1_000_000 {
+            chain = Callback::chain(&Callback::Count(Arc::clone(&count)), &chain);
+            chain = Callback::chain(&chain, &Callback::Count(Arc::clone(&count)));
+        }
+        assert!(chain.is_nested());
+        drop(chain);
+        assert_eq!(Arc::strong_count(&count), 1);
     }
 }

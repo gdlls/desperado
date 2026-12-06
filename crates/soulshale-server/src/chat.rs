@@ -1,7 +1,6 @@
 //! Chat and command requests of players, handled on their world thread after their packets
 //! (Vanilla's `ServerGamePacketListenerImpl.handleChat` and friends, `PlayerList.broadcastChatMessage`).
 
-use soulshale_game::entities::Entities;
 use soulshale_game::player::chat::{ChainError, ChatMessage, MessageBody, now_millis};
 use soulshale_game::player::{ChatRequest, PacketSink};
 use soulshale_protocol::chat::{ChatSessionData, ChatTypeBound};
@@ -45,7 +44,7 @@ pub(crate) fn handle_requests(
                     salt,
                     last_seen,
                 };
-                chat(&mut level.entities, global, id, uuid, signature, body)
+                chat(level, global, (id, world), uuid, signature, body)
             }
             ChatRequest::Session(data) => {
                 session(global, uuid, data);
@@ -84,14 +83,14 @@ pub(crate) fn handle_requests(
 /// `handleChat` after the last-seen update: unpack the message from the chain and broadcast it.
 /// Returns a kick reason when the player spams.
 fn chat(
-    entities: &mut Entities,
+    level: &mut soulshale_game::level::Level,
     global: &Global,
-    id: EntityId,
+    (id, world): (EntityId, crate::world::WorldId),
     uuid: u128,
     signature: Option<soulshale_protocol::chat::MessageSignature>,
     body: MessageBody,
 ) -> Option<Component> {
-    let player = entities.player_mut(id)?;
+    let player = level.entities.player_mut(id)?;
     let name = player.profile.name.clone();
     // Virtual connections (Bedrock players) cannot sign; their identity is vouched for.
     let enforce = global.chat.enforce_secure && !player.connection.is_virtual;
@@ -107,9 +106,12 @@ fn chat(
             return None;
         }
     };
-    if !deliver(global, &name, uuid, message) {
-        return None;
-    }
+    // A message a plugin cancelled still counts towards the spam limit. The chat event's
+    // handlers read the player's world like Paper's (on its owner, read-only).
+    let hooks = crate::plugins::Hooks::of_world(global, world);
+    let mut view = hooks.view(soulshale_game::hooks::HookWorld::of(level));
+    deliver(global, Some(&mut view), &name, uuid, message);
+    let player = level.entities.player_mut(id)?;
     let spam = &mut player.connection.chat.chat_spam;
     spam.increment();
     (!spam.is_under_threshold() && global.access.op_level(uuid).is_none())
@@ -117,27 +119,42 @@ fn chat(
 }
 
 /// Bukkit's `Player.chat` by a plugin: `text` as an unsigned message of the player
-/// (`PlayerChatMessage.unsigned`), delivered like the player's own.
-pub(crate) fn plugin_chat(global: &Global, name: &str, uuid: u128, text: &str) {
+/// (`PlayerChatMessage.unsigned`), delivered like the player's own; `world` is the player's
+/// world, lent by the calling plugin's owner.
+pub(crate) fn plugin_chat(
+    global: &Global,
+    world: &mut dyn soulshale_plugin_host::v2::World,
+    name: &str,
+    uuid: u128,
+    text: &str,
+) {
     deliver(
         global,
+        Some(world),
         name,
         uuid,
         ChatMessage::unsigned(uuid, text.to_owned()),
     );
 }
 
-/// The chat event, then the broadcast of a player's message; `false` when a plugin cancelled
-/// it.
-fn deliver(global: &Global, name: &str, uuid: u128, mut message: ChatMessage) -> bool {
+/// The chat event (with the player's world for its handlers to read), then the broadcast of a
+/// player's message; `false` when a plugin cancelled it.
+fn deliver(
+    global: &Global,
+    world: Option<&mut dyn soulshale_plugin_host::v2::World>,
+    name: &str,
+    uuid: u128,
+    mut message: ChatMessage,
+) -> bool {
     // Bukkit's `AsyncPlayerChatEvent`: cancelled, nobody sees the message; a new text is
     // shown as its unsigned content (`PlayerChatMessage.withUnsignedContent`), the signature
     // stays. A whole line (a plugin's chat format) goes with the raw chat type, like Paper.
     let (mut chat_type, mut log_key) = (global.chat_types.chat, "chat.type.text");
     if global.plugins.wants(soulshale_abi::event::PLAYER_CHAT) {
-        let decision = global
-            .plugins
-            .player_chat(uuid, name, &message.decorated_content().plain());
+        let decision =
+            global
+                .plugins
+                .player_chat(world, uuid, name, &message.decorated_content().plain());
         if decision.cancelled {
             return false;
         }

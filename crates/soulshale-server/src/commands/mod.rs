@@ -6,7 +6,9 @@
 
 mod admin_cmd;
 mod advancement_cmd;
+mod backup_cmd;
 mod bans;
+pub(crate) mod blocklog_cmd;
 mod blocks_cmd;
 mod border_cmd;
 mod bossbar_cmd;
@@ -20,9 +22,11 @@ mod engine;
 mod entities_cmd;
 pub(crate) mod exec;
 mod execute;
+mod fork_cmd;
 pub(crate) mod functions;
 pub(crate) mod gametest;
 pub(crate) mod items;
+mod lag_cmd;
 mod locate;
 pub(crate) mod loot_cmd;
 pub(crate) mod nbt_ops;
@@ -33,7 +37,9 @@ mod player_data;
 pub(crate) mod plugin_manager;
 pub(crate) mod plugin_run;
 pub(crate) mod plugins_cmd;
+mod pregen_cmd;
 mod schedule;
+mod schedule_cmd;
 mod scores;
 mod select;
 mod slot_source;
@@ -47,6 +53,9 @@ pub(crate) mod system_cmd;
 pub(crate) mod teams;
 mod text;
 mod tracker;
+mod trim_cmd;
+mod tunnel_cmd;
+mod voice_cmd;
 pub(crate) mod world_cmd;
 
 use std::collections::HashMap;
@@ -69,6 +78,7 @@ pub(crate) use data_cmd::merge_compound;
 pub(crate) use entities_cmd::{dismount, hurt_any, kill_any, mount, mount_refusal};
 pub(crate) use exec::permission_event;
 pub(crate) use execute::summon_for;
+pub(crate) use lag_cmd::lag_finished;
 pub(crate) use locate::{plugin_locate, plugin_locate_biome};
 pub(crate) use operator::handle as handle_admin;
 pub(crate) use particle::particle;
@@ -76,6 +86,8 @@ pub(crate) use player_data::add_experience;
 pub(crate) use select::{find_uuid, local as local_target};
 pub(crate) use soulshale_cmd::profile_finished;
 pub(crate) use sound::{send_post_effects, sound_source};
+#[cfg(test)]
+pub(crate) use source::RconOutput;
 pub(crate) use source::{CommandSource, SourceKind};
 pub(crate) use survival::{Weather, clock_changed, on_game_rule_changed, set_weather};
 pub(crate) use world_cmd::sprint_finished;
@@ -125,6 +137,43 @@ impl<'a> Env<'a> {
             return Some(&mut *self.level);
         }
         self.others.get_mut(world.index())?.as_deref_mut()
+    }
+
+    /// A target's level and entity, when its world is this one or at hand (`clear`, `give` and
+    /// the other player commands reach every dimension at once, like Vanilla).
+    pub(crate) fn target_level(
+        &mut self,
+        target: &select::Target,
+    ) -> Option<(
+        &mut soulshale_game::level::Level,
+        soulshale_world::entity::EntityId,
+    )> {
+        if let Some(id) = target.entity {
+            return Some((&mut *self.level, id));
+        }
+        let level = self.others.get_mut(target.world.index())?.as_deref_mut()?;
+        let id = select::find_uuid(&level.entities, target.uuid)?;
+        Some((level, id))
+    }
+
+    /// Runs `f` on `target` as seen from its own world: there with its `entity` set when that
+    /// is another world at hand, else here.
+    pub(crate) fn at_target<R>(
+        &mut self,
+        target: &select::Target,
+        f: impl FnOnce(&mut Env<'a>, &select::Target) -> R,
+    ) -> R {
+        if target.entity.is_none()
+            && target.world != self.world
+            && let Some(id) = self
+                .level_ref(target.world)
+                .and_then(|level| select::find_uuid(&level.entities, target.uuid))
+        {
+            let mut local = target.clone();
+            local.entity = Some(id);
+            return self.at(target.world, |env| f(env, &local));
+        }
+        f(self, target)
     }
 
     /// [`Self::level_of`] for reading.
@@ -720,9 +769,20 @@ pub(crate) fn run_player_command(
             }
         }
     };
-    let decision = global.plugins.player_command(uuid, &name, command);
+    // The handlers of the command event read the player's world like Paper's (read-only).
+    let decision = {
+        let hooks = crate::plugins::Hooks::of_world(global, world);
+        let mut view = hooks.view(soulshale_game::hooks::HookWorld::of(level));
+        global
+            .plugins
+            .player_command(Some(&mut view), uuid, &name, command)
+    };
     if decision.cancelled {
-        return None;
+        // A cancelled command still counts towards the spam limit.
+        return level
+            .entities
+            .player_mut(id)
+            .and_then(|player| command_spam(player, global, uuid));
     }
     let replaced = decision.text.map(|t| match t {
         soulshale_plugin_host::NewText::Plain(s) | soulshale_plugin_host::NewText::Json(s) => s,
@@ -734,7 +794,7 @@ pub(crate) fn run_player_command(
         _ => (parse, signed_arguments),
     };
     let command = replaced.as_deref().unwrap_or(command);
-    log::info!("{name} issued server command: /{command}");
+    log::info!("{name} issued server command: /{}", logged_command(command));
     let mut env = Env {
         level,
         global,
@@ -753,6 +813,20 @@ pub(crate) fn run_player_command(
         Err(e) => command_failed(&source, global, &e, command, || unknown),
     }
     command_spam(env.level.entities.player_mut(id)?, global, uuid)
+}
+
+/// Characters of a command line the log shows.
+const LOGGED_COMMAND_CHARS: usize = 1024;
+
+/// A command line as the log shows it: long ones cut, with how much is left out.
+fn logged_command(command: &str) -> std::borrow::Cow<'_, str> {
+    match command.char_indices().nth(LOGGED_COMMAND_CHARS) {
+        None => std::borrow::Cow::Borrowed(command),
+        Some((cut, _)) => {
+            let rest = command[cut..].chars().count();
+            std::borrow::Cow::Owned(format!("{}... ({rest} more characters)", &command[..cut]))
+        }
+    }
 }
 
 /// `detectCommandRateSpam`: the kick reason once a player who is no operator sent commands
@@ -897,24 +971,102 @@ pub(crate) fn run_quiet_command(
     run_server_command_at(world, others, global, line, SourceKind::Server, pos, None);
 }
 
+/// A recorded command of a replayed player: run as its bot, at the game master level (never
+/// above, whatever the recording says), on the replay world alone and without feedback.
+pub(crate) fn run_replay_command(world: &mut ServerWorld, global: &Global, bot: u128, line: &str) {
+    let command = line.trim().trim_start_matches('/');
+    let Some(arc) = global.arc() else {
+        return;
+    };
+    let id = world.id();
+    let entities = &world.level().entities;
+    let Some(entity) = entities.player_by_uuid(bot) else {
+        return;
+    };
+    let (Some(e), Some(target)) = (
+        entities.store.get(entity),
+        select::local(entities, id, entity),
+    ) else {
+        return;
+    };
+    let source = CommandSource::new(
+        arc,
+        SourceKind::Server,
+        soulshale_game::commands::level::GAMEMASTERS,
+        id,
+        e.pos(),
+        (e.rot().y_rot, e.rot().x_rot),
+        Some(target.source_entity(global)),
+    );
+    let Ok(parsed) = global.commands().parse_command(command, &source) else {
+        return;
+    };
+    let mut env = Env {
+        level: world.level_mut(),
+        global,
+        world: id,
+        others: Vec::new(),
+    };
+    let line = engine::Line {
+        parsed: Arc::new(parsed),
+        signed: None,
+    };
+    run_line(&mut env, line, source);
+}
+
 /// An RCON command (`DedicatedServer.runCommand`), run on the overworld with the `others`
-/// at hand: its feedback.
+/// at hand: its feedback goes to `reply`. A command that answers later (`/soulshale` between
+/// the ticks or from a thread of its own) still holds its source: `reply` waits for it up to
+/// [`RCON_WAIT`] on a thread; what comes after that goes to the log.
 pub(crate) fn run_rcon_command(
     world: &mut ServerWorld,
     others: OtherLevels<'_>,
     global: &Global,
     line: &str,
-) -> String {
-    let buffer = Arc::new(std::sync::Mutex::new(String::new()));
+    reply: Box<dyn FnOnce(String) + Send>,
+) {
+    let out = Arc::new(source::RconOutput::default());
     let pos = global.systems.spawn();
-    let kind = SourceKind::Rcon(Arc::clone(&buffer));
+    let kind = SourceKind::Rcon(Arc::clone(&out));
     run_server_command_at(world, others, global, line, kind, pos, None);
-    std::mem::take(
-        &mut *buffer
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner),
-    )
+    if Arc::strong_count(&out) == 1 {
+        reply(out.answer());
+        return;
+    }
+    // Shared with the thread, so that the answer also goes out when it cannot start.
+    let slot = Arc::new(std::sync::Mutex::new(Some((out, reply))));
+    let in_thread = Arc::clone(&slot);
+    let take = |slot: &std::sync::Mutex<Option<_>>| {
+        slot.lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take()
+    };
+    let spawned = std::thread::Builder::new()
+        .name("RCON answer".to_owned())
+        .spawn(move || {
+            let Some((out, reply)) = take(&in_thread) else {
+                return;
+            };
+            let deadline = std::time::Instant::now() + RCON_WAIT;
+            while Arc::strong_count(&out) > 1 && std::time::Instant::now() < deadline {
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            let mut text = out.answer();
+            if Arc::strong_count(&out) > 1 {
+                text.push_str("\n(continues in the background; the rest goes to the server log)");
+            }
+            reply(text);
+        });
+    if let Err(e) = spawned {
+        log::warn!("Cannot start the thread of an RCON answer: {e}");
+        if let Some((out, reply)) = take(&slot) {
+            reply(out.answer());
+        }
+    }
 }
+
+/// How long an RCON answer waits for feedback that comes after the command.
+const RCON_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
 
 /// The dispatcher of one world's command blocks and command block minecarts
 /// (`BaseCommandBlock.performCommand`).
@@ -1104,7 +1256,7 @@ pub(crate) fn run_collected(
     world: &mut ServerWorld,
     global: &Global,
     line: &str,
-    buffer: &Arc<std::sync::Mutex<String>>,
+    buffer: &Arc<source::RconOutput>,
 ) {
     run_server_command(world, global, line, SourceKind::Rcon(Arc::clone(buffer)));
 }

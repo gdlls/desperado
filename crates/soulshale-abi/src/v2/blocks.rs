@@ -18,6 +18,24 @@ decl! {
             /// The most blocks one `get_box` or `set_box` call covers.
             MAX_BOX_VOLUME = 1 << 24,
         }
+        /// Since 2.6. Properties of a block position for `prop` and `set_prop`.
+        pub mod block_prop: u32 {
+            /// The temperature there (`Biome.getTemperature(pos, seaLevel)`: the biome's
+            /// with its modifier, lowered above the sea level), a [`value_tag::FLOAT`]; read
+            /// only.
+            TEMPERATURE = 1,
+            /// A sign's `playerWhoMayEdit`, a [`value_tag::UUID`], nil for nobody. Not saved.
+            SIGN_EDITOR = 2,
+            /// Whether a plugin keeps a chest, ender chest, barrel or shulker box open
+            /// (Paper's `Lidded.isOpen`). Setting true opens it as Paper's `Lidded.open` (the
+            /// plugin counts as one viewer more: the lid opens, the sound plays), false takes
+            /// that viewer away (`Lidded.close`; it closes unless players look into it). Not
+            /// saved.
+            LID_OPEN = 3,
+            /// Whether a chest cannot be opened (`ChestBlock.isChestBlockedAt`: a block that
+            /// conducts redstone or a sitting cat above it), read only.
+            CHEST_BLOCKED = 4,
+        }
         /// What `destroy` does besides removing the block. Since 2.1.
         pub mod destroy_flag: u32 {
             /// Drops the block's loot (rolled with the tool and the breaker).
@@ -89,7 +107,7 @@ interface! {
     /// Blocks on their owner. States are numeric ([`BlockState`]); `parse_state` and
     /// `state_text` convert them from and to text. Block arrays over a [`BlockBox`] are indexed
     /// `((y - min.y) * size_z + (z - min.z)) * size_x + (x - min.x)`.
-    pub interface Blocks = "soulshale.blocks" (2, 5), export soulshale_blocks {
+    pub interface Blocks = "soulshale.blocks" (2, 6), export soulshale_blocks {
         /// The state of a text (`minecraft:stone`, `minecraft:oak_log[axis=x]`).
         fn parse_state(plugin: PluginId, text: Str) -> BlockState [global];
         /// The text of a state, e.g. `minecraft:oak_log[axis=y]`.
@@ -180,6 +198,11 @@ interface! {
         /// Since 2.5. Whether the block at `pos` suffocates entities in it
         /// (`BlockState.isSuffocating`).
         fn is_suffocating(ctx: Ctx, world: WorldHandle, pos: BlockPos) -> Bool [read(world, pos)];
+        /// Since 2.6. A property of the block position ([`block_prop`]);
+        /// [`status::INVALID_ARGUMENT`] where the block has none.
+        fn prop(ctx: Ctx, world: WorldHandle, pos: BlockPos, prop: u32) -> Value [read(world, pos)];
+        /// Since 2.6. Sets a property of the block position ([`block_prop`]).
+        fn set_prop(ctx: Ctx, world: WorldHandle, pos: BlockPos, prop: u32, value: In<Value>) [write(world, pos)];
     }
 }
 

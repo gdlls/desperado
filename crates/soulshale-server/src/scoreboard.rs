@@ -356,12 +356,15 @@ pub(crate) fn died(
     let victim_kind = entities.store.get(victim).map(|e| e.kind());
     let team = global.systems.scoreboard().team_of(&name).cloned();
     if victim_player && let Some(message) = message {
+        // A message naming a vanished victim or killer reaches only who may know of them.
+        let killer_uuid = killer.and_then(|k| entities.store.get(k).map(|e| e.uuid()));
+        let about = [uuid, killer_uuid.unwrap_or(uuid)];
         // `broadcastSystemMessage` logs the message (`MinecraftServer.sendSystemMessage`).
         let broadcast = || {
             log::info!("System chat: {}", global.english(message));
             global
                 .players
-                .broadcast_system(message.clone(), false, None);
+                .broadcast_system_about(message.clone(), &about, |_| true);
         };
         match &team {
             None => broadcast(),
@@ -370,14 +373,20 @@ pub(crate) fn died(
                 Visibility::Never => {}
                 // `broadcastSystemToTeam`: the other members.
                 Visibility::HideForOtherTeams => {
-                    global.players.broadcast_system_to(message.clone(), |p| {
-                        p != name && t.players.iter().any(|m| m == p)
-                    })
+                    global
+                        .players
+                        .broadcast_system_about(message.clone(), &about, |p| {
+                            p != name && t.players.iter().any(|m| m == p)
+                        });
                 }
                 // `broadcastSystemToAllExceptTeam`.
-                Visibility::HideForOwnTeam => global
-                    .players
-                    .broadcast_system_to(message.clone(), |p| !t.players.iter().any(|m| m == p)),
+                Visibility::HideForOwnTeam => {
+                    global
+                        .players
+                        .broadcast_system_about(message.clone(), &about, |p| {
+                            !t.players.iter().any(|m| m == p)
+                        });
+                }
             },
         }
     }

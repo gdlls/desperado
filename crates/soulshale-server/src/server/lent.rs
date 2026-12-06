@@ -106,8 +106,11 @@ impl<'a> LentWorlds<'a> {
                 &spec.name,
                 &key,
             );
-            let saved = crate::worlds::saved_world(&folder.path, &key, spec.environment)
-                .map_err(|_| status::INVALID_ARGUMENT)?;
+            let saved =
+                crate::worlds::saved_world(&folder.path, &key, spec.environment).map_err(|e| {
+                    log::warn!("Cannot load the world {}: {e}", spec.name);
+                    status::INVALID_ARGUMENT
+                })?;
             if saved.is_none() {
                 return Err(status::NOT_FOUND);
             }

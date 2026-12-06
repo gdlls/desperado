@@ -527,6 +527,24 @@ fn vec3_list(v: Vec3) -> Tag {
 /// data for players and items.
 pub fn save_full(entities: &Entities, id: EntityId) -> Option<Compound> {
     let mut nbt = save_own(entities, id)?;
+    // `Leashable.writeLeashData`: the holder, a knot by its block.
+    if let Some(holder) = entities
+        .leashes
+        .get(&id)
+        .and_then(|&h| entities.store.get(h))
+    {
+        let leash = match entities.knots.get(holder.kind_row()) {
+            Some(k) if holder.kind() == ids::LEASH_KNOT => {
+                Tag::IntArray(vec![k.pos.x, k.pos.y, k.pos.z])
+            }
+            _ => {
+                let mut c = Compound::new();
+                c.insert("UUID", super::nbt::uuid_tag(holder.uuid()));
+                Tag::Compound(c)
+            }
+        };
+        nbt.insert("leash", leash);
+    }
     // `saveWithoutId`: the passengers as `saveAsPassenger` writes them (players are left out).
     let passengers: Vec<Tag> = entities
         .riding

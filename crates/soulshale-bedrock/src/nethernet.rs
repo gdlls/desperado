@@ -47,8 +47,8 @@ const UNRELIABLE: &str = "UnreliableDataChannel";
 const MAX_HEAD: usize = 8 << 10;
 const MAX_BODY: usize = 64 << 10;
 /// Signaling connections at the same time, in total and from one address (an IPv6 /64).
-const MAX_HTTP: usize = 64;
-const MAX_HTTP_PER_IP: u32 = 4;
+const MAX_HTTP: usize = 256;
+const MAX_HTTP_PER_IP: u32 = 2;
 const HTTP_TIMEOUT: Duration = Duration::from_secs(10);
 /// Time to send the request head.
 const HEAD_TIMEOUT: Duration = Duration::from_secs(3);
@@ -136,10 +136,20 @@ impl Hub {
         if let Ok(mut s) = self.sessions.lock() {
             s.remove(ufrag);
         }
+        self.release_ip(ip);
+        let _ = self.closed.send(None);
+    }
+
+    /// Counts a connection of `ip` (either transport) if it has fewer than `max`.
+    pub(crate) fn admit_ip(&self, ip: IpAddr, max: u32) -> bool {
+        self.per_ip.lock().is_ok_and(|mut p| p.admit(ip, max))
+    }
+
+    /// Forgets a connection of `ip`.
+    pub(crate) fn release_ip(&self, ip: IpAddr) {
         if let Ok(mut p) = self.per_ip.lock() {
             p.release(ip);
         }
-        let _ = self.closed.send(None);
     }
 }
 
@@ -357,7 +367,10 @@ async fn request(
                     body: answer,
                 },
                 Err((code, why)) => {
-                    log::info!("Bedrock NetherNet offer from {from} refused: {why}");
+                    log::info!(
+                        "Bedrock NetherNet offer from {} refused: {why}",
+                        soulshale_net::logged_addr(from, shared.config.log_ips)
+                    );
                     Response::text(code, &why)
                 }
             }
@@ -474,7 +487,9 @@ fn parse_offer(sdp: &str) -> Option<Offer<'_>> {
 
 /// The candidate address: where the client reached the signaling, with the UDP port. A host
 /// name (behind NAT the only way to learn the public address) must be a valid DNS name; it is
-/// resolved by at most [`LOOKUPS`] lookups at a time and the result is kept for a while.
+/// resolved by at most [`LOOKUPS`] lookups at a time and the result is kept for a while. With
+/// every lookup busy (names that do not answer) an expired result is used again, or else the
+/// local address: client-chosen names cannot block joins.
 async fn public_address(
     hub: &Hub,
     host: &str,
@@ -499,12 +514,17 @@ async fn public_address(
     }
     let key = format!("{}:{port}", name.to_ascii_lowercase());
     let now = Instant::now();
-    if let Some(&(found, at)) = hub.names.lock().ok()?.get(&key)
+    let cached = hub.names.lock().ok()?.get(&key).copied();
+    if let Some((found, at)) = cached
         && now.saturating_duration_since(at) < LOOKUP_TTL
     {
         return found;
     }
-    let _lookup = hub.lookups.try_acquire().ok()?;
+    let Ok(_lookup) = hub.lookups.try_acquire() else {
+        return cached
+            .and_then(|(found, _)| found)
+            .or(Some(SocketAddr::new(local.ip(), udp_port)));
+    };
     let found: Vec<SocketAddr> =
         tokio::time::timeout(LOOKUP_TIMEOUT, tokio::net::lookup_host(key.as_str()))
             .await
@@ -518,15 +538,29 @@ async fn public_address(
         .or_else(|| found.first())
         .copied();
     if let Ok(mut names) = hub.names.lock() {
-        if names.len() >= MAX_LOOKUPS_KEPT {
-            names.retain(|_, (_, at)| now.saturating_duration_since(*at) < LOOKUP_TTL);
+        if names.len() >= MAX_LOOKUPS_KEPT && !names.contains_key(&key) {
+            // Failed and expired lookups go first; resolved names only make room for each
+            // other, the oldest first.
+            names.retain(|_, (f, at)| {
+                f.is_some() && now.saturating_duration_since(*at) < LOOKUP_TTL
+            });
             if names.len() >= MAX_LOOKUPS_KEPT {
-                names.clear();
+                found?;
+                let oldest = names
+                    .iter()
+                    .min_by_key(|(_, (_, at))| *at)
+                    .map(|(k, _)| k.clone());
+                if let Some(oldest) = oldest {
+                    names.remove(&oldest);
+                }
             }
         }
-        names.insert(key, (found, now));
+        // A failed lookup never replaces a name that resolved before.
+        if found.is_some() || cached.is_none_or(|(f, _)| f.is_none()) {
+            names.insert(key, (found, now));
+        }
     }
-    found
+    found.or_else(|| cached.and_then(|(f, _)| f))
 }
 
 /// Whether `name` is a DNS host name (letters, digits and hyphens in dot-separated labels).
@@ -554,6 +588,8 @@ async fn accept(
     socket: &Arc<UdpSocket>,
 ) -> Result<String, (u16, String)> {
     let bad = |why: &str| (400u16, why.to_owned());
+    let pending = crate::PendingSlot::take(&shared.pending, shared.config.max_pending_logins)
+        .ok_or_else(|| (503u16, "too many logins in progress".to_owned()))?;
     let offer = parse_offer(sdp).ok_or_else(|| bad("malformed SDP offer"))?;
     let client_key = match offer.identity {
         Some(identity) => Some(verify_identity(identity, offer.fingerprint).map_err(|e| bad(&e))?),
@@ -582,11 +618,7 @@ async fn accept(
     {
         let mut sessions = hub.sessions.lock().map_err(|_| (503, "poisoned".into()))?;
         let full = sessions.len() >= usize::try_from(shared.config.max_connections).unwrap_or(0);
-        let admitted = !full
-            && hub
-                .per_ip
-                .lock()
-                .is_ok_and(|mut p| p.admit(from.ip(), shared.config.max_connections_per_ip));
+        let admitted = !full && hub.admit_ip(from.ip(), shared.config.max_connections_per_ip);
         if !admitted {
             return Err((503, "too many connections".into()));
         }
@@ -608,6 +640,7 @@ async fn accept(
             from,
             crate::session::Link::Net(Box::new(conn)),
             rx,
+            pending,
         )
         .await;
     });

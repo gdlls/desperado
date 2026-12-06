@@ -13,9 +13,14 @@ use soulshale_chunk::slots::{
 
 /// Runs a batch and returns one result per op, in op order.
 pub fn run(store: &dyn ChunkStore, ops: Vec<StoreOp>) -> Vec<StoreResult> {
+    run_with(store, ops, Priority::Urgent)
+}
+
+/// Runs a batch at `priority` and returns one result per op, in op order.
+pub fn run_with(store: &dyn ChunkStore, ops: Vec<StoreOp>, priority: Priority) -> Vec<StoreResult> {
     let (to, inbox) = CompletionTarget::channel();
     let count = ops.len();
-    store.submit(Token(0), ops, Priority::Urgent, to);
+    store.submit(Token(0), ops, priority, to);
     let mut results: Vec<Option<StoreResult>> = (0..count).map(|_| None).collect();
     let mut missing = count;
     while missing > 0 {

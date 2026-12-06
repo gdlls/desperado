@@ -1,15 +1,59 @@
 //! `logs/latest.log` like Vanilla: the console's lines without colours, written by a thread of
-//! its own. At the start the previous file becomes `logs/<yyyy-MM-dd>-<n>.log.gz` (the day it
-//! was last written, UTC like the log times).
+//! its own. At the start, at the first line of a new day (UTC like the log times) and when it
+//! reaches [`MAX_FILE_BYTES`], the file becomes `logs/<yyyy-MM-dd>-<n>.log.gz` (the day it was
+//! last written). Files are readable by their owner and group only.
 
 use std::fs::{self, File};
 use std::io::{self, BufWriter, Write as _};
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::mpsc::{self, Receiver, Sender, SyncSender, TrySendError};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use flate2::Compression;
 use flate2::write::GzEncoder;
+
+/// The name of the writer's thread.
+pub const WRITER_THREAD: &str = "Log writer";
+/// Size after which `latest.log` is archived and a new one started.
+const MAX_FILE_BYTES: u64 = 128 << 20;
+/// Lines waiting for the writer at most: past them lines are dropped (and counted) instead of
+/// holding up the thread that logs, or growing without bound.
+const QUEUE: usize = 65_536;
+
+/// The sending side of the writer: never blocks.
+pub struct LogFile {
+    tx: SyncSender<Message>,
+    dropped: AtomicUsize,
+}
+
+impl LogFile {
+    /// Queues a line; a full queue drops it.
+    pub fn line(&self, line: String) {
+        let dropped = self.dropped.load(Ordering::Relaxed);
+        if dropped > 0
+            && self
+                .tx
+                .try_send(Message::Line(format!(
+                    "[log] {dropped} lines were left out of this file (writing fell behind)\n"
+                )))
+                .is_ok()
+        {
+            self.dropped.fetch_sub(dropped, Ordering::Relaxed);
+        }
+        if let Err(TrySendError::Full(_)) = self.tx.try_send(Message::Line(line)) {
+            self.dropped.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
+    /// Waits until everything queued so far is written.
+    pub fn flush(&self) {
+        let (answer, done) = mpsc::channel();
+        if self.tx.send(Message::Flush(answer)).is_ok() {
+            let _ = done.recv();
+        }
+    }
+}
 
 /// What the writer thread gets.
 pub enum Message {
@@ -20,17 +64,41 @@ pub enum Message {
 
 /// Starts the writer thread for `<dir>/logs/latest.log`; lines sent before the file is ready
 /// wait in the channel.
-pub fn start(dir: &Path) -> io::Result<Sender<Message>> {
+pub fn start(dir: &Path) -> io::Result<LogFile> {
     let logs = dir.join("logs");
-    let (tx, rx) = mpsc::channel();
+    let (tx, rx) = mpsc::sync_channel(QUEUE);
     std::thread::Builder::new()
-        .name("Log writer".to_owned())
+        .name(WRITER_THREAD.to_owned())
         .spawn(move || {
             if let Err(e) = write(&logs, &rx) {
                 eprintln!("Cannot write {}: {e}", logs.join("latest.log").display());
             }
         })?;
-    Ok(tx)
+    Ok(LogFile {
+        tx,
+        dropped: AtomicUsize::new(0),
+    })
+}
+
+/// Creates a log file only its owner and group can read (the log holds addresses and chat).
+fn create(path: &Path, new: bool) -> io::Result<File> {
+    let mut options = fs::OpenOptions::new();
+    options.write(true);
+    if new {
+        options.create_new(true);
+    } else {
+        options.create(true).truncate(true);
+    }
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o640);
+    options.open(path)
+}
+
+/// Days since 1970 (UTC).
+fn today() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs() / 86_400)
 }
 
 fn write(logs: &Path, rx: &Receiver<Message>) -> io::Result<()> {
@@ -39,13 +107,26 @@ fn write(logs: &Path, rx: &Receiver<Message>) -> io::Result<()> {
     if let Err(e) = rotate(logs, &latest) {
         eprintln!("Cannot archive {}: {e}", latest.display());
     }
-    let mut out = BufWriter::with_capacity(64 * 1024, File::create(&latest)?);
+    let mut out = BufWriter::with_capacity(64 * 1024, create(&latest, false)?);
+    let (mut day, mut size) = (today(), 0u64);
     let mut answers = Vec::new();
     while let Ok(first) = rx.recv() {
         let mut next = Some(first);
         while let Some(message) = next {
             match message {
-                Message::Line(line) => out.write_all(line.as_bytes())?,
+                Message::Line(line) => {
+                    let len = u64::try_from(line.len()).unwrap_or(u64::MAX);
+                    if size > 0 && (size.saturating_add(len) > MAX_FILE_BYTES || today() != day) {
+                        out.flush()?;
+                        if let Err(e) = rotate(logs, &latest) {
+                            eprintln!("Cannot archive {}: {e}", latest.display());
+                        }
+                        out = BufWriter::with_capacity(64 * 1024, create(&latest, false)?);
+                        (day, size) = (today(), 0);
+                    }
+                    out.write_all(line.as_bytes())?;
+                    size = size.saturating_add(len);
+                }
                 Message::Flush(answer) => answers.push(answer),
             }
             next = rx.try_recv().ok();
@@ -69,7 +150,7 @@ fn rotate(logs: &Path, latest: &Path) -> io::Result<()> {
     };
     let target = archive_path(logs, &date(modified));
     let mut encoder = GzEncoder::new(
-        BufWriter::new(File::create_new(&target)?),
+        BufWriter::new(create(&target, true)?),
         Compression::default(),
     );
     io::copy(&mut File::open(latest)?, &mut encoder)?;
@@ -122,11 +203,9 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("soulshale-logfile-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         for line in ["first\n", "second\n"] {
-            let tx = start(&dir).unwrap();
-            tx.send(Message::Line(line.to_owned())).unwrap();
-            let (answer, done) = mpsc::channel();
-            tx.send(Message::Flush(answer)).unwrap();
-            done.recv().unwrap();
+            let file = start(&dir).unwrap();
+            file.line(line.to_owned());
+            file.flush();
         }
         let logs = dir.join("logs");
         assert_eq!(

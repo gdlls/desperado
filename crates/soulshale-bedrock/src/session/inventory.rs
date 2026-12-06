@@ -843,7 +843,7 @@ impl Session {
             if r.is_err() {
                 log::debug!(
                     "Bedrock {}: item stack request {} refused at {a:?}",
-                    self.peer,
+                    self.shown(),
                     req.id
                 );
                 ok = false;
@@ -902,9 +902,6 @@ impl Session {
             id::ITEM_STACK_RESPONSE,
             &bp::item_stack_response(&responses, self.version),
         );
-        if std::mem::take(&mut self.inventory_resync) {
-            self.send_inventory();
-        }
         Ok(())
     }
 

@@ -67,7 +67,7 @@ fn remote_run(host: &str, stamp: &str) -> Result<Value> {
     let mut versions = BTreeMap::new();
     for scenario in SCENARIOS {
         let mut per_server = Map::new();
-        for (server, _) in SERVERS {
+        for (server, _, _) in SERVERS {
             if let Some(r) = files.get(&format!("{}-{server}", scenario.name)) {
                 if let Some(v) = r["version"].as_str() {
                     versions.insert((*server).to_owned(), v.to_owned());
@@ -262,9 +262,14 @@ pub(super) fn publish_results(root: &Path, run: &Value) -> Result<()> {
     for (name, scenario) in run["scenarios"].as_object().into_iter().flatten() {
         let old = latest["scenarios"][name].take();
         let mut scenario = scenario.clone();
-        // Servers left out of this run keep their last result, marked with its date.
+        // Servers of the scenario left out of this run keep their last result, marked with its
+        // date; servers the scenario no longer runs drop out.
+        let listed = SCENARIOS
+            .iter()
+            .find(|s| s.name == name)
+            .map_or(&[][..], |s| s.servers);
         for (server, r) in old["results"].as_object().into_iter().flatten() {
-            if scenario["results"].get(server).is_none() {
+            if scenario["results"].get(server).is_none() && listed.contains(&server.as_str()) {
                 let mut r = r.clone();
                 if r["measured"].is_null() {
                     r["measured"] = json!({ "date": old["date"], "commit": old["commit"] });
@@ -422,7 +427,7 @@ pub(super) fn changes(latest: &Value, history: &[Value]) -> Vec<Change> {
                 .into_iter()
                 .map(|m| (m.key, m.label, m.unit, m.better)),
         );
-        for (server, _) in SERVERS {
+        for (server, _, _) in SERVERS {
             let value_in = |h: &Value, key: &str| -> Option<f64> {
                 if key == "headline" {
                     h["headline"][name][*server].as_f64()

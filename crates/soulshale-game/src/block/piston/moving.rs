@@ -237,7 +237,13 @@ fn moving_mut(level: &mut Level, pos: BlockPos) -> Option<&mut MovingPiston> {
 }
 
 /// `PistonMovingBlockEntity.tick(level, pos, state, entity)`.
-pub fn moving_piston_tick(level: &mut Level, pos: BlockPos, _state: BlockState) {
+pub fn moving_piston_tick(level: &mut Level, pos: BlockPos, state: BlockState) {
+    let scope = level.log_cause_begin(|_| crate::level::block_log::Cause::Piston);
+    moving_tick(level, pos, state);
+    level.log_cause_end(scope);
+}
+
+fn moving_tick(level: &mut Level, pos: BlockPos, _state: BlockState) {
     let game_time = level.game_time();
     let Some(entity) = moving_mut(level, pos) else {
         return;
@@ -279,6 +285,12 @@ pub fn moving_piston_tick(level: &mut Level, pos: BlockPos, _state: BlockState) 
 
 /// `PistonMovingBlockEntity.finalTick()`: the block lands at once.
 pub fn final_tick(level: &mut Level, pos: BlockPos) {
+    let scope = level.log_cause_begin(|_| crate::level::block_log::Cause::Piston);
+    final_tick_logged(level, pos);
+    level.log_cause_end(scope);
+}
+
+fn final_tick_logged(level: &mut Level, pos: BlockPos) {
     let Some(entity) = moving_mut(level, pos) else {
         return;
     };

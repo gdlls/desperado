@@ -352,6 +352,18 @@ fn get(w: &impl ReadWorld, entity: Uuid, p: u32) -> Result<Value> {
     if let Some(r) = super::entity_gaps::get(w, entity.to_u128(), p) {
         return r.map_err(err);
     }
+    if let Some(r) = super::body_props::get(w, entity.to_u128(), p) {
+        return r.map_err(err);
+    }
+    if let Some(r) = super::combat_props::get(w, entity.to_u128(), p) {
+        return r.map_err(err);
+    }
+    if let Some(r) = super::mob_state_props::get(w, entity.to_u128(), p) {
+        return r.map_err(err);
+    }
+    if let Some(r) = super::object_state_props::get(w, entity.to_u128(), p) {
+        return r.map_err(err);
+    }
     let v = match player_prop(p) {
         Some(v1) => player_props::player_get(w, entity.to_u128(), v1),
         None => entity_props::entity_get(w, entity.to_u128(), p),
@@ -588,6 +600,18 @@ impl EntitiesWrite for PluginWorld<'_> {
         if let Some(r) = super::entity_gaps::set(self, entity.to_u128(), p, value) {
             return r.map_err(err);
         }
+        if let Some(r) = super::body_props::set(self, entity.to_u128(), p, value) {
+            return r.map_err(err);
+        }
+        if let Some(r) = super::combat_props::set(self, entity.to_u128(), p, value) {
+            return r.map_err(err);
+        }
+        if let Some(r) = super::mob_state_props::set(self, entity.to_u128(), p, value) {
+            return r.map_err(err);
+        }
+        if let Some(r) = super::object_state_props::set(self, entity.to_u128(), p, value) {
+            return r.map_err(err);
+        }
         let v = number(value)?;
         match player_prop(p) {
             Some(v1) => player_props::player_set(self, entity.to_u128(), v1, v),
@@ -610,9 +634,6 @@ impl EntitiesWrite for PluginWorld<'_> {
     }
 
     fn set_attribute_base(&mut self, entity: Uuid, attribute: Key, base: f64) -> Result<()> {
-        if !base.is_finite() {
-            return Err(Error::invalid("the base is not finite"));
-        }
         let name = keys::require(attribute)?;
         entity_props::set_attribute_base(self, entity.to_u128(), name, base).map_err(err)
     }
@@ -635,10 +656,17 @@ impl EntitiesWrite for PluginWorld<'_> {
     }
 
     fn act(&mut self, entity: Uuid, spec: &ActionSpec) -> Result<Value> {
-        if (spec.size as usize) < size_of::<ActionSpec>() {
+        // Records of plugins built before 2.11 end before `data`.
+        if (spec.size as usize) < std::mem::offset_of!(ActionSpec, data) {
             return Err(Error::invalid("the action spec is too small"));
         }
         if let Some(r) = entity_objects::act(self, entity.to_u128(), spec) {
+            return r.map_err(err);
+        }
+        if let Some(r) = super::combat_props::act(self, entity.to_u128(), spec) {
+            return r.map_err(err);
+        }
+        if let Some(r) = super::mob_state_props::act(self, entity.to_u128(), spec) {
             return r.map_err(err);
         }
         if let Some(r) = super::entity_gap_acts::act(self, entity.to_u128(), spec) {
@@ -652,6 +680,15 @@ impl EntitiesWrite for PluginWorld<'_> {
 
     fn damage(&mut self, entity: Uuid, amount: f32, source: &DamageSpec) -> Result<bool> {
         super::hurt_props::damage(self, entity.to_u128(), amount, source)
+    }
+
+    fn act_text(&mut self, entity: Uuid, spec: &ActionSpec) -> Result<String> {
+        if (spec.size as usize) < std::mem::offset_of!(ActionSpec, data) {
+            return Err(Error::invalid("the action spec is too small"));
+        }
+        super::combat_props::act_text(self, entity.to_u128(), spec)
+            .unwrap_or(Err(soulshale_abi::status::INVALID_ARGUMENT))
+            .map_err(err)
     }
 
     fn register_attribute(&mut self, entity: Uuid, attribute: Key) -> Result<bool> {

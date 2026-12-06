@@ -66,6 +66,7 @@ final class Blocks {
         cls = cls.getSuperclass();
       }
       b.addProperty("class", cls.getSimpleName());
+      b.addProperty("interactable", interactable(block));
       net.minecraft.world.level.block.SoundType sound = block.defaultBlockState().getSoundType();
       JsonObject snd = new JsonObject();
       snd.addProperty("volume", sound.getVolume());
@@ -101,6 +102,24 @@ final class Blocks {
     root.add("shapes", shapes);
     root.add("collision_grids", grids);
     return root;
+  }
+
+  /**
+   * Whether using the block can do something: its class, or the class it extends unless that is
+   * {@code BlockBehaviour}, declares {@code useWithoutItem} or {@code useItemOn} (Bukkit's
+   * {@code Material.isInteractable}).
+   */
+  private static boolean interactable(Block block) {
+    Class<?> cls = block.getClass();
+    for (int level = 0; level < 2 && cls != null && cls != BlockBehaviour.class; level++) {
+      for (Method m : cls.getDeclaredMethods()) {
+        if (m.getName().equals("useWithoutItem") || m.getName().equals("useItemOn")) {
+          return true;
+        }
+      }
+      cls = cls.getSuperclass();
+    }
+    return false;
   }
 
   private JsonObject state(BlockState s) {

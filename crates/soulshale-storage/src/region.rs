@@ -96,6 +96,14 @@ pub struct RegionFile {
     used: Vec<bool>,
     /// Sectors of replaced records, free after the next sync.
     freed: Vec<(usize, usize)>,
+    /// Header entries are written only by [`RegionFile::sync`], after the records they point
+    /// to are durable ([`RegionFile::order_writes`]).
+    ordered: bool,
+    /// The header in memory differs from the one on disk (ordered writes).
+    header_dirty: bool,
+    /// External files of chunks stored in the region file again (or deleted), removed once
+    /// the header no longer points to them (ordered writes).
+    stale_external: Vec<ChunkPos>,
 }
 
 /// A read of [`RegionFile::read_many`].
@@ -179,6 +187,9 @@ impl RegionFile {
             timestamps: [0; 1024],
             used: vec![true; HEADER_SECTORS],
             freed: Vec::new(),
+            ordered: false,
+            header_dirty: false,
+            stale_external: Vec::new(),
         };
         let len = region.file.metadata()?.len() as usize;
         if len < HEADER_SECTORS * SECTOR {
@@ -213,6 +224,14 @@ impl RegionFile {
             }
         }
         Ok(Some(region))
+    }
+
+    /// Orders the writes for durability (`sync-chunk-writes`): header entries reach the disk
+    /// only in [`RegionFile::sync`], after the sectors they point to are synced, so a crash
+    /// leaves the previous version of a chunk readable instead of a header pointing to sectors
+    /// that never reached the disk.
+    pub fn order_writes(&mut self) {
+        self.ordered = true;
     }
 
     /// The file name (`r.<x>.<z>.mca`).
@@ -378,13 +397,10 @@ impl RegionFile {
         }
         if id & EXTERNAL != 0 {
             let path = self.external_path(pos);
-            let size = fs::metadata(&path)?.len() as usize;
-            if size > MAX_DECOMPRESSED {
-                return Err(invalid(format!("{}: too large", path.display())));
-            }
-            let mut record = Vec::with_capacity(size + 1);
+            let data = crate::files::read_limited(&path, MAX_DECOMPRESSED as u64)?;
+            let mut record = Vec::with_capacity(data.len() + 1);
             record.push(id & !EXTERNAL);
-            record.extend_from_slice(&fs::read(path)?);
+            record.extend_from_slice(&data);
             Ok(record)
         } else {
             Ok(sectors[4..4 + length].to_vec())
@@ -429,9 +445,11 @@ impl RegionFile {
         // and an unused file.
         let replaces = external && external_path.exists();
         if external {
-            fs::write(&tmp, data)?;
-            if !replaces {
-                fs::rename(&tmp, &external_path)?;
+            if replaces {
+                crate::files::write_atomic(&tmp, data, false)?;
+            } else {
+                crate::files::write_atomic(&external_path, data, false)?;
+                self.stale_external.retain(|&p| p != pos);
             }
         }
         let (id, body): (u8, &[u8]) = if external {
@@ -466,8 +484,9 @@ impl RegionFile {
         }
         if replaces {
             fs::rename(&tmp, &external_path)?;
-        } else if !external && external_path.exists() {
-            fs::remove_file(external_path)?;
+            self.stale_external.retain(|&p| p != pos);
+        } else if !external {
+            self.drop_external(pos, external_path)?;
         }
         Ok(())
     }
@@ -480,10 +499,22 @@ impl RegionFile {
         }
         self.set_entry(slot(pos), 0)?;
         let external_path = self.external_path(pos);
-        if external_path.exists() {
-            fs::remove_file(external_path)?;
+        self.drop_external(pos, external_path)
+    }
+
+    /// Removes the external file of a chunk the header no longer points to; with ordered
+    /// writes once the header is durable.
+    fn drop_external(&mut self, pos: ChunkPos, path: PathBuf) -> io::Result<()> {
+        if self.ordered {
+            if !self.stale_external.contains(&pos) && path.exists() {
+                self.stale_external.push(pos);
+            }
+            return Ok(());
         }
-        Ok(())
+        match fs::remove_file(path) {
+            Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
+            _ => Ok(()),
+        }
     }
 
     /// Points the header entry of `index` to `offset`; the old sectors wait for the next sync.
@@ -491,8 +522,12 @@ impl RegionFile {
         let now = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map_or(0, |d| d.as_secs() as u32);
-        write_at(&self.file, &offset.to_be_bytes(), (index * 4) as u64)?;
-        write_at(&self.file, &now.to_be_bytes(), (SECTOR + index * 4) as u64)?;
+        if self.ordered {
+            self.header_dirty = true;
+        } else {
+            write_at(&self.file, &offset.to_be_bytes(), (index * 4) as u64)?;
+            write_at(&self.file, &now.to_be_bytes(), (SECTOR + index * 4) as u64)?;
+        }
         let old = std::mem::replace(&mut self.offsets[index], offset);
         self.timestamps[index] = now;
         if old != 0 {
@@ -501,10 +536,36 @@ impl RegionFile {
         Ok(())
     }
 
-    /// Flushes written data to the disk and frees the sectors of replaced records.
+    /// Flushes written data to the disk and frees the sectors of replaced records. With
+    /// ordered writes the records are synced first, then the header that points to them.
     pub fn sync(&mut self) -> io::Result<()> {
         self.file.sync_data()?;
+        if self.header_dirty {
+            let _gate = gate(&self.name);
+            self.write_header()?;
+            self.file.sync_data()?;
+            for pos in std::mem::take(&mut self.stale_external) {
+                match fs::remove_file(self.external_path(pos)) {
+                    Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
+                    _ => {}
+                }
+            }
+        }
         self.release_freed();
+        Ok(())
+    }
+
+    /// Writes the header in memory (ordered writes).
+    fn write_header(&mut self) -> io::Result<()> {
+        let mut header = Vec::with_capacity(HEADER_SECTORS * SECTOR);
+        for offset in self.offsets {
+            header.extend_from_slice(&offset.to_be_bytes());
+        }
+        for time in self.timestamps {
+            header.extend_from_slice(&time.to_be_bytes());
+        }
+        write_at(&self.file, &header, 0)?;
+        self.header_dirty = false;
         Ok(())
     }
 
@@ -512,6 +573,17 @@ impl RegionFile {
     pub fn release_freed(&mut self) {
         for (start, count) in std::mem::take(&mut self.freed) {
             self.mark(start, count, false);
+        }
+    }
+}
+
+impl Drop for RegionFile {
+    /// A file closed without a sync still gets its header (without the ordering).
+    fn drop(&mut self) {
+        if self.header_dirty
+            && let Err(e) = self.write_header()
+        {
+            log::error!("Couldn't write the header of {}: {e}", self.name);
         }
     }
 }
@@ -546,6 +618,29 @@ mod tests {
         );
         assert_eq!(region.read(ChunkPos::new(3, 4)).unwrap().unwrap().1, big);
         assert_eq!(region.read(ChunkPos::new(5, 5)).unwrap(), None);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// With ordered writes the header on disk points to the new record only after the sync;
+    /// until then the previous record stays readable from the file.
+    #[test]
+    fn ordered_writes_publish_the_header_after_the_sync() {
+        let dir = std::env::temp_dir().join(format!("soulshale-region-o-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("r.0.0.mca");
+        let _ = fs::remove_file(&path);
+        let pos = ChunkPos::new(1, 2);
+        let mut region = RegionFile::open(&path, true).unwrap().unwrap();
+        region.write(pos, Compression::None, &[1; 100]).unwrap();
+        region.sync().unwrap();
+        region.order_writes();
+        region.write(pos, Compression::None, &[2; 100]).unwrap();
+        assert_eq!(region.read(pos).unwrap().unwrap().1, [2; 100]);
+        let on_disk = |path: &Path| RegionFile::open(path, false).unwrap().unwrap().read(pos);
+        assert_eq!(on_disk(&path).unwrap().unwrap().1, [1; 100]);
+        region.sync().unwrap();
+        assert_eq!(on_disk(&path).unwrap().unwrap().1, [2; 100]);
+        drop(region);
         fs::remove_dir_all(dir).unwrap();
     }
 

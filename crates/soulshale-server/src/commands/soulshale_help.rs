@@ -35,7 +35,7 @@ const fn sub(
 }
 
 /// Every subcommand of [`SoulshaleOp::SUBCOMMANDS`]; a list line stays within the chat width.
-const SUBS: [Sub; 25] = [
+const SUBS: [Sub; 35] = [
     sub("version", "", &[""], "Server version"),
     sub("tps", "", &[""], "Ticks per second"),
     sub("mspt", "", &[""], "Tick times"),
@@ -53,6 +53,16 @@ const SUBS: [Sub; 25] = [
         "[<seconds>]",
         &["[<seconds>]"],
         "Profile the server",
+    ),
+    sub(
+        "lag",
+        "[<seconds>]",
+        &[
+            "[<seconds>]",
+            "stop",
+            "chunks|entities|blocks|worlds|plugins [<page>]",
+        ],
+        "Find lag",
     ),
     sub("reload", "config", &["config"], "Reload soulshale.toml"),
     sub(
@@ -104,7 +114,7 @@ const SUBS: [Sub; 25] = [
             "reload [<plugin>]",
             "enable <plugin>",
             "disable <plugin>",
-            "load <file>",
+            "load [<file>]",
         ],
         "Manage plugins",
     ),
@@ -127,24 +137,100 @@ const SUBS: [Sub; 25] = [
     ),
     sub(
         "backup",
-        "[<action>]",
-        &["[status]", "now", "list [<page>]"],
+        "[<name>]",
+        &[
+            "[<name>]",
+            "now [<name>]",
+            "status",
+            "list [<page>]",
+            "restore <backup> | cancel",
+            "export <backup>",
+        ],
         "Backups",
     ),
     sub(
-        "pregen",
-        "<world> <radius>",
+        "schedule",
+        "[<action>]",
         &[
-            "<world> <radius> [<center>]",
-            "<world> border [<center>]",
+            "[list [<page>]]",
+            "add <name> restart|backup <when>",
+            "add <name> announce|command \"<when>\" <text>",
+            "remove <task>",
+            "run <task>",
+            "skip <task>",
+            "pause|resume <task>",
+        ],
+        "Scheduled tasks",
+    ),
+    sub(
+        "pregen",
+        "[<action>]",
+        &[
+            "start [<world>] [center <x> <z>|spawn] [radius <n> [blocks|chunks]] \
+             [shape square|circle]",
+            "start [<world>] worldborder",
+            "confirm",
             "status",
             "pause [<world>]",
-            "resume [<world>]",
+            "continue [<world>]",
             "cancel [<world>]",
         ],
         "Generate chunks",
     ),
+    sub(
+        "trim",
+        "[<action>]",
+        &[
+            "start [<world>] [inhabited <seconds>]",
+            "confirm [<world>]",
+            "status",
+            "pause [<world>]",
+            "continue [<world>]",
+            "cancel [<world>]",
+            "undo [<world>]",
+            "purge [<world>]",
+        ],
+        "Remove unvisited chunks",
+    ),
     sub("dump", "", &[""], "Bug report file"),
+    sub("inspect", "", &[""], "Block history on click"),
+    sub(
+        "blocklog",
+        "<action>",
+        &["lookup [<filters>]", "page <page>", "confirm", "cancel"],
+        "Block changes",
+    ),
+    sub(
+        "rollback",
+        "<filters>",
+        &["<filters>"],
+        "Undo block changes",
+    ),
+    sub(
+        "restore",
+        "<filters>",
+        &["<filters>"],
+        "Redo undone changes",
+    ),
+    sub(
+        "tunnel",
+        "[<action>]",
+        &["[status]", "on", "off", "name [<name>]"],
+        "No port forwarding",
+    ),
+    sub(
+        "fork",
+        "[<action>]",
+        &[
+            "[list]",
+            "<world> [<name>] [creative]",
+            "tp <name>",
+            "reset <name>",
+            "delete <name>",
+        ],
+        "Test copies of worlds",
+    ),
+    sub("voice", "[status]", &["[status]"], "Voice chat"),
 ];
 
 /// Help entries per page.
@@ -308,18 +394,18 @@ mod tests {
     fn help_pages_and_usage() {
         let lines = help_page(&all(), 1);
         let text: Vec<String> = lines.iter().map(english).collect();
-        assert_eq!(text[0], "--- Soulshale commands (1/4) ---");
+        assert_eq!(text[0], "--- Soulshale commands (1/5) ---");
         assert_eq!(text[1], "/soulshale version - Server version");
-        assert_eq!(text[9], "« Page 1/4 »");
-        assert_eq!(help_page(&all(), 7).len(), 3);
+        assert_eq!(text[9], "« Page 1/5 »");
+        assert_eq!(help_page(&all(), 7).len(), 5);
         let hint: Vec<String> = usage_hint(&all(), "soul debug")
             .iter()
             .map(english)
             .collect();
         assert_eq!(hint, ["Usage: /soulshale debug <player>"]);
         let hint = usage_hint(&all(), "soulshale backup x");
-        assert_eq!(hint.len(), 4);
-        assert_eq!(english(&hint[3]), " • /soulshale backup list [<page>]");
+        assert_eq!(hint.len(), 7);
+        assert_eq!(english(&hint[4]), " • /soulshale backup list [<page>]");
         assert_eq!(
             english(&usage_hint(&all(), "soulshale nope")[0]),
             "See /soulshale help for the commands"

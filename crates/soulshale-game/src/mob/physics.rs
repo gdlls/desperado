@@ -269,6 +269,10 @@ const LAVA_STABLE_TOP: f64 = 0.5;
 /// collide with their lower half when the feet are above it (`LiquidBlock.getCollisionShape`).
 /// Blocks of a collision box read into a buffer on the stack; larger boxes spill to the heap.
 const BOX_READ_INLINE: usize = 512;
+/// The most block states [`block_boxes_each`] reads at once: larger boxes are read in slabs.
+const BOX_READ_SLAB: usize = 1 << 16;
+/// The most sections per axis [`block_boxes_each`] asks whether only inner cells need reading.
+const PLAIN_CHECK_SECTIONS: i32 = 16;
 
 pub fn block_boxes_for(
     blocks: &dyn Blocks,
@@ -345,24 +349,137 @@ fn block_boxes_each(
     // Ring and edge cells only count with a large collision shape or a moving piston: without
     // such blocks in the sections around, only the inner cells are read (same boxes, same
     // order).
-    let inner = (min_x >> 4..=max_x >> 4).all(|sx| {
-        (min_z >> 4..=max_z >> 4)
-            .all(|sz| (min_y >> 4..=max_y >> 4).all(|sy| blocks.plain_collision(sx, sy, sz)))
-    });
+    // Boxes over many sections read the ring as well instead of asking every section.
+    let few_sections = (max_x >> 4) - (min_x >> 4) < PLAIN_CHECK_SECTIONS
+        && (max_y >> 4) - (min_y >> 4) < PLAIN_CHECK_SECTIONS
+        && (max_z >> 4) - (min_z >> 4) < PLAIN_CHECK_SECTIONS;
+    let inner = few_sections
+        && (min_x >> 4..=max_x >> 4).all(|sx| {
+            (min_z >> 4..=max_z >> 4)
+                .all(|sz| (min_y >> 4..=max_y >> 4).all(|sy| blocks.plain_collision(sx, sy, sz)))
+        });
     let shrink = i32::from(inner);
     let (read_min, read_max) = (
         BlockPos::new(min_x + shrink, min_y + shrink, min_z + shrink),
         BlockPos::new(max_x - shrink, max_y - shrink, max_z - shrink),
     );
+    let scan = Scan {
+        area,
+        lava_bottom,
+        snow,
+        entity_bottom,
+        min: [min_x, min_y, min_z],
+        max: [max_x, max_y, max_z],
+    };
+    // With few sections the volume is small enough for plain arithmetic.
+    let volume = few_sections.then(|| {
+        [
+            read_max.x - read_min.x,
+            read_max.y - read_min.y,
+            read_max.z - read_min.z,
+        ]
+        .iter()
+        .map(|&d| usize::try_from(d + 1).unwrap_or(0))
+        .product::<usize>()
+    });
+    match volume {
+        Some(volume) if volume <= BOX_READ_SLAB => {
+            scan_box(blocks, &scan, read_min, read_max, volume, &mut each);
+        }
+        _ => scan_slabs(blocks, &scan, read_min, read_max, &mut each),
+    }
+}
+
+/// What [`block_boxes_each`] looks for: the area, the entity's collision context and the
+/// bounds of the cells around the area (ring and edge cells count only for some blocks).
+struct Scan<'a> {
+    area: &'a Aabb,
+    lava_bottom: Option<f64>,
+    snow: SnowCollision,
+    entity_bottom: Option<f64>,
+    min: [i32; 3],
+    max: [i32; 3],
+}
+
+/// [`block_boxes_each`] of a huge box: the cells from `read_min` to `read_max` in slabs of at
+/// most [`BOX_READ_SLAB`] blocks, in the same order.
+#[cold]
+#[inline(never)]
+fn scan_slabs(
+    blocks: &dyn Blocks,
+    scan: &Scan<'_>,
+    read_min: BlockPos,
+    read_max: BlockPos,
+    each: &mut impl FnMut(BlockPos, Aabb, Option<GridAt>),
+) {
+    let cells = |lo: i32, hi: i32| i64::from(hi) - i64::from(lo) + 1;
+    let (ly, lz) = (cells(read_min.y, read_max.y), cells(read_min.z, read_max.z));
+    if cells(read_min.x, read_max.x) <= 0 || ly <= 0 || lz <= 0 {
+        return;
+    }
+    let cap = i64::try_from(BOX_READ_SLAB).unwrap_or(i64::MAX);
+    let (step_x, step_z, step_y) = if ly.saturating_mul(lz) <= cap {
+        ((cap / (ly * lz)).max(1), lz, ly)
+    } else if ly <= cap {
+        (1, (cap / ly).max(1), ly)
+    } else {
+        (1, 1, cap)
+    };
+    let mut x0 = i64::from(read_min.x);
+    while x0 <= i64::from(read_max.x) {
+        let x1 = (x0 + step_x - 1).min(i64::from(read_max.x));
+        let mut z0 = i64::from(read_min.z);
+        while z0 <= i64::from(read_max.z) {
+            let z1 = (z0 + step_z - 1).min(i64::from(read_max.z));
+            let mut y0 = i64::from(read_min.y);
+            while y0 <= i64::from(read_max.y) {
+                let y1 = (y0 + step_y - 1).min(i64::from(read_max.y));
+                let (Ok(ax), Ok(bx), Ok(ay), Ok(by), Ok(az), Ok(bz)) = (
+                    i32::try_from(x0),
+                    i32::try_from(x1),
+                    i32::try_from(y0),
+                    i32::try_from(y1),
+                    i32::try_from(z0),
+                    i32::try_from(z1),
+                ) else {
+                    return;
+                };
+                let volume =
+                    usize::try_from((x1 - x0 + 1) * (y1 - y0 + 1) * (z1 - z0 + 1)).unwrap_or(0);
+                let (min, max) = (BlockPos::new(ax, ay, az), BlockPos::new(bx, by, bz));
+                scan_box(blocks, scan, min, max, volume, each);
+                y0 = y1 + 1;
+            }
+            z0 = z1 + 1;
+        }
+        x0 = x1 + 1;
+    }
+}
+
+/// The cells from `read_min` to `read_max` (`volume` of them) of [`block_boxes_each`], read
+/// at once.
+#[allow(
+    clippy::inline_always,
+    reason = "the collision hot path: inlined it compiles like one loop in its caller"
+)]
+#[inline(always)]
+fn scan_box(
+    blocks: &dyn Blocks,
+    scan: &Scan<'_>,
+    read_min: BlockPos,
+    read_max: BlockPos,
+    volume: usize,
+    each: &mut impl FnMut(BlockPos, Aabb, Option<GridAt>),
+) {
+    let Scan {
+        area,
+        lava_bottom,
+        snow,
+        entity_bottom,
+        min: [min_x, min_y, min_z],
+        max: [max_x, max_y, max_z],
+    } = *scan;
     // The box's states in one read, in the loops' order.
-    let volume = [
-        read_max.x - read_min.x,
-        read_max.y - read_min.y,
-        read_max.z - read_min.z,
-    ]
-    .iter()
-    .map(|&d| usize::try_from(d + 1).unwrap_or(0))
-    .product::<usize>();
     let mut inline = [BlockState::AIR; BOX_READ_INLINE];
     let mut spilled = Vec::new();
     let states: &mut [BlockState] = if volume <= BOX_READ_INLINE {

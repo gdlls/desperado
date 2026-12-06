@@ -98,6 +98,8 @@ pub struct ChatSettings {
     pub book_resolution_for_everyone: bool,
     /// `commands.joined-parse-error`.
     pub joined_parse_error: bool,
+    /// `commands.max-data-bytes` (0 = no limit).
+    pub max_data_bytes: usize,
 }
 
 impl Default for ChatSettings {
@@ -111,6 +113,7 @@ impl Default for ChatSettings {
             count_refused_commands: false,
             book_resolution_for_everyone: true,
             joined_parse_error: false,
+            max_data_bytes: 0,
         }
     }
 }
@@ -617,6 +620,30 @@ impl ChatInbox {
         }
         let global_index = self.next_index;
         self.next_index = self.next_index.wrapping_add(1);
+        // Content above the packet's 256 characters (a signed command argument can be longer)
+        // does not encode; Vanilla skips such a packet (`isSkippable`) and goes on.
+        let content = &message.body.content;
+        let encodable = content.len() <= 256 || content.encode_utf16().count() <= 256;
+        if encodable {
+            self.send_player_chat(message, chat_type, sink, global_index);
+        }
+        if let Some(signature) = &message.signature {
+            self.cache.push(&message.body.last_seen, signature);
+            self.last_seen.add_pending(signature);
+            if self.last_seen.tracked_count() > max_pending {
+                return false;
+            }
+        }
+        true
+    }
+
+    fn send_player_chat(
+        &self,
+        message: &ChatMessage,
+        chat_type: &ChatTypeBound,
+        sink: &dyn PacketSink,
+        global_index: i32,
+    ) {
         sink.send(&PlayerChat {
             global_index,
             sender: Uuid(message.sender),
@@ -635,14 +662,6 @@ impl ChatInbox {
             filter_mask: FilterMask::PassThrough,
             chat_type: chat_type.clone(),
         });
-        if let Some(signature) = &message.signature {
-            self.cache.push(&message.body.last_seen, signature);
-            self.last_seen.add_pending(signature);
-            if self.last_seen.tracked_count() > max_pending {
-                return false;
-            }
-        }
-        true
     }
 }
 

@@ -7,7 +7,7 @@
 #
 #   scripts/release/all-platforms.sh <dist dir>
 #
-# Reads <dist dir>/soulshale-<version>-mc<minecraft>-<os>-<arch>.<tar.gz|zip> and writes
+# Reads <dist dir>/soulshale-<version>-mc<minecraft>-<os>-<arch>.<tar.xz|zip> and writes
 # <dist dir>/soulshale-<version>-mc<minecraft>-all-platforms.zip.
 set -euo pipefail
 root="$(cd "$(dirname "$0")/../.." && pwd)"
@@ -22,7 +22,7 @@ top="$stage/$stem"
 mkdir -p "$top" "$stage/unpack"
 
 for platform in "${platforms[@]}"; do
-    archive="$dist/$name-$platform.tar.gz"
+    archive="$dist/$name-$platform.tar.xz"
     [[ "$platform" == windows-* ]] && archive="$dist/$name-$platform.zip"
     [[ -f "$archive" ]] || { echo "missing $archive" >&2; exit 1; }
     unpack="$stage/unpack/$platform"
@@ -30,7 +30,7 @@ for platform in "${platforms[@]}"; do
     if [[ "$archive" == *.zip ]]; then
         unzip -q "$archive" -d "$unpack"
     else
-        tar -C "$unpack" -xzf "$archive"
+        tar -C "$unpack" -xJf "$archive"
     fi
     src="$unpack/$name-$platform"
     mkdir -p "$top/$platform"

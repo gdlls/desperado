@@ -203,7 +203,11 @@ fn add_offers_from_set(
     let refs = std::sync::Arc::clone(level.structure_refs());
     let (min_y, height) = (level.min_y(), level.max_y() - level.min_y() + 1);
     let sea_level = generation.as_ref().map_or(63, |g| g.terrain().sea_level());
+    let searches = level.settings.structure_searches;
     let explore = |request: &crate::loot::ExplorationMap, origin: Vec3| {
+        if !searches.treasure_maps {
+            return None;
+        }
         crate::map::exploration_map(
             generation.as_ref()?,
             maps.as_deref()?,
@@ -213,6 +217,7 @@ fn add_offers_from_set(
             request,
             origin,
             &refs,
+            searches.skip_known(request.skip_existing_chunks, true),
         )
     };
     let ctx = crate::loot::LootContext {

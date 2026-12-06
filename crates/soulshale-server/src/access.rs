@@ -18,6 +18,29 @@ pub const WHITELIST_FILE: &str = "whitelist.json";
 pub const BANNED_PLAYERS_FILE: &str = "banned-players.json";
 /// File of the banned IP addresses (`PlayerList.IPBANLIST_FILE`).
 pub const BANNED_IPS_FILE: &str = "banned-ips.json";
+/// File of the known player names (`Services.USERID_CACHE_FILE`).
+pub const USERCACHE_FILE: &str = "usercache.json";
+
+/// `CachedUserNameToIdResolver`: at most this many names, each kept for a month.
+const USERCACHE_SIZE: usize = 1000;
+const USERCACHE_SECS: u64 = 30 * 24 * 60 * 60;
+
+/// The canonical text of an IP address (`InetAddresses` parse and print): IPv6 shortened and
+/// in lower case, an IPv4-mapped IPv6 address as IPv4; anything else as given.
+pub fn canonical_ip(ip: &str) -> String {
+    let text = ip.trim();
+    let text = text
+        .strip_prefix('[')
+        .and_then(|t| t.strip_suffix(']'))
+        .unwrap_or(text);
+    match text.parse::<std::net::IpAddr>() {
+        Ok(std::net::IpAddr::V6(v6)) => v6
+            .to_ipv4_mapped()
+            .map_or_else(|| v6.to_string(), |v4| v4.to_string()),
+        Ok(addr) => addr.to_string(),
+        Err(_) => text.to_owned(),
+    }
+}
 
 fn unix_now() -> u64 {
     std::time::SystemTime::now()
@@ -129,6 +152,15 @@ pub struct OpEntry {
     pub bypasses_player_limit: bool,
 }
 
+/// One known player name (`CachedUserNameToIdResolver.GameProfileInfo`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct CachedUser {
+    uuid: Uuid,
+    name: String,
+    /// Unix seconds.
+    expires: u64,
+}
+
 /// One whitelisted player (`UserWhiteListEntry`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct WhitelistEntry {
@@ -145,6 +177,13 @@ struct Lists {
     whitelist_enabled: bool,
     bans: Vec<UserBan>,
     ip_bans: Vec<IpBan>,
+    /// Known names, most recently used first.
+    users: Vec<CachedUser>,
+    /// Files that could not be read: never overwritten, so nothing in them is lost.
+    unreadable: Vec<&'static str>,
+    /// Admins of the Soulshale proxy in front (its signed standing at their last login):
+    /// operators of the highest level while they play, never written to `ops.json`.
+    proxy_admins: soulshale_base::hash::FxHashSet<u128>,
 }
 
 /// Operators and whitelist. Cold data behind a mutex; every change is written at once like
@@ -169,12 +208,19 @@ impl Access {
         op_permission_level: i32,
         enforce_whitelist: bool,
     ) -> Access {
+        let mut unreadable = Vec::new();
+        let mut users = read_list(dir, USERCACHE_FILE, parse_cached_user, &mut unreadable);
+        let now = unix_now();
+        users.retain(|u| u.expires > now);
         let lists = Lists {
-            ops: read_list(&dir.join(OPS_FILE), parse_op),
-            whitelist: read_list(&dir.join(WHITELIST_FILE), parse_whitelisted),
+            ops: read_list(dir, OPS_FILE, parse_op, &mut unreadable),
+            whitelist: read_list(dir, WHITELIST_FILE, parse_whitelisted, &mut unreadable),
             whitelist_enabled,
-            bans: read_list(&dir.join(BANNED_PLAYERS_FILE), parse_user_ban),
-            ip_bans: read_list(&dir.join(BANNED_IPS_FILE), parse_ip_ban),
+            bans: read_list(dir, BANNED_PLAYERS_FILE, parse_user_ban, &mut unreadable),
+            ip_bans: read_list(dir, BANNED_IPS_FILE, parse_ip_ban, &mut unreadable),
+            users,
+            unreadable,
+            proxy_admins: soulshale_base::hash::FxHashSet::default(),
         };
         let idle_timeout = std::fs::read_to_string(dir.join(soulshale_config::PROPERTIES_FILE))
             .ok()
@@ -209,19 +255,38 @@ impl Access {
 
     /// The operator level of a player, if it is an operator.
     pub fn op_level(&self, uuid: u128) -> Option<u8> {
-        self.lock()
-            .ops
-            .iter()
-            .find(|o| o.uuid.0 == uuid)
-            .map(|o| o.level)
+        let lists = self.lock();
+        let op = lists.ops.iter().find(|o| o.uuid.0 == uuid).map(|o| o.level);
+        if lists.proxy_admins.contains(&uuid) {
+            return Some(4);
+        }
+        op
     }
 
     /// `canBypassPlayerLimit`.
     pub fn bypasses_player_limit(&self, uuid: u128) -> bool {
-        self.lock()
-            .ops
-            .iter()
-            .any(|o| o.uuid.0 == uuid && o.bypasses_player_limit)
+        let lists = self.lock();
+        lists.proxy_admins.contains(&uuid)
+            || lists
+                .ops
+                .iter()
+                .any(|o| o.uuid.0 == uuid && o.bypasses_player_limit)
+    }
+
+    /// Whether the proxy in front vouched for the player as one of its admins at its login.
+    pub fn is_proxy_admin(&self, uuid: u128) -> bool {
+        self.lock().proxy_admins.contains(&uuid)
+    }
+
+    /// Records what the proxy vouched for at a login: an admin is an operator of the highest
+    /// level until a login without it, in memory only.
+    pub fn set_proxy_admin(&self, uuid: u128, admin: bool) {
+        let mut lists = self.lock();
+        if admin {
+            lists.proxy_admins.insert(uuid);
+        } else {
+            lists.proxy_admins.remove(&uuid);
+        }
     }
 
     /// All operators.
@@ -302,6 +367,7 @@ impl Access {
 
     /// The ban of an IP address, unless it expired (`IpBanList.get`).
     pub fn ip_ban_of(&self, ip: &str) -> Option<IpBan> {
+        let ip = canonical_ip(ip);
         let mut lists = self.lock();
         lists.ip_bans.retain(|b| !b.ban.expired());
         lists.ip_bans.iter().find(|b| b.ip == ip).cloned()
@@ -314,6 +380,7 @@ impl Access {
 
     /// `IpBanList.isBanned`.
     pub fn is_ip_banned(&self, ip: &str) -> bool {
+        let ip = canonical_ip(ip);
         self.lock().ip_bans.iter().any(|b| b.ip == ip)
     }
 
@@ -350,7 +417,8 @@ impl Access {
     }
 
     /// `IpBanList.add`: replaces an existing ban of the address.
-    pub fn ban_ip(&self, entry: IpBan) {
+    pub fn ban_ip(&self, mut entry: IpBan) {
+        entry.ip = canonical_ip(&entry.ip);
         let mut lists = self.lock();
         match lists.ip_bans.iter_mut().find(|b| b.ip == entry.ip) {
             Some(existing) => *existing = entry,
@@ -361,6 +429,7 @@ impl Access {
 
     /// `IpBanList.remove`. `false` if the address was not banned.
     pub fn pardon_ip(&self, ip: &str) -> bool {
+        let ip = canonical_ip(ip);
         let mut lists = self.lock();
         let before = lists.ip_bans.len();
         lists.ip_bans.retain(|b| b.ip != ip);
@@ -375,6 +444,7 @@ impl Access {
     pub fn is_whitelisted(&self, uuid: u128) -> bool {
         let lists = self.lock();
         !lists.whitelist_enabled
+            || lists.proxy_admins.contains(&uuid)
             || lists.whitelist.iter().any(|w| w.uuid.0 == uuid)
             || lists.ops.iter().any(|o| o.uuid.0 == uuid)
     }
@@ -422,8 +492,62 @@ impl Access {
     /// `whitelist reload`: reads `whitelist.json` (and `ops.json`) again.
     pub fn reload(&self) {
         let mut lists = self.lock();
-        lists.ops = read_list(&self.dir.join(OPS_FILE), parse_op);
-        lists.whitelist = read_list(&self.dir.join(WHITELIST_FILE), parse_whitelisted);
+        let mut unreadable = std::mem::take(&mut lists.unreadable);
+        unreadable.retain(|f| *f != OPS_FILE && *f != WHITELIST_FILE);
+        lists.ops = read_list(&self.dir, OPS_FILE, parse_op, &mut unreadable);
+        lists.whitelist = read_list(
+            &self.dir,
+            WHITELIST_FILE,
+            parse_whitelisted,
+            &mut unreadable,
+        );
+        lists.unreadable = unreadable;
+    }
+
+    /// `CachedUserNameToIdResolver.add` at a login: the name is known from now on (written
+    /// when it is new, changed or half way to expiring).
+    pub fn remember_user(&self, uuid: u128, name: &str) {
+        let mut lists = self.lock();
+        let now = unix_now();
+        let index = lists.users.iter().position(|u| u.uuid.0 == uuid);
+        let fresh = index.is_some_and(|i| {
+            lists.users[i].name == name && lists.users[i].expires > now + USERCACHE_SECS / 2
+        });
+        if let Some(i) = index {
+            lists.users.remove(i);
+        }
+        lists.users.insert(
+            0,
+            CachedUser {
+                uuid: Uuid(uuid),
+                name: name.to_owned(),
+                expires: now + USERCACHE_SECS,
+            },
+        );
+        lists.users.truncate(USERCACHE_SIZE);
+        if !fresh {
+            self.save_users(&lists);
+        }
+    }
+
+    /// A known player by name (`nameToIdCache().get`): the user cache, operators, whitelist
+    /// and bans; an exact spelling wins over others, and differing spellings of other
+    /// players find nobody.
+    pub fn find_name(&self, name: &str) -> Option<(u128, String)> {
+        let lists = self.lock();
+        let now = unix_now();
+        let known = || {
+            lists
+                .users
+                .iter()
+                .filter(move |u| u.expires > now)
+                .map(|u| (u.uuid.0, u.name.as_str()))
+                .chain(lists.ops.iter().map(|o| (o.uuid.0, o.name.as_str())))
+                .chain(lists.whitelist.iter().map(|w| (w.uuid.0, w.name.as_str())))
+                .chain(lists.bans.iter().map(|b| (b.uuid.0, b.name.as_str())))
+        };
+        unique_name(known, name, |(_, n)| n, |(uuid, _)| *uuid)
+            .map(|(uuid, n)| (uuid, n.to_owned()))
     }
 
     fn save_ops(&self, lists: &Lists) {
@@ -439,7 +563,7 @@ impl Access {
                 })
             })
             .collect();
-        write_list(&self.dir.join(OPS_FILE), &json);
+        self.write_list(lists, OPS_FILE, &json);
     }
 
     fn save_bans(&self, lists: &Lists) {
@@ -454,7 +578,7 @@ impl Access {
                 serde_json::Value::Object(out)
             })
             .collect();
-        write_list(&self.dir.join(BANNED_PLAYERS_FILE), &json);
+        self.write_list(lists, BANNED_PLAYERS_FILE, &json);
     }
 
     fn save_ip_bans(&self, lists: &Lists) {
@@ -468,7 +592,7 @@ impl Access {
                 serde_json::Value::Object(out)
             })
             .collect();
-        write_list(&self.dir.join(BANNED_IPS_FILE), &json);
+        self.write_list(lists, BANNED_IPS_FILE, &json);
     }
 
     fn save_whitelist(&self, lists: &Lists) {
@@ -477,8 +601,58 @@ impl Access {
             .iter()
             .map(|w| serde_json::json!({ "uuid": w.uuid.to_string(), "name": w.name }))
             .collect();
-        write_list(&self.dir.join(WHITELIST_FILE), &json);
+        self.write_list(lists, WHITELIST_FILE, &json);
     }
+
+    fn save_users(&self, lists: &Lists) {
+        let json: Vec<serde_json::Value> = lists
+            .users
+            .iter()
+            .map(|u| {
+                serde_json::json!({
+                    "name": u.name,
+                    "uuid": u.uuid.to_string(),
+                    "expiresOn": soulshale_base::date::format_date(u.expires),
+                })
+            })
+            .collect();
+        self.write_list(lists, USERCACHE_FILE, &json);
+    }
+
+    /// Writes a list file, unless it could not be read (its entries would be lost).
+    fn write_list(&self, lists: &Lists, file: &'static str, items: &[serde_json::Value]) {
+        let path = self.dir.join(file);
+        if lists.unreadable.contains(&file) {
+            log::error!(
+                "Not writing {}: it could not be read at startup; fix or remove it",
+                path.display()
+            );
+            return;
+        }
+        write_list(&path, items);
+    }
+}
+
+/// The entry `name` finds among `entries`: the one spelt exactly like it, else the only
+/// player (by `key`) spelt like it in another case.
+pub(crate) fn unique_name<T, I: Iterator<Item = T>>(
+    entries: impl Fn() -> I,
+    name: &str,
+    name_of: impl Fn(&T) -> &str,
+    key: impl Fn(&T) -> u128,
+) -> Option<T> {
+    if let Some(exact) = entries().find(|e| name_of(e) == name) {
+        return Some(exact);
+    }
+    let mut found: Option<T> = None;
+    for e in entries().filter(|e| name_of(e).eq_ignore_ascii_case(name)) {
+        match &found {
+            Some(f) if key(f) != key(&e) => return None,
+            Some(_) => {}
+            None => found = Some(e),
+        }
+    }
+    found
 }
 
 /// Parses a dashed UUID.
@@ -530,36 +704,70 @@ fn parse_user_ban(v: &serde_json::Value) -> Option<UserBan> {
 
 fn parse_ip_ban(v: &serde_json::Value) -> Option<IpBan> {
     Some(IpBan {
-        ip: v.get("ip")?.as_str()?.to_owned(),
+        ip: canonical_ip(v.get("ip")?.as_str()?),
         ban: Ban::from_json(v),
     })
 }
 
-fn read_list<T>(path: &Path, parse: fn(&serde_json::Value) -> Option<T>) -> Vec<T> {
-    let text = match std::fs::read_to_string(path) {
+fn parse_cached_user(v: &serde_json::Value) -> Option<CachedUser> {
+    Some(CachedUser {
+        uuid: Uuid(parse_uuid(v.get("uuid")?.as_str()?)?),
+        name: v.get("name")?.as_str()?.to_owned(),
+        expires: v
+            .get("expiresOn")
+            .and_then(serde_json::Value::as_str)
+            .and_then(parse_date)?,
+    })
+}
+
+/// Reads a list file of `dir`; a missing file is an empty list (and written), one that cannot
+/// be read or parsed is noted in `unreadable` and kept as it is.
+fn read_list<T>(
+    dir: &Path,
+    file: &'static str,
+    parse: fn(&serde_json::Value) -> Option<T>,
+    unreadable: &mut Vec<&'static str>,
+) -> Vec<T> {
+    let path = dir.join(file);
+    let text = match std::fs::read_to_string(&path) {
         Ok(text) => text,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-            write_list(path, &[]);
+            write_list(&path, &[]);
             return Vec::new();
         }
         Err(e) => {
-            log::error!("Failed to read {}: {e}", path.display());
+            log::error!(
+                "Failed to read {}: {e}; it is left as it is",
+                path.display()
+            );
+            unreadable.push(file);
             return Vec::new();
         }
     };
     match serde_json::from_str::<serde_json::Value>(&text) {
         Ok(serde_json::Value::Array(items)) => items.iter().filter_map(parse).collect(),
         _ => {
-            log::warn!("{} is not a JSON list; it is ignored", path.display());
+            log::error!(
+                "{} is not a JSON list; it is ignored and left as it is",
+                path.display()
+            );
+            unreadable.push(file);
             Vec::new()
         }
     }
 }
 
+/// Writes a list file through a temporary file that replaces it, so a crash or a full disk
+/// never leaves half a list.
 fn write_list(path: &Path, items: &[serde_json::Value]) {
     let text = serde_json::to_string_pretty(items).unwrap_or_else(|_| "[]".to_owned());
-    if let Err(e) = std::fs::write(path, text) {
+    let mut tmp = path.as_os_str().to_owned();
+    tmp.push(".tmp");
+    let tmp = PathBuf::from(tmp);
+    let written = std::fs::write(&tmp, text).and_then(|()| std::fs::rename(&tmp, path));
+    if let Err(e) = written {
         log::error!("Failed to write {}: {e}", path.display());
+        let _ = std::fs::remove_file(&tmp);
     }
 }
 
@@ -630,6 +838,61 @@ mod tests {
         assert_eq!(entry(serde_json::json!("2")), Some(2));
         assert_eq!(entry(serde_json::json!(2.5)), Some(0));
         assert_eq!(entry(serde_json::json!(9)), Some(4));
+    }
+
+    #[test]
+    fn ip_addresses_compare_canonically() {
+        assert_eq!(canonical_ip("2001:DB8:0:0:0:0:0:1"), "2001:db8::1");
+        assert_eq!(canonical_ip("::ffff:10.0.0.1"), "10.0.0.1");
+        assert_eq!(canonical_ip("[::1]"), "::1");
+        let dir = std::env::temp_dir().join(format!("vl-ipban-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).ok();
+        let access = Access::load(&dir, false, 4, false);
+        access.ban_ip(IpBan {
+            ip: "2001:db8:0::1".into(),
+            ban: Ban::now("Server", None),
+        });
+        assert!(access.is_ip_banned("2001:db8::1"));
+        assert!(access.ip_ban_of("2001:0db8:0000::0001").is_some());
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// A list that cannot be parsed is kept as it is, not overwritten with the next change.
+    #[test]
+    fn unreadable_lists_are_not_overwritten() {
+        let dir = std::env::temp_dir().join(format!("vl-broken-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).ok();
+        std::fs::write(dir.join(OPS_FILE), "[{broken").ok();
+        let access = Access::load(&dir, false, 4, false);
+        assert!(access.op(7, "Bob"));
+        assert_eq!(
+            std::fs::read_to_string(dir.join(OPS_FILE)).ok().as_deref(),
+            Some("[{broken")
+        );
+        // The other lists are written through a temporary file.
+        assert!(access.whitelist_add(7, "Bob"));
+        assert!(!dir.join("whitelist.json.tmp").exists());
+        assert_eq!(Access::load(&dir, true, 4, false).whitelisted(), vec![7]);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn names_resolve_exact_spelling_first() {
+        let dir = std::env::temp_dir().join(format!("vl-names-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).ok();
+        let access = Access::load(&dir, false, 4, false);
+        access.remember_user(1, "Notch");
+        access.remember_user(2, "notch");
+        assert_eq!(access.find_name("notch"), Some((2, "notch".to_owned())));
+        assert_eq!(access.find_name("Notch"), Some((1, "Notch".to_owned())));
+        // Two players spelt like it in other cases: nobody.
+        assert_eq!(access.find_name("NOTCH"), None);
+        access.remember_user(3, "Alex");
+        assert_eq!(
+            Access::load(&dir, false, 4, false).find_name("alex"),
+            Some((3, "Alex".to_owned()))
+        );
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     #[test]

@@ -5,7 +5,7 @@
 //! from cached sections.
 
 use std::collections::VecDeque;
-use std::hash::{Hash, Hasher};
+use std::hash::{BuildHasher, Hash, Hasher};
 use std::sync::{Arc, Mutex};
 
 use rustc_hash::{FxHashMap, FxHasher};
@@ -310,17 +310,23 @@ fn translate_section(
     }
 }
 
-/// Shared cache of translated sections (FIFO eviction).
+/// Shared cache of translated sections (FIFO eviction), keyed by two hashes of the source
+/// section: one keyed with a per-process random key, so players cannot build sections that
+/// collide with others.
 #[derive(Debug)]
 pub struct ChunkCache {
     inner: Mutex<CacheInner>,
     capacity: usize,
+    key: std::collections::hash_map::RandomState,
 }
+
+/// A cache key: the keyed hash and an independent second hash.
+type SectionKey = (u64, u64);
 
 #[derive(Debug, Default)]
 struct CacheInner {
-    map: FxHashMap<u64, Arc<Translated>>,
-    order: VecDeque<u64>,
+    map: FxHashMap<SectionKey, Arc<Translated>>,
+    order: VecDeque<SectionKey>,
 }
 
 impl ChunkCache {
@@ -329,10 +335,22 @@ impl ChunkCache {
         Self {
             inner: Mutex::new(CacheInner::default()),
             capacity,
+            key: std::collections::hash_map::RandomState::new(),
         }
     }
 
-    fn get_or_insert(&self, key: u64, make: impl FnOnce() -> Translated) -> Arc<Translated> {
+    /// The key of a section's source bytes and context.
+    fn key_of(&self, bytes: &[u8], context: impl Hash + Copy) -> SectionKey {
+        let mut keyed = self.key.build_hasher();
+        bytes.hash(&mut keyed);
+        context.hash(&mut keyed);
+        let mut fx = FxHasher::default();
+        bytes.hash(&mut fx);
+        context.hash(&mut fx);
+        (keyed.finish(), fx.finish())
+    }
+
+    fn get_or_insert(&self, key: SectionKey, make: impl FnOnce() -> Translated) -> Arc<Translated> {
         if let Ok(g) = self.inner.lock()
             && let Some(t) = g.map.get(&key)
         {
@@ -406,12 +424,7 @@ pub fn translate(
             continue;
         };
         let bytes = start.clone().take(consumed)?;
-        let mut h = FxHasher::default();
-        bytes.hash(&mut h);
-        y.hash(&mut h);
-        biome_key.hash(&mut h);
-        v.palette.name.hash(&mut h);
-        let key = h.finish();
+        let key = cache.key_of(bytes, (y, biome_key, v.palette.name));
         *slot = Some(cache.get_or_insert(key, || {
             translate_section(&blocks, &biome_container, y, biomes, map)
         }));

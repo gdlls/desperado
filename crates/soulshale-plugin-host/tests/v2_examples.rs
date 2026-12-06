@@ -3,7 +3,7 @@
 //! example registers its handlers, commands, permissions, providers and services through the
 //! C ABI 2, its commands reach the Brigadier tree, and `enable` runs. The conformance plugin
 //! calls every function of every interface with empty arguments; each must answer a known
-//! status without crashing the host.
+//! status without crashing the host, and a handler it adds after `load` gets its event.
 
 #![allow(
     clippy::unwrap_used,
@@ -175,7 +175,16 @@ fn examples_and_conformance_load_through_abi_2() {
     }
     host.enable_all(&mut NoWorlds);
 
+    // A handler the conformance plugin added in `enable` (events 2.14) gets the event.
+    host.player_chat(None, 1, "Alex", "hi");
+
     let results = std::fs::read_to_string(&results).expect("the conformance plugin ran");
+    for line in ["late events.subscribe 0", "late events.handler 0"] {
+        assert!(
+            results.lines().any(|l| l == line),
+            "{line}: late subscription"
+        );
+    }
     let mut calls = 0;
     for line in results.lines() {
         let mut parts = line.rsplitn(2, ' ');

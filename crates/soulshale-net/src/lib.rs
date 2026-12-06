@@ -13,21 +13,32 @@ mod config;
 mod configuration;
 mod conn;
 mod connections;
+pub mod handover;
 mod limits;
 mod outbound;
+mod oversized;
 mod player;
 pub mod query;
 pub mod rcon;
 mod sent_log;
 pub mod services;
 mod status;
+pub mod tunnel;
 mod urgent;
 pub mod velocity;
+pub mod voice;
 
 /// The play plugin channel on which a server asks the `soulshale-proxy` in front of it to run
 /// one of the proxy's commands for the player (`portals.proxy-command`): the command line
 /// without the slash, as UTF-8.
 pub const PROXY_COMMAND_CHANNEL: &str = "soulshale:proxy_command";
+
+/// The play plugin channel of a proxy admin's vanish ([`velocity::Standing`]), one byte (1 =
+/// vanished, 0 = visible): the server tells the `soulshale-proxy` in front of it when the
+/// admin's vanish changed there, and the proxy tells the server to change it. The server
+/// accepts it only from players the proxy vouched for as admins with the forwarding secret; the
+/// proxy never passes it on from clients.
+pub const PROXY_VANISH_CHANNEL: &str = "soulshale:proxy_vanish";
 
 pub use auth::{
     AuthResult, Authenticator, KeyPair, SessionServer, is_valid_player_name, off_io, server_hash,
@@ -36,14 +47,40 @@ pub use config::{IdleHook, NetConfig, RateLimit, ResourcePackInfo};
 pub use configuration::{ConfigurationData, json_to_nbt, network_tags};
 pub use conn::rand_bytes;
 pub use connections::{ConnectionError, Connections};
-pub use limits::{AddressMap, ConnectionGuard, ConnectionLimiter, ConnectionLimits, Slot, ip_key};
+pub use limits::{
+    AddressMap, ConnectionGuard, ConnectionLimiter, ConnectionLimits, IpNet, Slot, ip_key,
+};
 pub use outbound::Outbound;
 pub use player::{ClientDetails, Injector, Joined, Latency, LoginCheck};
 pub use soulshale_protocol::{Inbound, SharedPacket};
 pub use status::{StatusCache, StatusInfo};
 
+use soulshale_protocol::text::Component;
 use soulshale_protocol::types::{GameProfile, Uuid};
 use std::net::SocketAddr;
+
+/// A client address as the log shows it: the address itself, or a placeholder with
+/// `log-ips=false`. Every log line with a client address goes through it.
+#[derive(Clone, Copy, Debug)]
+pub struct LoggedAddr<A> {
+    addr: A,
+    show: bool,
+}
+
+impl<A: std::fmt::Display> std::fmt::Display for LoggedAddr<A> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        if self.show {
+            self.addr.fmt(f)
+        } else {
+            f.write_str("<ip address withheld>")
+        }
+    }
+}
+
+/// `addr` for a log line; `show` is `log-ips`.
+pub fn logged_addr<A: std::fmt::Display>(addr: A, show: bool) -> LoggedAddr<A> {
+    LoggedAddr { addr, show }
+}
 use std::sync::Arc;
 use tokio::sync::{Semaphore, mpsc};
 
@@ -68,6 +105,12 @@ pub(crate) struct Shared {
     pub(crate) session_id: Uuid,
     /// The open connections, for plugins that talk to a connection in any state.
     pub(crate) connections: Connections,
+    /// Set by [`Network::hand_over`]: every connection ends, players in play detach into
+    /// `handed`, the others are kicked with this message.
+    pub(crate) detach: tokio::sync::watch::Sender<Option<Component>>,
+    pub(crate) handed: std::sync::Mutex<Vec<handover::Handed>>,
+    /// Connections in play (their [`Conn`](conn::Conn) has not ended yet).
+    pub(crate) in_play: std::sync::atomic::AtomicUsize,
 }
 
 impl Shared {
@@ -178,6 +221,33 @@ impl VirtualOpener {
     }
 }
 
+/// Hands TCP connections that did not come through the listener (the tunnel, #673) to the
+/// server like accepted ones: the same limits per address, the same pipeline. Cheap to clone.
+#[derive(Clone)]
+pub struct StreamAcceptor {
+    runtime: tokio::runtime::Handle,
+    shared: Arc<Shared>,
+}
+
+impl std::fmt::Debug for StreamAcceptor {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("StreamAcceptor").finish_non_exhaustive()
+    }
+}
+
+impl StreamAcceptor {
+    /// Serves `socket` as a connection of the player at `addr`.
+    pub fn accept(&self, socket: tokio::net::TcpStream, addr: SocketAddr) {
+        let _runtime = self.runtime.enter();
+        serve(socket, addr, &self.shared);
+    }
+
+    /// The network's runtime (the tunnel runs its tasks there).
+    pub fn runtime(&self) -> &tokio::runtime::Handle {
+        &self.runtime
+    }
+}
+
 /// What connections hand to the server: logins waiting for its decision, then joined players.
 /// Both are drained on the server thread every tick, and between ticks when the
 /// [`Network::set_arrival_waker`] wakes it.
@@ -194,6 +264,36 @@ pub struct Network {
     runtime: tokio::runtime::Runtime,
     shared: Arc<Shared>,
     local_addr: SocketAddr,
+    /// The accept loop, stopped by [`Network::hand_over`].
+    accept: tokio::task::AbortHandle,
+    /// A second descriptor of the listening socket, for [`Network::sleep_handover`].
+    #[cfg(unix)]
+    listener: std::os::fd::OwnedFd,
+}
+
+/// A listening socket and maybe a first connection that an earlier server of this process
+/// handed over (sleep mode): nothing of the connection has been read yet.
+#[derive(Debug)]
+pub struct Inherited {
+    pub listener: std::net::TcpListener,
+    pub connection: Option<std::net::TcpStream>,
+}
+
+/// What a sleeping server needs to answer the server list and to wake.
+#[derive(Debug)]
+pub struct SleepHandover {
+    /// The listening socket; it stays open after [`Network::shutdown`].
+    pub listener: std::net::TcpListener,
+    /// The server's protocol number.
+    pub protocol: i32,
+    /// The status JSON as it is now; `None` with `enable-status=false`.
+    pub status: Option<String>,
+    /// The protocol numbers of the accepted older versions: their clients get the status with
+    /// their own number, so the server shows as compatible.
+    pub protocols: Vec<i32>,
+    /// The Unix second the server wakes at by itself (a scheduled task); `None`: only for a
+    /// login or the console.
+    pub wake_at: Option<i64>,
 }
 
 impl std::fmt::Debug for Network {
@@ -213,6 +313,18 @@ impl Network {
         status: StatusInfo,
         configuration: ConfigurationData,
         authenticator: Option<Arc<dyn Authenticator>>,
+    ) -> std::io::Result<(Self, Arrivals)> {
+        Self::start_inherited(config, status, configuration, authenticator, None)
+    }
+
+    /// [`Network::start`] on a listening socket (and its first connection) that an earlier
+    /// server of this process handed over; without one it binds.
+    pub fn start_inherited(
+        config: NetConfig,
+        status: StatusInfo,
+        configuration: ConfigurationData,
+        authenticator: Option<Arc<dyn Authenticator>>,
+        inherited: Option<Inherited>,
     ) -> std::io::Result<(Self, Arrivals)> {
         let mut builder = tokio::runtime::Builder::new_multi_thread();
         builder
@@ -245,13 +357,17 @@ impl Network {
             keys,
             authenticator,
             configuration: std::sync::RwLock::new(Arc::new(configuration)),
-            limiter: ConnectionLimiter::with_limits(ConnectionLimits {
-                max_total: config.max_connections,
-                max_pending: config.max_pending_connections.min(config.max_connections),
-                max_pending_per_ip: config.max_pending_per_ip,
-                max_new_per_ip: config.max_new_connections_per_ip,
-                throttle_window: std::time::Duration::from_secs(10),
-            }),
+            limiter: {
+                let limiter = ConnectionLimiter::with_limits(ConnectionLimits {
+                    max_total: config.max_connections,
+                    max_pending: config.max_pending_connections.min(config.max_connections),
+                    max_pending_per_ip: config.max_pending_per_ip,
+                    max_new_per_ip: config.max_new_connections_per_ip,
+                    throttle_window: std::time::Duration::from_secs(10),
+                });
+                limiter.set_trusted_networks(config.trusted_proxies.clone());
+                limiter
+            },
             rsa_permits: Semaphore::new(config.io_threads.max(1)),
             auth_permits: Semaphore::new(config.max_concurrent_auth.max(1)),
             logins,
@@ -260,17 +376,52 @@ impl Network {
             join_hint: std::sync::atomic::AtomicBool::new(false),
             session_id: Uuid(u128::from_be_bytes(conn::rand_bytes())),
             connections: Connections::default(),
+            detach: tokio::sync::watch::Sender::new(None),
+            handed: std::sync::Mutex::new(Vec::new()),
+            in_play: std::sync::atomic::AtomicUsize::new(0),
             config,
         });
-        let listener = runtime.block_on(tokio::net::TcpListener::bind(shared.config.bind))?;
+        let (listener, first) = match inherited {
+            Some(Inherited {
+                listener,
+                connection,
+            }) => {
+                listener.set_nonblocking(true)?;
+                let _context = runtime.enter();
+                (tokio::net::TcpListener::from_std(listener)?, connection)
+            }
+            None => (
+                runtime.block_on(tokio::net::TcpListener::bind(shared.config.bind))?,
+                None,
+            ),
+        };
         let local_addr = listener.local_addr()?;
-        runtime.spawn(accept_loop(listener, Arc::clone(&shared)));
+        #[cfg(unix)]
+        let kept = std::os::fd::AsFd::as_fd(&listener).try_clone_to_owned()?;
+        if let Some(connection) = first {
+            let shared = Arc::clone(&shared);
+            runtime.spawn(async move {
+                let socket = connection
+                    .set_nonblocking(true)
+                    .and_then(|()| tokio::net::TcpStream::from_std(connection));
+                match socket.and_then(|socket| Ok((socket.peer_addr()?, socket))) {
+                    Ok((addr, socket)) => serve(socket, addr, &shared),
+                    Err(e) => log::warn!("The connection that woke the server is lost: {e}"),
+                }
+            });
+        }
+        let accept = runtime
+            .spawn(accept_loop(listener, Arc::clone(&shared)))
+            .abort_handle();
         log::info!("Listening on {local_addr}");
         Ok((
             Self {
                 runtime,
                 shared,
                 local_addr,
+                accept,
+                #[cfg(unix)]
+                listener: kept,
             },
             Arrivals {
                 logins: login_checks,
@@ -354,6 +505,14 @@ impl Network {
         }
     }
 
+    /// A handle that hands connections arriving another way (the tunnel, #673) to the server.
+    pub fn stream_acceptor(&self) -> StreamAcceptor {
+        StreamAcceptor {
+            runtime: self.runtime.handle().clone(),
+            shared: Arc::clone(&self.shared),
+        }
+    }
+
     /// Wakes the I/O threads, so each runs [`NetConfig::on_idle`] when it parks again.
     pub fn idle_waker(&self) -> Box<dyn Fn() + Send + Sync> {
         let runtime = self.runtime.handle().clone();
@@ -363,6 +522,82 @@ impl Network {
                 runtime.spawn(async {});
             }
         })
+    }
+
+    /// Takes over the players a previous server process handed over
+    /// ([`handover::Package::inherited`]); its listening socket goes to
+    /// [`Network::start_inherited`].
+    pub fn adopt(&self, package: handover::Package) {
+        if package.connections.is_empty() {
+            return;
+        }
+        log::info!(
+            "Taking over {} players from the previous server process",
+            package.connections.len()
+        );
+        let _runtime = self.runtime.enter();
+        for handed in package.connections {
+            conn::adopt(&self.shared, handed);
+        }
+    }
+
+    /// Stops accepting and ends every connection for a restart that keeps the players: players
+    /// in play are detached into the returned package, which a new server process takes over
+    /// ([`handover::Package::exec`]); the other connections are kicked with `message`. Waits
+    /// up to a few seconds for the connections to write what is queued.
+    pub fn hand_over(&self, message: Component) -> handover::Package {
+        self.accept.abort();
+        #[cfg(unix)]
+        let listener = self
+            .listener
+            .try_clone()
+            .ok()
+            .map(std::net::TcpListener::from);
+        #[cfg(not(unix))]
+        let listener = None;
+        self.shared.detach.send_replace(Some(message));
+        let shared = Arc::clone(&self.shared);
+        self.runtime.block_on(async move {
+            let started = tokio::time::Instant::now();
+            while shared.in_play.load(std::sync::atomic::Ordering::Acquire) > 0
+                && started.elapsed() < std::time::Duration::from_secs(5)
+            {
+                tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+            }
+        });
+        let connections = std::mem::take(
+            &mut *self
+                .shared
+                .handed
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
+        );
+        handover::Package {
+            listener,
+            connections,
+        }
+    }
+
+    /// What sleep mode needs, taken before [`Network::shutdown`]: the listening socket then
+    /// keeps listening, and new connections wait in its backlog.
+    #[cfg(unix)]
+    pub fn sleep_handover(&self) -> std::io::Result<SleepHandover> {
+        let config = &self.shared.config;
+        Ok(SleepHandover {
+            listener: self.listener.try_clone()?.into(),
+            protocol: soulshale_protocol::PROTOCOL_VERSION,
+            status: config
+                .enable_status
+                .then(|| self.shared.status.get().to_string()),
+            protocols: config.multiversion.protocols().collect(),
+            wake_at: None,
+        })
+    }
+
+    /// Sleep mode needs Unix: the listening socket is handed over across `exec`.
+    #[cfg(not(unix))]
+    pub fn sleep_handover(&self) -> std::io::Result<SleepHandover> {
+        Err(std::io::ErrorKind::Unsupported.into())
     }
 
     /// Stops accepting and closes all connections.
@@ -398,6 +633,43 @@ fn limit_unsent(socket: &tokio::net::TcpStream) {
 #[cfg(not(target_os = "linux"))]
 fn limit_unsent(_socket: &tokio::net::TcpStream) {}
 
+/// Sets up a TCP connection's socket and starts its writer; the read half and the sender.
+fn open_tcp(
+    shared: &Arc<Shared>,
+    socket: tokio::net::TcpStream,
+    addr: SocketAddr,
+    slot: Arc<limits::Slot>,
+) -> (tokio::net::tcp::OwnedReadHalf, Outbound) {
+    let _ = socket.set_nodelay(true);
+    limit_unsent(&socket);
+    let (read, write) = socket.into_split();
+    let tap = Arc::clone(&shared.config.tap);
+    let connection = tap.next_connection();
+    let (out, out_rx, queued) = Outbound::new(shared.config.max_outbound_bytes, connection);
+    tokio::spawn(outbound::tcp_writer(
+        write,
+        out_rx,
+        queued,
+        compression::Levels {
+            base: shared.config.compression_level,
+            auto: shared.config.auto_compression,
+        },
+        out.sent_log(),
+        tap,
+        soulshale_protocol::tap::Peer {
+            connection,
+            player: 0,
+            address: Some(addr),
+        },
+        outbound::Hold {
+            slot,
+            write_timeout: shared.config.write_timeout,
+            degrade: shared.config.degrade_oversized_packets,
+        },
+    ));
+    (read, out)
+}
+
 async fn accept_loop(listener: tokio::net::TcpListener, shared: Arc<Shared>) {
     loop {
         let (socket, addr) = match listener.accept().await {
@@ -408,37 +680,17 @@ async fn accept_loop(listener: tokio::net::TcpListener, shared: Arc<Shared>) {
                 continue;
             }
         };
-        let Some(guard) = shared.limiter.admit(addr.ip()) else {
-            // Over the total, pending, per-IP or throttle limit (SEC-18): close without
-            // reading anything.
-            continue;
-        };
-        let _ = socket.set_nodelay(true);
-        limit_unsent(&socket);
-        let (read, write) = socket.into_split();
-        let tap = Arc::clone(&shared.config.tap);
-        let connection = tap.next_connection();
-        let (out, out_rx, queued) = Outbound::new(shared.config.max_outbound_bytes, connection);
-        tokio::spawn(outbound::tcp_writer(
-            write,
-            out_rx,
-            queued,
-            compression::Levels {
-                base: shared.config.compression_level,
-                auto: shared.config.auto_compression,
-            },
-            out.sent_log(),
-            tap,
-            soulshale_protocol::tap::Peer {
-                connection,
-                player: 0,
-                address: Some(addr),
-            },
-            outbound::Hold {
-                slot: guard.slot(),
-                write_timeout: shared.config.write_timeout,
-            },
-        ));
-        tokio::spawn(conn::Conn::tcp(Arc::clone(&shared), addr, read, out, guard).run());
+        serve(socket, addr, &shared);
     }
+}
+
+/// Starts the tasks of an accepted connection. Runs on the network runtime.
+fn serve(socket: tokio::net::TcpStream, addr: SocketAddr, shared: &Arc<Shared>) {
+    let Some(guard) = shared.limiter.admit(addr.ip()) else {
+        // Over the total, pending, per-IP or throttle limit (SEC-18): close without
+        // reading anything.
+        return;
+    };
+    let (read, out) = open_tcp(shared, socket, addr, guard.slot());
+    tokio::spawn(conn::Conn::tcp(Arc::clone(shared), addr, read, out, guard).run());
 }

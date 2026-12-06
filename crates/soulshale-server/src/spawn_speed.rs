@@ -67,6 +67,8 @@ impl PlayerSpeeds {
 pub(crate) fn live_players(ents: &Entities) -> impl Iterator<Item = (EntityId, Vec3)> + '_ {
     ents.players
         .iter()
-        .filter(|(_, p)| p.game_mode != GameMode::Spectator && !p.survival.removed)
+        .filter(|(id, p)| {
+            p.game_mode != GameMode::Spectator && !p.survival.removed && ents.affects_spawning(*id)
+        })
         .filter_map(|(id, _)| ents.store.get(id).map(|e| (id, e.pos())))
 }

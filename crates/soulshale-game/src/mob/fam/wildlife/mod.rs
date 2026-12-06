@@ -9,7 +9,7 @@ pub mod bee;
 mod dolphin;
 pub mod ender_pearl;
 pub mod eye_of_ender;
-pub(crate) mod fish;
+pub mod fish;
 pub(crate) mod golem;
 pub(crate) mod mooshroom;
 pub mod snowball;
@@ -185,7 +185,7 @@ impl Default for State {
 static EMPTY: State = State::EMPTY;
 
 /// The family state of a mob (defaults for other mobs).
-pub(crate) fn st(m: &MobData) -> &State {
+pub fn st(m: &MobData) -> &State {
     match &m.ext {
         super::Ext::Wildlife(s) => s,
         _ => &EMPTY,
@@ -193,7 +193,7 @@ pub(crate) fn st(m: &MobData) -> &State {
 }
 
 /// The family state of a mob, mutably (created when missing).
-pub(crate) fn st_mut(m: &mut MobData) -> &mut State {
+pub fn st_mut(m: &mut MobData) -> &mut State {
     if !matches!(m.ext, super::Ext::Wildlife(_)) {
         m.ext = super::Ext::Wildlife(Box::default());
     }

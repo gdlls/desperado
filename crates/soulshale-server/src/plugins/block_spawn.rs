@@ -80,9 +80,35 @@ fn store_own_spawn(data: &SavedDataStore, spawn: &Spawn) {
     data.write(LEVEL_OVERRIDES, overrides);
 }
 
+/// Stores a new own spawn of the Nether or End (its first start, as Paper's initial spawn of
+/// each dimension).
+pub(crate) fn init_own_spawn(
+    world: &mut crate::world::ServerWorld,
+    dimension: String,
+    pos: BlockPos,
+) {
+    let spawn = Spawn {
+        dimension,
+        pos: [pos.x, pos.y, pos.z],
+        yaw: 0.0,
+        pitch: 0.0,
+    };
+    store_own_spawn(&world.data, &spawn);
+    world.players.own_spawn = Some(spawn);
+}
+
 /// The world's spawn block (Bukkit's `getSpawnLocation`): an extra world's own, the own spawn
 /// a plugin set for the Nether or End, else the server's.
 pub(crate) fn spawn(w: &PluginWorld<'_>) -> Location {
+    spawn_of(w.0, w.1)
+}
+
+/// [`spawn`] of a world on its own thread.
+pub(crate) fn spawn_of(
+    world_ref: &crate::world::ServerWorld,
+    global: &crate::global::Global,
+) -> Location {
+    let w = (world_ref, global);
     let world = u32::from(w.0.id().0);
     if let Some(own) = &w.0.players.own_spawn
         && w.1.dimensions.folder(w.0.id()).is_none()
@@ -136,6 +162,16 @@ pub(crate) fn set_spawn(w: &mut PluginWorld<'_>, pos: [f64; 3], yaw: f32, pitch:
         return;
     }
     crate::commands::world_cmd::set_respawn(w.1, &dimension, block, yaw, pitch);
+    // The calling world sees its new spawn at once (the others with their next tick), as
+    // Paper's `getSpawnLocation` right after `setSpawnLocation`.
+    w.0.players.level.spawn = (
+        Vec3::new(
+            f64::from(block.x) + 0.5,
+            f64::from(block.y),
+            f64::from(block.z) + 0.5,
+        ),
+        yaw,
+    );
 }
 
 #[cfg(test)]

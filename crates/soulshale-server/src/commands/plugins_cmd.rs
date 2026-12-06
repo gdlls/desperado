@@ -27,7 +27,7 @@ fn named(text: impl Into<String>, color: NamedColor) -> Component {
 }
 
 /// `/plugins`: `ℹ Server Plugins (N):`, then a section per group with the names sorted, green
-/// when enabled and red when not; a name shows its version and description on hover and runs
+/// when enabled and red when not or when a part of it failed (its world generator); a name shows its version and description on hover and runs
 /// `/version <name>` on click.
 pub(crate) fn plugins(source: &CommandSource, global: &Global) -> i32 {
     let list = global.plugins.list();
@@ -93,14 +93,15 @@ fn name(entry: &PluginEntry) -> Component {
         hover = hover.append(Component::text(format!("\n{}", entry.description)));
     }
     if !entry.reason.is_empty() {
+        let label = if entry.enabled { "Failed" } else { "Disabled" };
         hover = hover.append(named(
-            format!("\nDisabled: {}", entry.reason),
+            format!("\n{label}: {}", entry.reason),
             NamedColor::Red,
         ));
     }
     named(
         entry.name.clone(),
-        if entry.enabled {
+        if entry.enabled && entry.reason.is_empty() {
             NamedColor::Green
         } else {
             NamedColor::Red
@@ -262,6 +263,15 @@ mod tests {
             .map(Component::to_json_string)
             .unwrap_or_default();
         assert!(header.contains("#ED8106"), "{header}");
+    }
+
+    #[test]
+    fn a_failed_generator_shows_its_plugin_red() {
+        let mut iris = entry(Some("Bukkit"), "Iris", true);
+        iris.reason = "its world generator failed in iris:a".into();
+        let json = name(&iris).to_json_string();
+        assert!(json.contains(r#""text":"Iris","color":"red""#), "{json}");
+        assert!(json.contains("Failed: its world generator"), "{json}");
     }
 
     #[test]

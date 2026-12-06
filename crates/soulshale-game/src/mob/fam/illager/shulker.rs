@@ -266,7 +266,7 @@ fn on_peek_change(t: &mut Tick<'_, '_>) {
             || t.ents.item(id).is_some_and(|d| d.no_physics)
             || t.ents
                 .player(id)
-                .is_some_and(|p| p.game_mode == soulshale_config::GameMode::Spectator)
+                .is_some_and(crate::player::PlayerData::unseen)
             || crate::mob::root_vehicle(t.ents, id) == root
         {
             continue;

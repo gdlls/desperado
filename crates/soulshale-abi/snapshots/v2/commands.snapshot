@@ -1,4 +1,4 @@
-abi 2.1
+abi 2.2
 type CommandFn = unsafeextern"C"fn(user:*mutc_void,ctx:Ctx,invocation:*constCommandInvocation,result:*muti32,)->Status
 type SuggestFn = unsafeextern"C"fn(user:*mutc_void,ctx:Ctx,request:*constSuggestRequest,sink:*constListSink<Str>,)->Status
 const node::LITERAL: u32 = 0
@@ -82,16 +82,23 @@ struct CommandResult size=16 align=4
   parsed: Bool @4
   successes: i32 @8
   result: i32 @12
+struct ServerCommand size=48 align=8
+  size: u32 @0
+  name: Str @8
+  permission: Str @24
+  level: u32 @40
+  alias: Bool @44
 struct SuggestRequest size=96 align=8
   size: u32 @0
   provider: u32 @4
   sender: Sender @8
   remaining: Str @64
   args: Items<CommandArg> @80
-struct Commands size=56 align=8
+struct Commands size=64 align=8
   add(plugin:PluginId,spec:In<CommandSpec>) [host] @8
   run_console(plugin:PluginId,line:Str) [global] @16
   update(plugin:PluginId,player:Uuid) [global] @24
   register_permission(plugin:PluginId,node:Str,fallback:u32) [host] @32
   has_permission(plugin:PluginId,player:Uuid,node:Str)->Bool [host] @40
   run(ctx:Ctx,world:WorldHandle,sender:In<Sender>,line:Str)->CommandResult [write(world)] @48
+  server_commands(plugin:PluginId)->Each<ServerCommand> [global] @56

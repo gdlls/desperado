@@ -624,7 +624,9 @@ pub fn write_atomic(path: &Path, text: &str) -> io::Result<()> {
     if let Ok(meta) = fs::metadata(path) {
         fs::set_permissions(&temp, meta.permissions())?;
     }
-    fs::File::open(&temp)?.sync_all()?;
+    // Flushing needs a handle with write access: on Windows `FlushFileBuffers` on a read-only
+    // handle fails with "access denied" (os error 5).
+    fs::OpenOptions::new().write(true).open(&temp)?.sync_all()?;
     fs::rename(&temp, path)
 }
 

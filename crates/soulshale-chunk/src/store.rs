@@ -286,6 +286,15 @@ pub trait ChunkStore: Send + Sync {
     /// Gives back what the store keeps for speed (open files, records read ahead); nobody
     /// plays in the dimension for a while. Default: nothing.
     fn release_memory(&self) {}
+
+    /// Gives the space of removed records back to the disk: rewrites the file of one region
+    /// (32 × 32 chunks) of `stream` with the records it holds, atomically, so a crash leaves
+    /// the old or the new file (`/soulshale trim`). Blocks the calling thread; returns the
+    /// file's bytes before and after (0 after: the file is gone, it held no record). Default:
+    /// `Ok(None)`, the store manages its space itself.
+    fn compact(&self, _stream: Stream, _region: (i32, i32)) -> io::Result<Option<(u64, u64)>> {
+        Ok(None)
+    }
 }
 
 /// A pinned read view of a committed round.

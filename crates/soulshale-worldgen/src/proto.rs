@@ -829,6 +829,12 @@ impl ProtoChunk {
     /// final heightmaps are only valid after [`Self::finish_terrain`].
     #[inline]
     pub fn heightmap(&self, kind: HeightmapKind, x: usize, z: usize) -> i32 {
+        self.heights(kind)[x + z * 16] - 1
+    }
+
+    /// The heights of every column of a heightmap (`x + z * 16`): [`Self::heightmap`] + 1.
+    #[inline]
+    pub fn heights(&self, kind: HeightmapKind) -> &[i32; 256] {
         if let Some(lazy) = &self.lazy_wg {
             let map = match kind {
                 HeightmapKind::WorldSurfaceWg => Some(&lazy[0]),
@@ -836,10 +842,10 @@ impl ProtoChunk {
                 _ => None,
             };
             if let Some(map) = map {
-                return map.get_or_init(|| self.primed(kind))[x + z * 16] - 1;
+                return map.get_or_init(|| self.primed(kind));
             }
         }
-        self.heightmaps[kind.id() as usize][x + z * 16] - 1
+        &self.heightmaps[kind.id() as usize]
     }
 
     /// `Heightmap.primeHeightmaps` of one heightmap without keeping it.

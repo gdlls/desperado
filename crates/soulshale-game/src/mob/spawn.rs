@@ -30,6 +30,7 @@ use crate::level::Level;
 use crate::level::tiles::TilePos;
 use crate::survival::rules::Difficulty;
 mod distance;
+mod reach;
 
 mod adding;
 mod natural;
@@ -123,6 +124,9 @@ pub struct SpawnLimits {
     pub caps: [i32; 7],
     /// Despawn distance of every category; `None` keeps each category's own.
     pub despawn_distance: Option<i32>,
+    /// `performance.spawning.skip-out-of-reach`: attempts that cannot reach a player are left
+    /// out ([`reach`]).
+    pub skip_out_of_reach: bool,
 }
 
 impl Default for SpawnLimits {
@@ -130,6 +134,7 @@ impl Default for SpawnLimits {
         SpawnLimits {
             caps: Category::ALL.map(Category::max_per_chunk),
             despawn_distance: None,
+            skip_out_of_reach: false,
         }
     }
 }
@@ -222,6 +227,8 @@ pub struct SpawnTable {
     /// Per category whether any structure overrides its spawns, worked out on first use (a
     /// table is not changed once spawning uses it).
     overridden: std::sync::OnceLock<[bool; 7]>,
+    /// Per category how far its attempts walk ([`SpawnTable::walk`]).
+    walk: std::sync::OnceLock<[i32; 7]>,
 }
 
 /// `StructureSpawnOverride`: the spawns inside a structure (its pieces or its whole box).
@@ -242,7 +249,30 @@ impl SpawnTable {
             biomes,
             structures,
             overridden: std::sync::OnceLock::new(),
+            walk: std::sync::OnceLock::new(),
         }
+    }
+
+    /// How far the attempts of `category` walk ([`reach::walk_of`]), over the biomes' lists,
+    /// the structures' overrides and the fortress enemies.
+    fn walk(&self, category: Category) -> i32 {
+        self.walk.get_or_init(|| {
+            Category::ALL.map(|c| {
+                let i = c.index();
+                let biomes = self.biomes.iter().flat_map(|b| &b.by_category[i]);
+                let structures = self
+                    .structures
+                    .values()
+                    .filter_map(|o| o[i].as_ref())
+                    .flat_map(|o| &o.spawns);
+                let fortress = if c == Category::Monster {
+                    natural::fortress_enemies()
+                } else {
+                    &[]
+                };
+                reach::walk_of(biomes.chain(structures).chain(fortress))
+            })
+        })[category.index()]
     }
 
     /// Whether any structure overrides the spawns of `category`.
@@ -496,6 +526,12 @@ pub struct Spawner {
     /// The chunks around the players and their flags ([`collect_spawning_chunks`]).
     candidates: Vec<ChunkPos>,
     flags: SpawnFlags,
+    /// The players by cell for `performance.spawning.skip-out-of-reach`, and the world
+    /// round's memo.
+    reach: reach::ReachIndex,
+    reach_memo: reach::ReachMemo,
+    /// The categories out of reach of each of `chunks` (bit [`Category::index`]).
+    out_of_reach: Vec<u8>,
 }
 
 /// `canSpawnEntitiesInChunk` (ticking and inside the world border) of the chunks around the
@@ -567,6 +603,7 @@ impl SpawnFlags {
 struct TileSpawner {
     structures: super::structures::StructureIndex,
     close: CloseForSpawning,
+    reach: reach::ReachMemo,
 }
 
 /// A mob a spawn round finished: what `addFreshEntityWithPassengers` and `afterSpawn` need.
@@ -710,9 +747,9 @@ impl Round for WorldRound<'_> {
 }
 
 /// A spawn round of one tile in tile region mode: it only reads the level, draws from the
-/// tile's random and collects its mobs; [`tick_tiled`] adds them afterwards. The counts of
-/// the tick's start come from the world, the tile's own spawns are added on top; what other
-/// tiles spawn in the same tick is not seen.
+/// tile's random and collects its mobs; [`tick_tiled`] adds them afterwards. What other tiles
+/// spawn in the same tick is not seen, so each tile only fills its share of every player's
+/// headroom below the local cap (`natural::split_headroom`).
 struct TileRound<'a> {
     level: &'a Level,
     random: LegacyRandom,
@@ -722,8 +759,9 @@ struct TileRound<'a> {
     world_potential: &'a Potential,
     potential: Potential,
     caps: &'a LocalCaps,
-    /// The mobs this tile spawned this tick, per player slot and category.
-    added: FxHashMap<u32, [i32; 7]>,
+    /// The mobs this tile may still spawn this tick, per player slot and category: its share
+    /// of the player's headroom, less what it spawned.
+    left: FxHashMap<u32, [i32; 7]>,
     out: Vec<NewMob>,
 }
 
@@ -766,11 +804,9 @@ impl Round for TileRound<'_> {
     }
 
     fn can_spawn_local(&self, c: Category, nearby: &NearbyPlayers, chunk: ChunkPos) -> bool {
-        let caps = self.caps;
-        caps.below[c.index()] > 0
+        self.caps.below[c.index()] > 0
             && nearby.around(chunk).iter().any(|&s| {
-                let added = self.added.get(&s).map_or(0, |a| a[c.index()]);
-                caps.counts[s as usize][c.index()] + added < caps.caps[c.index()]
+                self.left.get(&s).is_some_and(|l| l[c.index()] > 0)
                     && nearby.is_close_for_spawning(s, chunk)
             })
     }
@@ -784,7 +820,9 @@ impl Round for TileRound<'_> {
     ) -> Placed {
         self.potential.add(new.block, new.charge);
         for &slot in self.close.get(nearby, chunk) {
-            self.added.entry(slot).or_insert([0; 7])[c.index()] += 1;
+            if let Some(l) = self.left.get_mut(&slot) {
+                l[c.index()] -= 1;
+            }
         }
         self.out.push(new);
         Placed::Index(self.out.len() - 1)

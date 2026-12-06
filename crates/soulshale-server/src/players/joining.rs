@@ -19,6 +19,7 @@ use soulshale_game::entities::PERSISTENT_DATA;
 use soulshale_game::inventory::{Drop, PlayerInventory};
 use soulshale_game::item::ItemStack;
 use soulshale_game::level::Level;
+use soulshale_game::level::block_log::Cause;
 use soulshale_game::player::encode::EQUIPMENT_SLOTS;
 use soulshale_game::player::join;
 use soulshale_game::player::play::{PlayContext, Swing, throw_item};
@@ -49,6 +50,13 @@ impl WorldPlayers {
         weather: &[soulshale_protocol::packets::play::clientbound::GameEvent],
         state: &join::LevelPackets,
     ) {
+        let mut arrival = arrival;
+        // Creative forks (#717): creative inside, the game mode from before back outside.
+        if let Some(mode) =
+            crate::operator::fork::visitor_mode(global, world, arrival.uuid, arrival.game_mode)
+        {
+            arrival.game_mode = mode;
+        }
         let mut survival = arrival
             .saved
             .as_ref()
@@ -114,6 +122,9 @@ impl WorldPlayers {
         };
         self.store
             .joined(arrival.uuid, arrival.saved.as_ref(), &arrival.profile.name);
+        global
+            .access
+            .remember_user(arrival.uuid, &arrival.profile.name);
         let saved = arrival.saved.as_ref().map(|saved| &saved.other);
         let previous_game_mode = saved
             .and_then(|d| d.get("previousPlayerGameType"))
@@ -343,6 +354,7 @@ impl WorldPlayers {
             allow_flight: global.allow_flight,
             may_fly: false,
             chunks: None,
+            sleeping: false,
         };
         let protection = self.spawn_protection(global, level);
         let dimension_name = self.level.dimension.clone();
@@ -357,12 +369,14 @@ impl WorldPlayers {
         let lead_holders: FxHashSet<EntityId> = level.entities.leashes.values().copied().collect();
         let spectators: FxHashSet<EntityId> = players
             .iter()
-            .filter(|(_, p)| p.game_mode == GameMode::Spectator)
+            .filter(|(_, p)| p.unseen())
             .map(|(id, _)| id)
             .collect();
         let mut swings: Vec<(EntityId, (Hand, Swing))> = Vec::new();
         for (row, (id, player)) in players.iter_mut().enumerate() {
             player.connection.play.fast_break_check = rules.digging.fast_break_check;
+            player.connection.guard.immobile_check = rules.interaction.immobile_check;
+            player.connection.guard.throttle = rules.interaction.throttle;
             let Some(entity) = level.entities.store.get(id) else {
                 continue;
             };
@@ -405,12 +419,16 @@ impl WorldPlayers {
                 .filter(|r| r.dimension == dimension_name)
                 .map(|r| r.pos);
             actor.leads_mobs = lead_holders.contains(&id);
+            actor.vanished = player.vanished();
             let op = actor.permission_level > 0;
             let protected = |pos: BlockPos| protection.protects(pos, op);
             let (aabb, dims) = (entity.aabb(), entity.dims());
             let mut drops: Vec<Drop> = Vec::new();
             let mut hands: Vec<(Hand, Swing)> = Vec::new();
             let may_fly = soulshale_game::player::floating::may_fly(player);
+            // The block log names the player as the cause of what its packets change.
+            let player_uuid = chat.uuid;
+            let logged = level.log_cause_begin(|_| Cause::Player(player_uuid));
             let handled = {
                 let mut level = WorldLevel {
                     level: &mut *level,
@@ -436,6 +454,12 @@ impl WorldPlayers {
                     stats: Some(&mut player.stats),
                     advancements: Some(&mut player.advancements),
                     cooldowns: Some(&mut player.survival.cooldowns),
+                    attributes: Some(soulshale_game::hooks::LentAttributes {
+                        uuid: player_uuid,
+                        own: &player.survival.effects.modifiers,
+                        equipment: &player.survival.equipment_modifiers,
+                        input: player.connection.vehicle.input,
+                    }),
                 };
                 let handled = player.connection.handle_packets(
                     &mut state,
@@ -448,6 +472,7 @@ impl WorldPlayers {
                         dims,
                         ahead: ahead.then(|| self.moves_ahead.get(row)).flatten(),
                         may_fly,
+                        sleeping: player.survival.sleeping_pos.is_some(),
                         ..ctx
                     },
                     chat,
@@ -455,7 +480,9 @@ impl WorldPlayers {
                     PACKETS_PER_TICK,
                 );
                 actor = play.actor;
-                for mut drop in drops {
+                for (i, mut drop) in drops.into_iter().enumerate() {
+                    // Thrown from where the player was when its packet dropped it.
+                    let actor = player.connection.drop_actor(&actor, i);
                     // `LivingEntity.drop`: a stack to drop swings the main hand.
                     if !drop.stack.is_empty() {
                         hands.push((
@@ -463,24 +490,39 @@ impl WorldPlayers {
                             Swing::Use,
                         ));
                     }
-                    // Bukkit's `PlayerDropItemEvent`: cancelled, the stack goes back into the
-                    // inventory (what no longer fits still falls).
+                    // Bukkit's `PlayerDropItemEvent` with the item entity before it joins the
+                    // world: cancelled, the stack goes back into the inventory (what no longer
+                    // fits still falls).
                     if drop.thrown
                         && !drop.stack.is_empty()
-                        && soulshale_game::player::player_event(
+                        && soulshale_game::hooks::GameHooks::wants(
                             &hooks,
-                            soulshale_game::player::world::PlayLevel::hook_world(&level),
                             soulshale_abi::event::PLAYER_DROP_ITEM,
-                            actor.uuid,
-                            |e| e.item = soulshale_game::hooks::item_snbt(&drop.stack),
                         )
-                        .is_some_and(|e| e.cancelled)
                     {
-                        let selected = player.inventory.selected;
-                        player.inventory.add(Some(selected), &mut drop.stack, false);
-                        player.inventory.add(None, &mut drop.stack, false);
-                        if drop.stack.is_empty() {
-                            continue;
+                        let (item, count) = (drop.stack.item, drop.stack.count);
+                        match soulshale_game::player::play::throw_item_event(
+                            level.level,
+                            &hooks,
+                            &player.inventory,
+                            &actor,
+                            std::mem::take(&mut drop.stack),
+                            &mut player.survival.own_random,
+                        ) {
+                            Ok(()) => {
+                                player.stats.award(Stat::of(StatType::Dropped, item), count);
+                                player.stats.award(custom::DROP, 1);
+                                continue;
+                            }
+                            Err(mut back) => {
+                                let selected = player.inventory.selected;
+                                player.inventory.add(Some(selected), &mut back, false);
+                                player.inventory.add(None, &mut back, false);
+                                if back.is_empty() {
+                                    continue;
+                                }
+                                drop.stack = back;
+                            }
                         }
                     }
                     // `ServerPlayer.drop` of a stack thrown from the hand.
@@ -495,7 +537,9 @@ impl WorldPlayers {
                 }
                 handled
             };
-            self.recording.packets(id, player, &level.entities);
+            level.log_cause_end(logged);
+            crate::blocklog::inspect(global, world, player, player_uuid);
+            self.recording.packets(id, player, &level.entities, global);
             swings.extend(hands.into_iter().map(|h| (id, h)));
             // `player-idle-timeout` (`ServerGamePacketListenerImpl.tick`; not while the end
             // credits show).
@@ -572,12 +616,11 @@ impl WorldPlayers {
                 {
                     entity.mark_data_dirty();
                 }
-                let parts = client.model_customisation;
-                global
-                    .players
-                    .update_info(Uuid(entity.as_ref().uuid()), |e| {
-                        e.model_customisation = parts;
-                    });
+                global.players.set_client_options(
+                    Uuid(entity.as_ref().uuid()),
+                    client.model_customisation,
+                    client.allows_listing,
+                );
                 player.client = client;
             }
             if state.respawn {
@@ -716,6 +759,7 @@ impl WorldPlayers {
                         no_physics: player.game_mode == GameMode::Spectator,
                         dims: entity.dims(),
                         blocks: Some(level),
+                        sleeping: player.survival.sleeping_pos.is_some(),
                         ..ctx
                     };
                     player

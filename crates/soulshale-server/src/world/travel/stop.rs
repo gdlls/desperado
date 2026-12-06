@@ -26,6 +26,7 @@ impl ServerWorld {
             }
         }
         self.save(true, !save);
+        crate::blocklog::stop_world(self, global);
     }
 
     /// Loads the chunks the waiting travellers need now and places them.

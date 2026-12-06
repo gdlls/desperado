@@ -422,7 +422,19 @@ impl Bot {
                                 return Err(format!("kicked: {reason}"));
                             }
                             Action::StartConfiguration => {
-                                return Err("server restarted configuration".into());
+                                // A proxy's server switch or a server restart that keeps the
+                                // players: the world comes anew.
+                                conn.queue(&soulshale_protocol::packets::play::serverbound::ConfigurationAcknowledged)?;
+                                conn.flush().await?;
+                                conn.configure().await?;
+                                eprintln!("reconfigured {}", self.name);
+                                pos = None;
+                                teleported = false;
+                                loaded.clear();
+                                ground.clear();
+                                seen.clear();
+                                wanted.clear();
+                                full_view = false;
                             }
                             Action::Entity(id, e) => {
                                 seen.insert(id, e);
@@ -1254,6 +1266,11 @@ impl Conn {
             ..ClientInfo::default()
         }))?;
         self.flush().await?;
+        self.configure().await
+    }
+
+    /// The configuration phase; ends in the play state.
+    async fn configure(&mut self) -> BotResult<()> {
         use ids::configuration::clientbound as id;
         loop {
             let frame = self.next_frame().await?;

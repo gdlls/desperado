@@ -76,6 +76,11 @@ bungee-plugin-channel = true
 # whose portals send players to their own world (portals.proxy-command in its soulshale.toml).
 # The player's permission for the command still applies. Empty: such requests are ignored.
 server-commands = []
+# Proxy admins: player names or UUIDs (names count only with online-mode). They may join every
+# personal world without an invite and follow players (/world follow <player>), are operators
+# on the Soulshale servers behind the proxy while they play there (never written to ops.json),
+# and their /soulshale vanish holds on every server. Empty: nobody.
+admins = []
 # Accept players that a server sent here with a transfer packet.
 accepts-transfers = false
 # Servers tried in this order on join and as fallback when a server is lost.
@@ -104,8 +109,8 @@ lobby = "127.0.0.1:25565"
 [forced-hosts]
 # "lobby.example.com" = ["lobby"]
 
-# Who may use the proxy's commands: "*" = everybody, otherwise player names or UUIDs. The
-# console may use all of them. Defaults: server, glist, world and lobby for everybody, send
+# Who may use the proxy's commands: "*" = everybody, otherwise player UUIDs (names work too but
+# can pass to another player; the proxy warns about them). The console may use all of them. Defaults: server, glist, world and lobby for everybody, send
 # (move players), alert (message to everybody) and proxy (reload, info) for nobody.
 [permissions]
 server = ["*"]
@@ -121,6 +126,11 @@ proxy = []
 max-connections = 4096
 # Connections per IP address that are not yet playing.
 max-pending-per-ip = 8
+# Connections not yet playing, in total: when full, the oldest one of the address that holds
+# the most is closed for a newcomer from an address that holds fewer.
+max-pending-connections = 1024
+# New connections per IP address (IPv6: per /64) within 10 seconds (0 = off).
+max-new-connections-per-ip = 40
 # Minimum time between two logins from the same IP address in milliseconds (0 = off).
 login-interval-ms = 3000
 # Concurrent session-server requests.
@@ -150,7 +160,7 @@ enabled = false
 # "proxy reload" (console or command) reads this file again. It applies to new connections:
 # servers, try, forced hosts, permissions, motd, favicon, max players, online mode, forwarding,
 # compression, older versions, the login limits, [handover] and [worlds] (except enabled and
-# folder). bind, io-threads, max-connections, max-pending-per-ip, max-concurrent-auth, [query],
+# folder). bind, io-threads, the connection limits, max-concurrent-auth, [query],
 # [bedrock] and the rest of [worlds] need a restart, or "proxy upgrade", which disconnects nobody.
 
 # "proxy upgrade" (console) updates the proxy without disconnecting anyone (Unix only): it
@@ -235,6 +245,8 @@ pub struct ProxyConfig {
     pub server_commands: Vec<String>,
     /// Accept transferred players. Default false.
     pub accepts_transfers: bool,
+    /// Proxy admins: names or UUIDs, lower case (`admins`). Default none.
+    pub admins: Vec<String>,
     /// Folder the configuration was loaded from (for reloads).
     pub dir: Option<PathBuf>,
     /// Compression threshold towards clients (-1 = off). Default 256.
@@ -439,6 +451,10 @@ pub struct Limits {
     pub max_connections: usize,
     /// Pending connections per IP. Default 8.
     pub max_pending_per_ip: u32,
+    /// Pending connections in total. Default 1024.
+    pub max_pending_connections: usize,
+    /// New connections per IP within 10 seconds (0: off). Default 40.
+    pub max_new_connections_per_ip: u32,
     /// Minimum time between logins from one IP. Default 3 s.
     pub login_interval: Duration,
     /// Concurrent session-server requests. Default 16.
@@ -481,6 +497,7 @@ impl Default for ProxyConfig {
             bungee_channel: true,
             server_commands: Vec::new(),
             accepts_transfers: false,
+            admins: Vec::new(),
             dir: None,
             compression_threshold: 256,
             compression_level: 4,
@@ -496,6 +513,8 @@ impl Default for ProxyConfig {
             limits: Limits {
                 max_connections: 4096,
                 max_pending_per_ip: 8,
+                max_pending_connections: 1024,
+                max_new_connections_per_ip: 40,
                 login_interval: Duration::from_secs(3),
                 max_concurrent_auth: 16,
                 login_timeout: Duration::from_secs(30),
@@ -576,6 +595,41 @@ fn no_unknown(table: &Table, section: &str) -> Result<(), String> {
     }
 }
 
+impl Limits {
+    /// The `[limits]` table.
+    fn parse(mut l: Table) -> Result<Self, String> {
+        let limits = Limits {
+            max_pending_connections: usize_of(int(
+                &mut l,
+                "max-pending-connections",
+                1024,
+                1,
+                1_000_000,
+            )?),
+            max_new_connections_per_ip: u32::try_from(int(
+                &mut l,
+                "max-new-connections-per-ip",
+                40,
+                0,
+                100_000,
+            )?)
+            .unwrap_or(40),
+            max_connections: usize_of(int(&mut l, "max-connections", 4096, 1, 1_000_000)?),
+            max_pending_per_ip: u32::try_from(int(&mut l, "max-pending-per-ip", 8, 1, 100_000)?)
+                .unwrap_or(8),
+            login_interval: Duration::from_millis(
+                u64::try_from(int(&mut l, "login-interval-ms", 3000, 0, 600_000)?).unwrap_or(0),
+            ),
+            max_concurrent_auth: usize_of(int(&mut l, "max-concurrent-auth", 16, 1, 1024)?),
+            login_timeout: secs(int(&mut l, "login-timeout", 30, 1, 600)?),
+            read_timeout: secs(int(&mut l, "read-timeout", 30, 5, 600)?),
+            connect_timeout: secs(int(&mut l, "connect-timeout", 5, 1, 120)?),
+        };
+        no_unknown(&l, "limits")?;
+        Ok(limits)
+    }
+}
+
 fn usize_of(v: i64) -> usize {
     usize::try_from(v).unwrap_or(0)
 }
@@ -645,6 +699,13 @@ impl ProxyConfig {
             None => Vec::new(),
             Some(v) => strings(v, "server-commands")?,
         };
+        let admins = match t.remove("admins") {
+            None => Vec::new(),
+            Some(v) => strings(v, "admins")?,
+        };
+        if admins.iter().any(|a| a.trim().is_empty() || a == "*") {
+            return Err("admins lists player names or UUIDs (no \"*\")".to_owned());
+        }
         let (servers, on_demand) = servers(&mut t)?;
         let mut forced_hosts = BTreeMap::new();
         for (host, list) in table(&mut t, "forced-hosts")? {
@@ -663,25 +724,18 @@ impl ProxyConfig {
                 ));
             }
             let list = strings(list, &format!("permissions.{command}"))?;
+            // UUIDs in one form (any of the two Vanilla writes), names in lower case.
             permissions.insert(
                 command,
-                list.iter().map(|s| s.to_ascii_lowercase()).collect(),
+                list.iter()
+                    .map(|s| {
+                        soulshale_protocol::types::Uuid::parse(s)
+                            .map_or_else(|| s.to_ascii_lowercase(), |u| u.to_string())
+                    })
+                    .collect(),
             );
         }
-        let mut l = table(&mut t, "limits")?;
-        let limits = Limits {
-            max_connections: usize_of(int(&mut l, "max-connections", 4096, 1, 1_000_000)?),
-            max_pending_per_ip: u32::try_from(int(&mut l, "max-pending-per-ip", 8, 1, 100_000)?)
-                .unwrap_or(8),
-            login_interval: Duration::from_millis(
-                u64::try_from(int(&mut l, "login-interval-ms", 3000, 0, 600_000)?).unwrap_or(0),
-            ),
-            max_concurrent_auth: usize_of(int(&mut l, "max-concurrent-auth", 16, 1, 1024)?),
-            login_timeout: secs(int(&mut l, "login-timeout", 30, 1, 600)?),
-            read_timeout: secs(int(&mut l, "read-timeout", 30, 5, 600)?),
-            connect_timeout: secs(int(&mut l, "connect-timeout", 5, 1, 120)?),
-        };
-        no_unknown(&l, "limits")?;
+        let limits = Limits::parse(table(&mut t, "limits")?)?;
         let bedrock = Bedrock::parse(&mut table(&mut t, "bedrock")?)?;
         let query = Query::parse(&mut table(&mut t, "query")?)?;
         let worlds = Worlds::parse(table(&mut t, "worlds")?)?;
@@ -747,6 +801,7 @@ impl ProxyConfig {
             bungeeguard_token: None,
             bungee_channel: boolean(&mut t, "bungee-plugin-channel", true)?,
             server_commands,
+            admins: admins.iter().map(|a| a.to_ascii_lowercase()).collect(),
             accepts_transfers: boolean(&mut t, "accepts-transfers", false)?,
             dir: None,
             compression_threshold: i32::try_from(int(
@@ -846,6 +901,38 @@ impl ProxyConfig {
         }
         config.dir = Some(dir.to_path_buf());
         Ok(config)
+    }
+
+    /// Warnings for permissions given by player name: a name can pass to another player, and
+    /// without online mode anybody can join with it.
+    pub fn permission_warnings(&self) -> Vec<String> {
+        let mut out = Vec::new();
+        for (command, list) in &self.permissions {
+            for entry in list {
+                if entry == "*" || soulshale_protocol::types::Uuid::parse(entry).is_some() {
+                    continue;
+                }
+                out.push(format!(
+                    "permissions.{command} names the player {entry:?}: a name can pass to \
+                     another player{}; list the UUID instead",
+                    if self.online_mode {
+                        ""
+                    } else {
+                        " and in offline mode anybody can join with it"
+                    }
+                ));
+            }
+        }
+        out
+    }
+
+    /// Whether the player is a proxy admin (`admins`); names count only in online mode.
+    pub fn is_admin(&self, name: &str, uuid: &str) -> bool {
+        self.admins.iter().any(|a| {
+            a.eq_ignore_ascii_case(uuid)
+                || a.eq_ignore_ascii_case(&uuid.replace('-', ""))
+                || (self.online_mode && a.eq_ignore_ascii_case(name))
+        })
     }
 
     /// Whether `name`/`uuid` may use `command`.

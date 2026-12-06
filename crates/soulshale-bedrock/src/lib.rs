@@ -49,7 +49,7 @@ use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant};
 
 use rustc_hash::FxHashMap;
-use soulshale_net::VirtualConnection;
+use soulshale_net::{VirtualConnection, logged_addr};
 use soulshale_protocol::types::GameProfile;
 use tokio::net::{TcpListener, UdpSocket};
 use tokio::sync::mpsc;
@@ -77,8 +77,11 @@ pub struct BedrockConfig {
     pub world_name: String,
     /// Connections at the same time.
     pub max_connections: u32,
-    /// Connections per IP address.
+    /// Connections per IP address (`RakNet` and `NetherNet` together).
     pub max_connections_per_ip: u32,
+    /// Connections that are not playing yet (logins in progress), a share of
+    /// `max_connections` so that half-open logins cannot take every slot.
+    pub max_pending_logins: u32,
     /// Time to complete the login.
     pub login_timeout: Duration,
     /// Time without any datagram after which a peer is dropped.
@@ -109,6 +112,8 @@ pub struct BedrockConfig {
     /// Directory for a debug dump of every session's packets (default: `SOULSHALE_BEDROCK_DUMP`,
     /// unset = no dump).
     pub packet_dump: Option<std::path::PathBuf>,
+    /// `log-ips`: client addresses in the log.
+    pub log_ips: bool,
 }
 
 impl Default for BedrockConfig {
@@ -121,6 +126,7 @@ impl Default for BedrockConfig {
             world_name: "Soulshale".into(),
             max_connections: 1000,
             max_connections_per_ip: 8,
+            max_pending_logins: 64,
             login_timeout: Duration::from_secs(30),
             idle_timeout: Duration::from_secs(15),
             max_batch_size: 4 << 20,
@@ -135,6 +141,7 @@ impl Default for BedrockConfig {
             identity_file: None,
             language: Arc::default(),
             packet_dump: dump::dir_from_env(),
+            log_ips: true,
         }
     }
 }
@@ -177,6 +184,11 @@ impl Status {
     /// Sets the online player count.
     pub fn set_online(&self, n: u32) {
         self.online.store(n, Ordering::Relaxed);
+    }
+
+    /// Sets the maximum player count.
+    pub fn set_max(&self, n: u32) {
+        self.max.store(n, Ordering::Relaxed);
     }
 
     /// Sets the message of the day (first line).
@@ -295,9 +307,13 @@ impl Frontend {
             guid: i64::from_ne_bytes(soulshale_net::rand_bytes()),
             entity_types,
             java_skins: Mutex::new(FxHashMap::default()),
+            skin_fetches: tokio::sync::Semaphore::new(session::SKIN_FETCHES),
+            skin_queue: std::sync::atomic::AtomicUsize::new(0),
             forms: Arc::clone(&forms),
             tags: Mutex::default(),
             names: names::Names::default(),
+            pending: Arc::new(AtomicU32::new(0)),
+            joins: Mutex::default(),
         });
         let socket = Arc::new(socket);
         if let Some(l) = signaling {
@@ -360,6 +376,28 @@ pub(crate) fn entity_types() -> rustc_hash::FxHashSet<String> {
     set
 }
 
+/// A connection's slot among those that are not playing yet; freed when dropped.
+#[derive(Debug)]
+pub(crate) struct PendingSlot(Arc<AtomicU32>);
+
+impl PendingSlot {
+    /// A slot if fewer than `max` are taken.
+    pub(crate) fn take(count: &Arc<AtomicU32>, max: u32) -> Option<Self> {
+        count
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |n| {
+                (n < max).then(|| n.saturating_add(1))
+            })
+            .ok()?;
+        Some(Self(Arc::clone(count)))
+    }
+}
+
+impl Drop for PendingSlot {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
 /// Runs its closure when dropped, also when the task that holds it panics.
 pub(crate) struct Defer<F: FnOnce()>(pub Option<F>);
 
@@ -373,6 +411,11 @@ impl<F: FnOnce()> Drop for Defer<F> {
 
 /// Unconnected requests (pings, handshake starts) answered per network and second.
 const UNCONNECTED_PER_NETWORK: u32 = 50;
+/// Pongs sent per second in total (bounds what spoofed pings make the server send) ...
+const MAX_PONGS: u32 = 2000;
+/// ... except the first ping of each network in a second, up to this many in total: a flood
+/// from many networks cannot hide the server from everyone else.
+const MAX_RESERVED_PONGS: u32 = 4 * MAX_PONGS;
 
 /// A connected peer as the listener sees it: its session's datagram queue.
 enum Peer {
@@ -390,9 +433,9 @@ async fn listen(
 ) {
     let mut buf = vec![0u8; 2048];
     let mut peers: FxHashMap<SocketAddr, Peer> = FxHashMap::default();
-    // RakNet sessions (NetherNet sessions are counted by the hub).
+    // RakNet sessions (NetherNet sessions are counted by the hub; both share its per-address
+    // counts).
     let mut rak_sessions = 0u32;
-    let mut per_ip = raknet::PerIp::default();
     let mut unconnected = raknet::PerNetwork::new(
         Duration::from_secs(1),
         UNCONNECTED_PER_NETWORK,
@@ -426,7 +469,7 @@ async fn listen(
                     Some(addr) => {
                         if let Some(Peer::Rak(_)) = peers.remove(&addr) {
                             rak_sessions = rak_sessions.saturating_sub(1);
-                            per_ip.release(addr.ip());
+                            hub.release_ip(addr.ip());
                         }
                     }
                     None => peers.retain(|_, p| match p {
@@ -462,7 +505,7 @@ async fn listen(
             peers.insert(from, Peer::Net(tx));
             continue;
         }
-        let now = Instant::now();
+        let (now, shown) = (Instant::now(), logged_addr(from, shared.config.log_ips));
         cookies.rotate(now);
         let unanswered = matches!(
             kind,
@@ -470,8 +513,12 @@ async fn listen(
                 | raknet::id::UNCONNECTED_PING_OPEN
                 | raknet::id::OPEN_CONNECTION_REQUEST_1
         );
-        if unanswered && !unconnected.allow(from.ip(), now) {
-            continue;
+        let mut network_count = 0;
+        if unanswered {
+            match unconnected.count(from.ip(), now) {
+                Some(n) => network_count = n,
+                None => continue,
+            }
         }
         match kind {
             raknet::id::UNCONNECTED_PING | raknet::id::UNCONNECTED_PING_OPEN => {
@@ -479,7 +526,7 @@ async fn listen(
                     pongs = (now, 0);
                 }
                 pongs.1 = pongs.1.saturating_add(1);
-                if pongs.1 > 2000 {
+                if pongs.1 > MAX_PONGS && (network_count > 1 || pongs.1 > MAX_RESERVED_PONGS) {
                     continue;
                 }
                 if let Some(pong) = raknet::pong(data, guid, &shared.status.pong_text(guid, port)) {
@@ -494,7 +541,7 @@ async fn listen(
                     log_refusal(
                         now,
                         format_args!(
-                            "Bedrock client {from} uses RakNet protocol {protocol}, not {}",
+                            "Bedrock client {shown} uses RakNet protocol {protocol}, not {}",
                             raknet::PROTOCOL
                         ),
                     );
@@ -509,27 +556,22 @@ async fn listen(
                     continue;
                 };
                 if !cookies.check(from, cookie) {
-                    log::debug!("Bedrock handshake from {from} with a stale cookie");
+                    log::debug!("Bedrock handshake from {shown} with a stale cookie");
                     continue;
                 }
                 let mtu = mtu.clamp(raknet::MIN_MTU, raknet::MAX_MTU);
                 if let std::collections::hash_map::Entry::Vacant(slot) = peers.entry(from) {
-                    let full = rak_sessions >= shared.config.max_connections;
-                    if full || !per_ip.admit(from.ip(), shared.config.max_connections_per_ip) {
-                        log_refusal(
-                            now,
-                            format_args!(
-                                "Bedrock connection from {from} refused: {}",
-                                if full {
-                                    "too many connections"
-                                } else {
-                                    "too many connections from this address"
-                                }
-                            ),
-                        );
-                        continue;
-                    }
-                    let tx = spawn_rak(&shared, &socket, &closed_tx, from, mtu);
+                    let pending = match admit_rak(&shared, &hub, rak_sessions, from) {
+                        Ok(p) => p,
+                        Err(why) => {
+                            log_refusal(
+                                now,
+                                format_args!("Bedrock connection from {shown} refused: {why}"),
+                            );
+                            continue;
+                        }
+                    };
+                    let tx = spawn_rak(&shared, &socket, &closed_tx, from, mtu, pending);
                     slot.insert(Peer::Rak(tx));
                     rak_sessions = rak_sessions.saturating_add(1);
                 }
@@ -540,6 +582,25 @@ async fn listen(
     }
 }
 
+/// Admits a new `RakNet` peer: its slot among the logins, or why it is refused.
+fn admit_rak(
+    shared: &session::Shared,
+    hub: &nethernet::Hub,
+    rak_sessions: u32,
+    from: SocketAddr,
+) -> Result<PendingSlot, &'static str> {
+    let config = &shared.config;
+    if rak_sessions >= config.max_connections {
+        return Err("too many connections");
+    }
+    let pending = PendingSlot::take(&shared.pending, config.max_pending_logins)
+        .ok_or("too many logins in progress")?;
+    if !hub.admit_ip(from.ip(), config.max_connections_per_ip) {
+        return Err("too many connections from this address");
+    }
+    Ok(pending)
+}
+
 /// Starts the session of a new `RakNet` peer; its datagram queue. The UDP loop learns when it ends,
 /// also when it panics.
 fn spawn_rak(
@@ -548,6 +609,7 @@ fn spawn_rak(
     closed: &mpsc::UnboundedSender<Option<SocketAddr>>,
     from: SocketAddr,
     mtu: u16,
+    pending: PendingSlot,
 ) -> nethernet::Inbox {
     let (tx, rx) = mpsc::channel(512);
     let (shared, socket, closed) = (Arc::clone(shared), Arc::clone(socket), closed.clone());
@@ -561,7 +623,7 @@ fn spawn_rak(
         let _closed = Defer(Some(move || {
             let _ = closed.send(Some(from));
         }));
-        session::run(shared, socket, from, link, rx).await;
+        session::run(shared, socket, from, link, rx, pending).await;
     });
     tx
 }

@@ -7,7 +7,7 @@ use crate::environment::attr;
 use crate::mob::Tick;
 
 /// `Mob.isSunBurnTick`.
-pub(super) fn is_sun_burn_tick(t: &mut Tick<'_, '_>) -> bool {
+pub fn is_sun_burn_tick(t: &mut Tick<'_, '_>) -> bool {
     let burn = t
         .level
         .bool_attribute_at(attr::MONSTERS_BURN, t.pos(), t.cx.env.monsters_burn);

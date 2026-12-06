@@ -1,17 +1,18 @@
 //! Crash-safe file writes and NBT files.
 //!
-//! A file is written to `<name>.tmp`, synced, and renamed over the old one, so a crash leaves
+//! A file is written to a new `<name>.<pid>-<n>.tmp`, synced, and renamed over the old one, so a crash leaves
 //! either the old or the new file complete. With `keep_old` the previous version stays as
 //! `<name>_old` (Vanilla's `level.dat_old` and `<uuid>.dat_old`), and reads fall back to it when
 //! the file itself is missing or damaged.
 
-use std::fs::{self, File};
-use std::io::{self, Write};
+use std::fs::{self, File, OpenOptions};
+use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use soulshale_nbt::{Budget, Compound};
 
-use crate::compression::Compression;
+use crate::compression::{Compression, MAX_DECOMPRESSED};
 
 /// `<path>` with `suffix` appended to its file name.
 pub fn with_suffix(path: &Path, suffix: &str) -> PathBuf {
@@ -27,11 +28,11 @@ pub fn write_atomic(path: &Path, bytes: &[u8], keep_old: bool) -> io::Result<()>
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)?;
     }
-    let tmp = with_suffix(path, ".tmp");
-    let written = File::create(&tmp).and_then(|mut file| {
-        file.write_all(bytes)?;
-        file.sync_all()
-    });
+    let (tmp, file) = create_temp(path)?;
+    let written = {
+        let mut file = file;
+        file.write_all(bytes).and_then(|()| file.sync_all())
+    };
     if let Err(e) = written {
         // A full disk leaves a partial temp file; the old file is untouched.
         let _ = fs::remove_file(&tmp);
@@ -49,6 +50,53 @@ pub fn write_atomic(path: &Path, bytes: &[u8], keep_old: bool) -> io::Result<()>
         }
     }
     fs::rename(&tmp, path)
+}
+
+/// A new temp file next to `path`: `<name>.<pid>-<n>.tmp`, created exclusively, so neither a
+/// leftover file nor a symbolic link of that name is written through.
+fn create_temp(path: &Path) -> io::Result<(PathBuf, File)> {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    loop {
+        let n = NEXT.fetch_add(1, Ordering::Relaxed);
+        let tmp = with_suffix(path, &format!(".{}-{n}.tmp", std::process::id()));
+        match OpenOptions::new().write(true).create_new(true).open(&tmp) {
+            Ok(file) => return Ok((tmp, file)),
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
+            Err(e) => return Err(e),
+        }
+    }
+}
+
+/// Refuses a world folder that contains symbolic links, like Vanilla: saving would write
+/// through them to places outside the world. `dir` itself may be a link; a missing `dir` is
+/// fine.
+pub fn refuse_links(dir: &Path) -> io::Result<()> {
+    let mut folders = vec![dir.to_path_buf()];
+    while let Some(folder) = folders.pop() {
+        let entries = match fs::read_dir(&folder) {
+            Ok(entries) => entries,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
+            Err(e) => return Err(e),
+        };
+        for entry in entries {
+            let entry = entry?;
+            let kind = entry.file_type()?;
+            if kind.is_symlink() {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    format!(
+                        "{} is a symbolic link; a world may not contain links, put what it \
+                         points to in its place",
+                        entry.path().display()
+                    ),
+                ));
+            }
+            if kind.is_dir() {
+                folders.push(entry.path());
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Writes `root` as a gzip-compressed named NBT file (Vanilla's `NbtIo.writeCompressed`).
@@ -81,21 +129,41 @@ pub fn keep_damaged(path: &Path, bytes: &[u8]) {
     }
 }
 
+/// Largest compressed NBT file read: what the largest record the server writes
+/// ([`MAX_DECOMPRESSED`]) can take compressed, with room for incompressible data.
+pub const MAX_FILE: u64 = (MAX_DECOMPRESSED + MAX_DECOMPRESSED / 8) as u64;
+
+/// The bytes of `path`, at most `limit` of them; a larger file is an error and is not read.
+pub fn read_limited(path: &Path, limit: u64) -> io::Result<Vec<u8>> {
+    let file = File::open(path)?;
+    let len = file.metadata()?.len();
+    if len > limit {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("{}: {len} bytes, more than {limit}", path.display()),
+        ));
+    }
+    let mut bytes = Vec::with_capacity(usize::try_from(len).unwrap_or_default());
+    file.take(limit).read_to_end(&mut bytes)?;
+    Ok(bytes)
+}
+
 /// Reads a gzip-compressed named NBT file; `None` if it does not exist. A damaged file is an
 /// error and is kept as a copy ([`keep_damaged`]).
 pub fn read_gzip_nbt(path: &Path) -> io::Result<Option<Compound>> {
-    let bytes = match fs::read(path) {
+    let bytes = match read_limited(path, MAX_FILE) {
         Ok(bytes) => bytes,
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
         Err(e) => return Err(e),
     };
     let root = Compression::Gzip.decompress(&bytes).and_then(|raw| {
-        soulshale_nbt::read::read_named(&mut raw.as_slice(), &mut Budget::file()).map_err(|e| {
-            io::Error::new(
-                io::ErrorKind::InvalidData,
-                format!("{}: {e:?}", path.display()),
-            )
-        })
+        soulshale_nbt::read::read_named(&mut raw.as_slice(), &mut Budget::record(raw.len()))
+            .map_err(|e| {
+                io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    format!("{}: {e:?}", path.display()),
+                )
+            })
     });
     match root {
         Ok(root) => Ok(Some(root)),

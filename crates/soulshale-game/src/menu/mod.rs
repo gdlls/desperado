@@ -49,24 +49,75 @@ enum Remote {
 }
 
 impl Remote {
+    /// Whether the client view is `stack`; a client prediction needs
+    /// [`MenuState::predicted_matches`].
     fn matches(&self, stack: &ItemStack) -> bool {
         match self {
-            Remote::Placeholder => false,
+            Remote::Placeholder | Remote::Hashed(_) => false,
             Remote::Stack(s) => item::matches(s, stack),
-            Remote::Hashed(h) => match &h.item {
-                None => stack.is_empty(),
-                // Component hashes are not computed: a stack with components counts as
-                // changed and is sent again.
-                Some(h) => {
-                    !stack.is_empty()
-                        && h.count == stack.count
-                        && h.item == i32::from(stack.item)
-                        && h.added.is_empty()
-                        && h.removed.is_empty()
-                        && stack.patch().is_none()
-                }
-            },
         }
+    }
+}
+
+/// `HashedStack.matches`: a client prediction against a stack. Component values compare by
+/// their hash (`HashedPatchMap.matches`).
+fn hashed_matches(h: &HashedStack, stack: &ItemStack, hashes: &mut ComponentHashes) -> bool {
+    let Some(h) = &h.item else {
+        return stack.is_empty();
+    };
+    if stack.is_empty() || h.count != stack.count || h.item != i32::from(stack.item) {
+        return false;
+    }
+    let Some(patch) = stack.patch() else {
+        return h.added.is_empty() && h.removed.is_empty();
+    };
+    patch.added.len().saturating_add(patch.removed.len())
+        == h.added.len().saturating_add(h.removed.len())
+        && patch
+            .removed
+            .iter()
+            .all(|t| h.removed.contains(&i32::from(*t)))
+        && patch.added.iter().all(|(t, value)| {
+            h.added
+                .iter()
+                .find(|(ht, _)| *ht == i32::from(*t))
+                .is_some_and(|(_, expected)| hashes.get(*t, value) == Some(*expected))
+        })
+}
+
+/// Hashes of component values for comparing client predictions, kept like Vanilla's
+/// per-player cache (`ServerPlayer` hash generator, 256 entries): a value is hashed once, not
+/// per slot or tick.
+#[derive(Clone, Debug, Default)]
+struct ComponentHashes {
+    by_type: std::collections::HashMap<u16, std::collections::HashMap<Box<[u8]>, Option<i32>>>,
+    len: usize,
+}
+
+impl ComponentHashes {
+    const MAX: usize = 256;
+
+    /// The hash of a value; `None` for values without a persistent form.
+    fn get(&mut self, type_id: u16, value: &[u8]) -> Option<i32> {
+        if let Some(h) = self.by_type.get(&type_id).and_then(|m| m.get(value)) {
+            return *h;
+        }
+        let h = soulshale_protocol::components_nbt::hash(
+            type_id,
+            value,
+            &soulshale_protocol::item::InstalledRegistries,
+        )
+        .ok();
+        if self.len >= Self::MAX {
+            self.by_type.clear();
+            self.len = 0;
+        }
+        self.by_type
+            .entry(type_id)
+            .or_default()
+            .insert(value.into(), h);
+        self.len = self.len.saturating_add(1);
+        h
     }
 }
 
@@ -91,6 +142,7 @@ pub struct MenuState {
     pub creative: bool,
     /// Bundle sounds of the last clicks, for the players around.
     pub sounds: Vec<crate::bundle::Sound>,
+    hashes: ComponentHashes,
 }
 
 impl MenuState {
@@ -109,7 +161,21 @@ impl MenuState {
             suppress_remote: false,
             creative: false,
             sounds: Vec::new(),
+            hashes: ComponentHashes::default(),
         }
+    }
+
+    /// Whether the client's prediction for `slot` matches `stack`; a match becomes the
+    /// client's known stack (`RemoteSlot.Synchronized.matches`).
+    fn predicted_matches(&mut self, slot: usize, stack: &ItemStack) -> bool {
+        let Some(Remote::Hashed(h)) = self.remote.get(slot) else {
+            return false;
+        };
+        let matched = hashed_matches(h, stack, &mut self.hashes);
+        if matched && let Some(r) = self.remote.get_mut(slot) {
+            *r = Remote::Stack(stack.clone());
+        }
+        matched
     }
 
     /// The client's state id (`getStateId`).
@@ -173,6 +239,9 @@ pub trait MenuSlots {
     fn set_item(&mut self, slot: usize, stack: ItemStack);
     /// `Slot.setChanged`.
     fn set_changed(&mut self, _slot: usize) {}
+    /// `slotsChanged(player.getInventory())`, what a bundle calls after it changed a stack in
+    /// place: crafting grids recompute their result, other menus their own reactions.
+    fn inventory_slots_changed(&mut self) {}
     /// What a slot does in `setByPlayer(stack, previous)` before it sets the stack
     /// (`ArmorSlot`: the owner's `onEquipItem`).
     fn before_set_by_player(&mut self, _slot: usize, _stack: &ItemStack, _previous: &ItemStack) {}
@@ -459,7 +528,8 @@ fn same_item(a: &ItemStack, b: &ItemStack) -> bool {
 }
 
 /// What a menu's plugin events name: the player, the menu type (`minecraft:inventory` for the
-/// player's own) and the `soulshale_abi::menu_flag` bits.
+/// player's own) and the `soulshale_abi::menu_flag` bits, with what their handlers may read of
+/// the player's world.
 #[derive(Clone, Copy, Debug)]
 pub struct MenuEventInfo<'a> {
     /// The player's UUID.
@@ -468,13 +538,16 @@ pub struct MenuEventInfo<'a> {
     pub key: &'a str,
     /// `soulshale_abi::menu_flag` bits.
     pub flags: u32,
+    /// The player's world, as far as the caller can lend it besides the menu
+    /// ([`crate::hooks::LentMenu::level`]).
+    pub world: crate::hooks::HookWorld<'a>,
 }
 
 /// The plugin event of a click before it runs: `INVENTORY_DRAG` for the end of a drag over
 /// slots, `INVENTORY_CLICK` for other clicks (drag steps fire none). `false` when a plugin
 /// cancelled it: the caller then skips the click and corrects the client ([`send_all`],
 /// Vanilla's `sendAllDataToRemote`); a cancelled drag is forgotten.
-pub fn click_event<S: MenuSlots + ?Sized>(
+pub fn click_event<S: MenuSlots + crate::hooks::LentMenu>(
     s: &mut S,
     hooks: &dyn crate::hooks::GameHooks,
     info: MenuEventInfo<'_>,
@@ -521,7 +594,9 @@ pub fn click_event<S: MenuSlots + ?Sized>(
             ..crate::hooks::Event::new(INVENTORY_CLICK)
         }
     };
-    hooks.event(crate::hooks::HookWorld::NONE, &mut ev);
+    // The handlers' changes to the player's slots, cursor and menu are made at once: the
+    // click goes on with them (Bukkit's `setCurrentItem`, `setCursor`).
+    hooks.event_lent(info.world, &mut ev, info.player, s);
     if ev.cancelled && input == ContainerInput::QuickCraft {
         s.state().reset_quickcraft();
     }
@@ -542,15 +617,23 @@ fn crafting_recipe_id(grid: &[ItemStack], width: usize, height: usize) -> String
         .unwrap_or_default()
 }
 
+/// What a crafting click's `CRAFT_ITEM` names of the menu: its result, the cursor and the
+/// crafting grid (`width` × `height`).
+pub type CraftParts<'a> = (
+    &'a ItemStack,
+    &'a ItemStack,
+    (&'a [ItemStack], usize, usize),
+);
+
 /// `CRAFT_ITEM` (Bukkit's `CraftItemEvent`) before a click on the crafting `result` slot that
-/// takes it; `grid` is the crafting grid (`width` × `height`). `false` when cancelled.
+/// takes it; `parts` reads the result, cursor and grid of `lent`, which the handlers get lent
+/// ([`crate::hooks::LentMenu`]). `false` when cancelled.
 #[allow(clippy::too_many_arguments, reason = "Vanilla's method parameters")]
-pub fn craft_item_event(
+pub fn craft_item_event<L: crate::hooks::LentMenu>(
     hooks: &dyn crate::hooks::GameHooks,
     info: MenuEventInfo<'_>,
-    result: &ItemStack,
-    carried: &ItemStack,
-    grid: (&[ItemStack], usize, usize),
+    lent: &mut L,
+    parts: impl for<'a> FnOnce(&'a L) -> CraftParts<'a>,
     slot: i16,
     button: i8,
     input: ContainerInput,
@@ -562,7 +645,11 @@ pub fn craft_item_event(
             | ContainerInput::Swap
             | ContainerInput::Throw
     );
-    if !takes || result.is_empty() || !hooks.wants(soulshale_abi::event::CRAFT_ITEM) {
+    if !takes || !hooks.wants(soulshale_abi::event::CRAFT_ITEM) {
+        return true;
+    }
+    let (result, carried, grid) = parts(lent);
+    if result.is_empty() {
         return true;
     }
     let mut ev = crate::hooks::Event {
@@ -576,7 +663,7 @@ pub fn craft_item_event(
         flags: info.flags,
         ..crate::hooks::Event::new(soulshale_abi::event::CRAFT_ITEM)
     };
-    hooks.event(crate::hooks::HookWorld::NONE, &mut ev);
+    hooks.event_lent(info.world, &mut ev, info.player, lent);
     !ev.cancelled
 }
 
@@ -880,6 +967,7 @@ fn bundle_override<S: MenuSlots + ?Sized>(
             let keep = contents.store(&mut carried);
             s.inventory().bundle_selection = keep;
             s.state().carried = carried;
+            s.inventory_slots_changed();
             return true;
         }
     }
@@ -921,6 +1009,7 @@ fn bundle_override<S: MenuSlots + ?Sized>(
         *slot = bundle_stack;
     }
     s.state().carried = carried;
+    s.inventory_slots_changed();
     true
 }
 
@@ -1125,11 +1214,13 @@ pub fn broadcast_changes<S: MenuSlots + ?Sized>(s: &mut S, sink: &dyn PacketSink
         return;
     }
     for i in 0..s.slot_count() {
-        let differs = s
-            .state_ref()
-            .remote
-            .get(i)
-            .is_none_or(|r| !r.matches(s.item(i)));
+        let differs = match s.state_ref().remote.get(i) {
+            Some(Remote::Hashed(_)) => {
+                let current = s.item(i).clone();
+                !s.state().predicted_matches(i, &current)
+            }
+            r => r.is_none_or(|r| !r.matches(s.item(i))),
+        };
         if differs {
             let current = s.item(i).clone();
             let st = s.state();
@@ -1146,7 +1237,17 @@ pub fn broadcast_changes<S: MenuSlots + ?Sized>(s: &mut S, sink: &dyn PacketSink
         }
     }
     let st = s.state();
-    if !st.remote_carried.matches(&st.carried) {
+    let carried_matches = match &st.remote_carried {
+        Remote::Hashed(h) => {
+            let matched = hashed_matches(h, &st.carried, &mut st.hashes);
+            if matched {
+                st.remote_carried = Remote::Stack(st.carried.clone());
+            }
+            matched
+        }
+        r => r.matches(&st.carried),
+    };
+    if !carried_matches {
         st.remote_carried = Remote::Stack(st.carried.clone());
         sink.send(&SetCursorItem {
             item: st.carried.clone(),

@@ -14,9 +14,9 @@
 //! keep their data without a type, as Vanilla skips them.
 
 use std::fmt::Write as _;
+use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::{fs, io};
 
 use soulshale_data::block::{BlockId, BlockState, STATE_COUNT};
 use soulshale_data::registry::{BLOCK, BLOCK_ENTITY_TYPE, FLUID, Registry};
@@ -270,7 +270,7 @@ impl Upgrades {
                     ),
                 )
             };
-            let text = fs::read(&path)
+            let text = crate::files::read_limited(&path, crate::files::MAX_FILE)
                 .and_then(|bytes| zstd_decompress(&bytes))
                 .map_err(context)?;
             let text = String::from_utf8(text)

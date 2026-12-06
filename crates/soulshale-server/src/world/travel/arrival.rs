@@ -228,6 +228,15 @@ impl ServerWorld {
             }
         }
         drop(rules);
+        // Creative forks (#717): creative inside, the game mode from before back outside.
+        if traveller.from != self.id
+            && let Some(mode) =
+                crate::operator::fork::visitor_mode(global, self.id, traveller_uuid, data.game_mode)
+        {
+            data.previous_game_mode = Some(data.game_mode);
+            data.game_mode = mode;
+            data.survival.update_abilities(mode);
+        }
         // A respawn position that is gone (`NO_RESPAWN_BLOCK_AVAILABLE`): cleared, the world
         // spawn stands in.
         let respawn_missing = keep_all.is_some() && landing.missing;
@@ -715,13 +724,27 @@ impl ServerWorld {
         self.add_portal_ticket(pos.chunk(), level, PORTAL_TICKET_TICKS);
     }
 
-    /// Adds a portal ticket that expires after `ticks`.
+    /// Adds a portal ticket that expires after `ticks`. Like Vanilla's `TicketStorage.addTicket`
+    /// a chunk holds one portal ticket per level: a second one only extends its time, so a
+    /// stream of travellers through one portal keeps one ticket.
     fn add_portal_ticket(&mut self, pos: ChunkPos, level: u8, ticks: u64) {
+        let until = self.ticks + ticks;
+        if let Some(ticket) = self
+            .portal_tickets
+            .iter_mut()
+            .find(|t| t.pos == pos && t.level == level)
+        {
+            if until > ticket.until {
+                ticket.until = until;
+                self.tickets_dirty = true;
+            }
+            return;
+        }
         let chunks = &mut self.level.chunks;
         let load = chunks.add_ticket(pos, level);
         let simulation = chunks.add_simulation_ticket(pos, level);
         self.portal_tickets.push(PortalTicket {
-            until: self.ticks + ticks,
+            until,
             pos,
             level,
             load,

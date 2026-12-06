@@ -308,7 +308,7 @@ impl SpawnPotentials {
 /// `range` (any distance for a negative range).
 pub fn has_nearby_alive_player(level: &Level, pos: Vec3, range: f64) -> bool {
     level.entities.players.iter().any(|(id, p)| {
-        if p.game_mode == soulshale_config::GameMode::Spectator || p.survival.is_dead_or_dying() {
+        if p.unseen() || p.survival.is_dead_or_dying() || !level.entities.affects_spawning(id) {
             return false;
         }
         let Some(e) = level.entities.store.get(id) else {

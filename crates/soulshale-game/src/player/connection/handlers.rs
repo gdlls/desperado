@@ -62,7 +62,7 @@ impl Connection {
                 if !spectator
                     && !super::super::player_event(
                         play.hooks,
-                        play.level.hook_world(),
+                        play.hook_world(),
                         soulshale_abi::event::PLAYER_SWAP_HANDS,
                         play.actor.uuid,
                         |e| {
@@ -105,6 +105,11 @@ impl Connection {
             | DigAction::AbortDestroyBlock
             | DigAction::StopDestroyBlock => {
                 let pos = BlockPos::new(p.pos.x, p.pos.y, p.pos.z);
+                if self.inspector.on {
+                    let asks = p.action == DigAction::StartDestroyBlock;
+                    self.inspect_click(play, pos, None, p.sequence, asks);
+                    return;
+                }
                 self.play.handle_action(
                     play,
                     p.action,
@@ -236,6 +241,8 @@ impl Connection {
             random.as_deref_mut(),
             |view| {
                 view.menu.may_build = may_build;
+                // `player.hasInfiniteMaterials()` as of now, not of the last slot click.
+                view.menu.state.creative = actor.game_mode == soulshale_config::GameMode::Creative;
                 if view.button(button, drops) {
                     crate::menu::broadcast_changes(view, sink);
                 }
@@ -330,6 +337,7 @@ impl Connection {
             return;
         }
         crate::menu::container::with_view(inventory, level, actor.pos, None, None, |view| {
+            view.menu.state.creative = actor.game_mode == soulshale_config::GameMode::Creative;
             view.merchant_select(item);
             view.flush_result_updates(sink);
             crate::menu::broadcast_changes(view, sink);
@@ -412,10 +420,15 @@ impl Connection {
             return;
         }
         // Plugins may cancel the click: nothing changes, the client is corrected.
-        if !play
-            .inventory
-            .click_events(play.hooks, play.actor.uuid, p.slot, p.button, p.input)
-        {
+        let world = play.level.hook_world();
+        if !play.inventory.click_events(
+            play.hooks,
+            world,
+            play.actor.uuid,
+            p.slot,
+            p.button,
+            p.input,
+        ) {
             play.inventory.send_all(sink);
             return;
         }

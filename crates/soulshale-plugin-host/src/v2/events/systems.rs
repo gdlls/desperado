@@ -116,6 +116,21 @@ pub(crate) fn fire(
         | s::SERVER_BACKUP_START
         | s::SERVER_BACKUP_FINISH
         | s::PLAYER_VANISH => server(e, kind, c, conv, h),
+        s::PLAYER_PRE_LOGIN => {
+            record!(
+                h,
+                c,
+                kind,
+                e2::LoginEvent {
+                    player: u(e.player),
+                    name: soulshale_abi::v2::Str::new(e.key),
+                    address: soulshale_abi::v2::Str::new(e.text),
+                    reason: soulshale_abi::v2::events::login_reason::ALLOWED,
+                    message: soulshale_abi::v2::Str::new(""),
+                    message_out: text.v2()
+                }
+            );
+        }
         _ => {
             if !block(e, kind, text, c, conv, h) {
                 block_more(e, kind, c, conv, h);
@@ -686,7 +701,10 @@ fn block_more(e: &mut GameEvent<'_>, kind: u32, c: &mut bool, conv: &mut Conv, h
                     world,
                     player: u(e.player),
                     pos: at,
-                    state
+                    state,
+                    against: at,
+                    hand: 0,
+                    item: soulshale_abi::v2::item_stack::EMPTY
                 }
             );
         }

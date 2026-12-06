@@ -33,6 +33,7 @@ soulshale-storage.workspace = true
 soulshale-plugin-host.workspace = true
 soulshale-abi.workspace = true
 flate2.workspace = true
+jiff.workspace = true
 sha2.workspace = true
 tar.workspace = true
 zip.workspace = true

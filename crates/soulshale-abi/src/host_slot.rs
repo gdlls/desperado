@@ -123,6 +123,10 @@ pub const SERVER_BACKUP_START: u32 = 441;
 pub const SERVER_BACKUP_FINISH: u32 = 442;
 /// The slot of [`v2::PLAYER_VANISH`].
 pub const PLAYER_VANISH: u32 = 443;
+/// The slot of [`v2::PLAYER_PRE_LOGIN`].
+pub const PLAYER_PRE_LOGIN: u32 = 444;
+/// The slot of [`v2::CHUNKS_SAVED`].
+pub const CHUNKS_SAVED: u32 = 445;
 
 /// The world and block events as (slot, ABI 2 kind).
 pub const WORLD_SLOTS: &[(u32, u32)] = &[
@@ -187,4 +191,6 @@ pub const WORLD_SLOTS: &[(u32, u32)] = &[
     (SERVER_BACKUP_START, v2::SERVER_BACKUP_START),
     (SERVER_BACKUP_FINISH, v2::SERVER_BACKUP_FINISH),
     (PLAYER_VANISH, v2::PLAYER_VANISH),
+    (PLAYER_PRE_LOGIN, v2::PLAYER_PRE_LOGIN),
+    (CHUNKS_SAVED, v2::CHUNKS_SAVED),
 ];

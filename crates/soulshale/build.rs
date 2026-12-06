@@ -18,6 +18,27 @@ fn main() {
         .unwrap_or_else(|| "unknown".to_owned());
     println!("cargo:rustc-env=SOULSHALE_COMMIT={commit}");
     third_party();
+    allocator();
+}
+
+/// Sets `alloc` to the allocator `src/alloc.rs` links: in the static (musl) builds and with the
+/// feature `release-allocator` on Unix, jemalloc on x86-64 and mimalloc elsewhere (#591).
+fn allocator() {
+    println!("cargo:rustc-check-cfg=cfg(alloc, values(\"jemalloc\", \"mimalloc\"))");
+    let var = |name: &str| std::env::var(name).unwrap_or_default();
+    let release = var("CARGO_CFG_TARGET_ENV") == "musl"
+        || (std::env::var_os("CARGO_FEATURE_RELEASE_ALLOCATOR").is_some()
+            && var("CARGO_CFG_TARGET_FAMILY")
+                .split(',')
+                .any(|f| f == "unix"));
+    if release {
+        let alloc = if var("CARGO_CFG_TARGET_ARCH") == "x86_64" {
+            "jemalloc"
+        } else {
+            "mimalloc"
+        };
+        println!("cargo:rustc-cfg=alloc=\"{alloc}\"");
+    }
 }
 
 fn third_party() {

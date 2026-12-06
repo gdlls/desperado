@@ -632,28 +632,38 @@ impl Server {
                 Box::new(move |w: &mut crate::world::ServerWorld| client_side(w, &bots, &packets)),
             );
         }
-        for entry in entries {
-            match entry {
+        // Recorded commands run as their bot in the replay world, at most at the game master
+        // level, and only those a recording keeps (a file from elsewhere may hold anything).
+        let commands: Vec<(u128, String)> = entries
+            .iter()
+            .filter_map(|e| match e {
                 Entry::Command {
                     player, command, ..
-                } => {
-                    if replay
-                        .bots
-                        .iter()
-                        .any(|b| b.name == *player && b.tx.is_some())
-                    {
-                        self.run_quiet_command(&format!(
-                            "execute as {player} at {player} run {command}"
-                        ));
+                } if crate::session_recording::kept_command(command) => replay
+                    .bots
+                    .iter()
+                    .find(|b| b.name == *player && b.tx.is_some())
+                    .map(|b| (b.uuid, command.clone())),
+                _ => None,
+            })
+            .collect();
+        if !commands.is_empty() {
+            let global = Arc::clone(&self.global);
+            self.run_in_world(
+                replay.world,
+                Box::new(move |w: &mut crate::world::ServerWorld| {
+                    for (bot, command) in &commands {
+                        crate::commands::run_replay_command(w, &global, *bot, command);
                     }
+                }),
+            );
+        }
+        for entry in entries {
+            if let Entry::Leave { name, .. } = entry {
+                // The player's queue closes: the server removes it like a disconnect.
+                if let Some(b) = replay.bots.iter_mut().find(|b| b.name == *name) {
+                    b.tx = None;
                 }
-                Entry::Leave { name, .. } => {
-                    // The player's queue closes: the server removes it like a disconnect.
-                    if let Some(b) = replay.bots.iter_mut().find(|b| b.name == *name) {
-                        b.tx = None;
-                    }
-                }
-                _ => {}
             }
         }
         replay.tick += 1;

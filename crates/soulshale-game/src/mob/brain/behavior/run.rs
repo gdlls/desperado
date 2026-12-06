@@ -10,7 +10,6 @@ use super::{
 use crate::mob::{Kind, nav, randompos};
 use soulshale_base::random::RandomSource;
 use soulshale_base::{BlockPos, Vec3};
-use soulshale_config::GameMode;
 
 pub(super) fn check_extra(t: &mut Tick<'_, '_>, b: &mut Behavior) -> bool {
     match b {
@@ -92,7 +91,7 @@ pub(super) fn can_still_use(t: &mut Tick<'_, '_>, b: &mut Behavior, now: i64) ->
             let spectator = walk
                 .and_then(|w| w.target.entity_id())
                 .and_then(|id| t.ents.player(id))
-                .is_some_and(|p| p.game_mode == GameMode::Spectator);
+                .is_some_and(crate::player::PlayerData::unseen);
             !t.nav_ref().is_done() && walk.is_some_and(|w| !reached_target(t, &w)) && !spectator
         }
         Behavior::CountDownCooldown(m) => brain_ref(t).int(*m).is_some_and(|v| v > 0),

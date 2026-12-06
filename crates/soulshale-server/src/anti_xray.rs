@@ -340,7 +340,7 @@ fn splitmix(state: u64) -> u64 {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::sync::Arc;
 
     use soulshale_base::hash::FxHashMap;
@@ -354,7 +354,7 @@ mod tests {
     use soulshale_data::block::{BlockId, BlockState};
     use soulshale_world::chunks::{ChunkSettings, ChunkSlots, Chunks, InlineExecutor};
 
-    use crate::world_setup::ChunkPackets;
+    use crate::chunk_packets::ChunkPackets;
 
     struct NoLight;
 
@@ -367,7 +367,7 @@ mod tests {
     }
 
     /// Full classic superflat chunks around the origin (bedrock, two dirt layers, grass).
-    fn flat_chunks() -> Chunks {
+    pub(crate) fn flat_chunks() -> Chunks {
         soulshale_chunk::facts::install_vanilla(&[], &[], 1);
         let info = WorldInfo {
             dimension: "minecraft:overworld".to_owned(),

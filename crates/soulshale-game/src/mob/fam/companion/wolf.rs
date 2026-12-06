@@ -171,15 +171,18 @@ pub fn finalize_spawn(m: &mut MobData, ctx: &mut SpawnContext<'_>) {
     st_mut(m).sound_variant = random_sound_variant(&mut m.random);
 }
 
-/// `applyTamingSideEffects`: 40 health when tame, 8 wild.
+/// `applyTamingSideEffects`: 40 health when tame, 8 wild. `setBaseValue` marks the max health
+/// dirty, so the next effect sync sends `update_attributes` to the trackers and the health
+/// shows (the tail rises) at once (#695).
 pub fn apply_taming_side_effects(m: &mut MobData) {
-    if m.tame {
-        m.attrs.max_health = 40.0;
-        m.health = 40.0;
-    } else {
-        m.attrs.max_health = 8.0;
-        m.health = m.health.min(8.0);
-    }
+    let max = if m.tame { 40.0 } else { 8.0 };
+    crate::effect::living::set_mob_attribute_base(
+        m,
+        crate::effect::attribute::Attribute::MAX_HEALTH,
+        max,
+    );
+    // `setHealth(40)` when tame; `onAttributeUpdated` clamps a wild one's health.
+    m.health = if m.tame { 40.0 } else { m.health.min(8.0) };
 }
 
 fn sound_set(m: &MobData, sound: &str) -> &'static str {

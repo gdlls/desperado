@@ -219,6 +219,7 @@ pub(super) fn register_soulshale(d: &mut Dispatcher<CommandId>, paper_aliases: b
                         .executes(run(SoulshaleOp::Profile)),
                     ),
                 ))
+                .then(guarded(SoulshaleOp::Lag, lag_node()))
                 .then(guarded(
                     SoulshaleOp::Chunks,
                     literal("chunks")
@@ -320,6 +321,33 @@ pub(super) fn register_soulshale(d: &mut Dispatcher<CommandId>, paper_aliases: b
     }
 }
 
+/// `soulshale lag [<seconds>]`, `lag stop` and `lag <ranking> [<page>]`.
+fn lag_node() -> Builder<CommandId> {
+    let run = CommandId::Soulshale;
+    let mut node = literal("lag")
+        .executes(run(SoulshaleOp::Lag))
+        .then(
+            argument(
+                "seconds",
+                ArgumentType::Integer {
+                    min: Some(1),
+                    max: Some(300),
+                },
+            )
+            .suggests(suggest::SOULSHALE_SECONDS)
+            .executes(run(SoulshaleOp::Lag)),
+        )
+        .then(literal("stop").executes(run(SoulshaleOp::LagStop)));
+    for ranking in ["chunks", "entities", "blocks", "worlds", "plugins"] {
+        node = node.then(
+            literal(ranking)
+                .executes(run(SoulshaleOp::LagShow))
+                .then(page().executes(run(SoulshaleOp::LagShow))),
+        );
+    }
+    node
+}
+
 /// A subcommand node with its permission node and default level of
 /// [`SoulshaleOp::SUBCOMMANDS`].
 fn guarded(op: SoulshaleOp, node: Builder<CommandId>) -> Builder<CommandId> {
@@ -346,6 +374,19 @@ fn page() -> Builder<CommandId> {
     )
 }
 
+/// The `name` of a backup: greedy, so that every text reaches the command's check of the name.
+fn backup_name() -> Builder<CommandId> {
+    argument("name", ArgumentType::String(StringKind::GreedyPhrase))
+        .executes(CommandId::Soulshale(SoulshaleOp::BackupNow))
+}
+
+/// A `<backup>` of `/soulshale backup restore|export`: `latest`, a time stamp or a name.
+fn backup_arg(op: SoulshaleOp) -> Builder<CommandId> {
+    argument("backup", ArgumentType::String(StringKind::SingleWord))
+        .suggests(suggest::SOULSHALE_BACKUPS)
+        .executes(CommandId::Soulshale(op))
+}
+
 fn one_player() -> ArgumentType {
     ArgumentType::Entity {
         single: true,
@@ -354,7 +395,7 @@ fn one_player() -> ArgumentType {
 }
 
 /// The operator subcommands: `players`, `ping`, `worlds`, `save`, `vanish`, `maintenance`,
-/// `restart`, `backup`, `pregen` and `dump`.
+/// `restart`, `backup`, `pregen`, `dump` and `tunnel`.
 fn operator_nodes(root: Builder<CommandId>) -> Builder<CommandId> {
     let run = CommandId::Soulshale;
     let status = |name: &str, op: SoulshaleOp| literal(name).executes(run(op));
@@ -409,20 +450,228 @@ fn operator_nodes(root: Builder<CommandId>) -> Builder<CommandId> {
     ))
     .then(guarded(
         SoulshaleOp::BackupStatus,
-        status("backup", SoulshaleOp::BackupStatus)
+        status("backup", SoulshaleOp::BackupNow)
+            .then(backup_name())
             .then(status("status", SoulshaleOp::BackupStatus))
-            .then(status("now", SoulshaleOp::BackupNow))
+            .then(status("now", SoulshaleOp::BackupNow).then(backup_name()))
             .then(
                 status("list", SoulshaleOp::BackupList)
                     .then(page().executes(run(SoulshaleOp::BackupList))),
-            ),
+            )
+            .then(
+                status("restore", SoulshaleOp::BackupRestore)
+                    .then(status("cancel", SoulshaleOp::BackupRestoreCancel))
+                    .then(
+                        backup_arg(SoulshaleOp::BackupRestore)
+                            .then(status("confirm", SoulshaleOp::BackupRestoreConfirm)),
+                    ),
+            )
+            .then(literal("export").then(backup_arg(SoulshaleOp::BackupExport))),
+    ))
+    .then(guarded(
+        SoulshaleOp::Schedule(ScheduleOp::List),
+        schedule_node(),
     ))
     .then(guarded(SoulshaleOp::PregenStatus, pregen_node()))
+    .then(guarded(SoulshaleOp::TrimStatus, trim_node()))
     .then(guarded(SoulshaleOp::Config, config_node()))
+    .then(guarded(
+        SoulshaleOp::Inspect,
+        status("inspect", SoulshaleOp::Inspect),
+    ))
+    .then(guarded(SoulshaleOp::BlockLogLookup, blocklog_node()))
+    .then(guarded(
+        SoulshaleOp::Rollback,
+        literal("rollback").then(filters(SoulshaleOp::Rollback)),
+    ))
+    .then(guarded(
+        SoulshaleOp::Restore,
+        literal("restore").then(filters(SoulshaleOp::Restore)),
+    ))
     .then(guarded(
         SoulshaleOp::Dump,
         status("dump", SoulshaleOp::Dump),
     ))
+    .then(guarded(
+        SoulshaleOp::Tunnel,
+        status("tunnel", SoulshaleOp::Tunnel)
+            .then(status("status", SoulshaleOp::Tunnel))
+            .then(status("on", SoulshaleOp::TunnelOn))
+            .then(status("off", SoulshaleOp::TunnelOff))
+            .then(
+                status("name", SoulshaleOp::TunnelName).then(
+                    argument("name", ArgumentType::String(StringKind::SingleWord))
+                        .executes(run(SoulshaleOp::TunnelName)),
+                ),
+            ),
+    ))
+    .then(guarded(SoulshaleOp::ForkList, fork_node()))
+    .then(guarded(
+        SoulshaleOp::Voice,
+        status("voice", SoulshaleOp::Voice).then(status("status", SoulshaleOp::Voice)),
+    ))
+}
+
+/// `soulshale fork [list | <world> [<name>] [creative] | tp <name> | reset <name> [confirm] |
+/// delete <name> [confirm]]` (#717).
+fn fork_node() -> Builder<CommandId> {
+    let run = CommandId::Soulshale;
+    let fork = || {
+        argument("name", ArgumentType::String(StringKind::SingleWord))
+            .suggests(suggest::SOULSHALE_FORKS)
+    };
+    let creative = || literal("creative").executes(run(SoulshaleOp::ForkCreative));
+    let confirmed = |name: &str, op: SoulshaleOp, confirm: SoulshaleOp| {
+        literal(name).then(
+            fork()
+                .executes(run(op))
+                .then(literal("confirm").executes(run(confirm))),
+        )
+    };
+    literal("fork")
+        .executes(run(SoulshaleOp::ForkList))
+        .then(literal("list").executes(run(SoulshaleOp::ForkList)))
+        .then(literal("tp").then(fork().executes(run(SoulshaleOp::ForkTp))))
+        .then(confirmed(
+            "reset",
+            SoulshaleOp::ForkReset,
+            SoulshaleOp::ForkResetConfirm,
+        ))
+        .then(confirmed(
+            "delete",
+            SoulshaleOp::ForkDelete,
+            SoulshaleOp::ForkDeleteConfirm,
+        ))
+        .then(
+            argument("world", ArgumentType::Dimension)
+                .executes(run(SoulshaleOp::Fork))
+                .then(creative())
+                .then(
+                    argument("name", ArgumentType::String(StringKind::SingleWord))
+                        .executes(run(SoulshaleOp::Fork))
+                        .then(creative()),
+                ),
+        )
+}
+
+/// The subcommands of `soulshale schedule` (#716).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ScheduleOp {
+    /// `schedule [list [<page>]]`.
+    List,
+    /// `schedule add <name> restart <when>`.
+    AddRestart,
+    /// `schedule add <name> backup <when>`.
+    AddBackup,
+    /// `schedule add <name> announce "<when>" <text>`.
+    AddAnnounce,
+    /// `schedule add <name> command "<when>" <command>`.
+    AddCommand,
+    /// `schedule remove <task>`.
+    Remove,
+    /// `schedule run <task>`: now.
+    Run,
+    /// `schedule skip <task>`: its next run (again: not).
+    Skip,
+    /// `schedule pause <task>`.
+    Pause,
+    /// `schedule resume <task>`.
+    Resume,
+}
+
+/// `soulshale schedule [list [<page>]] | add <name> <type> <when> [<text>] | remove|run|skip|
+/// pause|resume <task>`: each action with its own permission node (default level 4).
+fn schedule_node() -> Builder<CommandId> {
+    let run = |op| CommandId::Soulshale(SoulshaleOp::Schedule(op));
+    let task = |name: &str, node: &'static str, op| {
+        literal(name).permission_or_level(node, level::OWNERS).then(
+            argument("task", ArgumentType::String(StringKind::SingleWord))
+                .suggests(suggest::SOULSHALE_SCHEDULE_TASKS)
+                .executes(run(op)),
+        )
+    };
+    let simple = |kind: &str, op| {
+        literal(kind).then(
+            argument("when", ArgumentType::String(StringKind::GreedyPhrase))
+                .suggests(suggest::SOULSHALE_SCHEDULE_WHEN)
+                .executes(run(op)),
+        )
+    };
+    let with_text = |kind: &str, op| {
+        literal(kind).then(
+            argument("when", ArgumentType::String(StringKind::QuotablePhrase))
+                .suggests(suggest::SOULSHALE_SCHEDULE_WHEN_QUOTED)
+                .then(
+                    argument("text", ArgumentType::String(StringKind::GreedyPhrase))
+                        .executes(run(op)),
+                ),
+        )
+    };
+    literal("schedule")
+        .executes(run(ScheduleOp::List))
+        .then(
+            literal("list")
+                .executes(run(ScheduleOp::List))
+                .then(page().executes(run(ScheduleOp::List))),
+        )
+        .then(
+            literal("add")
+                .permission_or_level("soulshale.command.schedule.add", level::OWNERS)
+                .then(
+                    argument("name", ArgumentType::String(StringKind::SingleWord))
+                        .then(simple("restart", ScheduleOp::AddRestart))
+                        .then(simple("backup", ScheduleOp::AddBackup))
+                        .then(with_text("announce", ScheduleOp::AddAnnounce))
+                        .then(with_text("command", ScheduleOp::AddCommand)),
+                ),
+        )
+        .then(task(
+            "remove",
+            "soulshale.command.schedule.remove",
+            ScheduleOp::Remove,
+        ))
+        .then(task(
+            "run",
+            "soulshale.command.schedule.run",
+            ScheduleOp::Run,
+        ))
+        .then(task(
+            "skip",
+            "soulshale.command.schedule.skip",
+            ScheduleOp::Skip,
+        ))
+        .then(task(
+            "pause",
+            "soulshale.command.schedule.pause",
+            ScheduleOp::Pause,
+        ))
+        .then(task(
+            "resume",
+            "soulshale.command.schedule.pause",
+            ScheduleOp::Resume,
+        ))
+}
+
+/// The `<filters>` of the block log (`user:`, `time:`, `radius:`, ...): greedy, parsed by
+/// the command.
+fn filters(op: SoulshaleOp) -> Builder<CommandId> {
+    argument("filters", ArgumentType::String(StringKind::GreedyPhrase))
+        .suggests(suggest::SOULSHALE_BLOCKLOG_FILTER)
+        .executes(CommandId::Soulshale(op))
+}
+
+/// `soulshale blocklog (lookup [<filters>] | page <page> | confirm | cancel)` (#668).
+fn blocklog_node() -> Builder<CommandId> {
+    let run = CommandId::Soulshale;
+    literal("blocklog")
+        .then(
+            literal("lookup")
+                .executes(run(SoulshaleOp::BlockLogLookup))
+                .then(filters(SoulshaleOp::BlockLogLookup)),
+        )
+        .then(literal("page").then(page().executes(run(SoulshaleOp::BlockLogPage))))
+        .then(literal("confirm").executes(run(SoulshaleOp::BlockLogConfirm)))
+        .then(literal("cancel").executes(run(SoulshaleOp::BlockLogCancel)))
 }
 
 /// `soulshale config [list [<section>] [<page>] | get <key> | set <key> <value> | reset <key> |
@@ -469,44 +718,129 @@ fn config_node() -> Builder<CommandId> {
         )
 }
 
-/// `soulshale pregen (<world> (<radius>|border) [<center>] | status | pause [<world>] |
-/// resume [<world>] | cancel [<world>])`.
+/// `soulshale pregen [status | start [<world>] [center <x> <z> | spawn] [radius <radius>
+/// [blocks|chunks]] [shape square|circle] | start [<world>] worldborder | confirm |
+/// pause [<world>] | continue [<world>] | cancel [<world>]]` (`resume` as an alias of
+/// `continue`). The options of `start` come in this order, each one optional.
 fn pregen_node() -> Builder<CommandId> {
     let run = CommandId::Soulshale;
     let world = || argument("world", ArgumentType::Dimension);
-    let center = |op: SoulshaleOp| argument("center", ArgumentType::ColumnPos).executes(run(op));
     let control = |name: &str, op: SoulshaleOp| {
         literal(name)
             .executes(run(op))
             .then(world().executes(run(op)))
     };
-    let start = SoulshaleOp::PregenStart;
     literal("pregen")
         .executes(run(SoulshaleOp::PregenStatus))
         .then(literal("status").executes(run(SoulshaleOp::PregenStatus)))
+        .then(literal("confirm").executes(run(SoulshaleOp::PregenConfirm)))
         .then(control("pause", SoulshaleOp::PregenPause))
+        .then(control("continue", SoulshaleOp::PregenResume))
         .then(control("resume", SoulshaleOp::PregenResume))
         .then(control("cancel", SoulshaleOp::PregenCancel))
-        .then(
-            world()
-                .then(
-                    argument(
-                        "radius",
-                        ArgumentType::Integer {
-                            min: Some(1),
-                            max: Some(30_000_000),
-                        },
-                    )
-                    .suggests(suggest::SOULSHALE_RADIUS)
-                    .executes(run(start))
-                    .then(center(start)),
-                )
-                .then(literal("border").executes(run(start)).then(center(start))),
+        .then(pregen_options(literal("start"), 0))
+}
+
+/// `soulshale trim [status | start [<world>] [inhabited <seconds>] | confirm [<world>] |
+/// pause [<world>] | continue [<world>] | cancel [<world>] | undo [<world>] |
+/// purge [<world>]]` (`resume` as an alias of `continue`).
+fn trim_node() -> Builder<CommandId> {
+    let run = CommandId::Soulshale;
+    let world = || argument("world", ArgumentType::Dimension);
+    let control = |name: &str, op: SoulshaleOp| {
+        literal(name)
+            .executes(run(op))
+            .then(world().executes(run(op)))
+    };
+    let inhabited = || {
+        literal("inhabited").then(
+            argument(
+                "seconds",
+                ArgumentType::Integer {
+                    min: Some(0),
+                    max: Some(3600),
+                },
+            )
+            .executes(run(SoulshaleOp::TrimStart)),
         )
+    };
+    literal("trim")
+        .executes(run(SoulshaleOp::TrimStatus))
+        .then(literal("status").executes(run(SoulshaleOp::TrimStatus)))
+        .then(
+            literal("start")
+                .executes(run(SoulshaleOp::TrimStart))
+                .then(inhabited())
+                .then(
+                    world()
+                        .executes(run(SoulshaleOp::TrimStart))
+                        .then(inhabited()),
+                ),
+        )
+        .then(control("confirm", SoulshaleOp::TrimConfirm))
+        .then(control("pause", SoulshaleOp::TrimPause))
+        .then(control("continue", SoulshaleOp::TrimResume))
+        .then(control("resume", SoulshaleOp::TrimResume))
+        .then(control("cancel", SoulshaleOp::TrimCancel))
+        .then(control("undo", SoulshaleOp::TrimUndo))
+        .then(control("purge", SoulshaleOp::TrimPurge))
+}
+
+/// The options of `soulshale pregen start` from option `from` on (0 the world, 1 the center,
+/// 2 the radius, 3 the shape) below `node`, which runs the command.
+fn pregen_options(node: Builder<CommandId>, from: u8) -> Builder<CommandId> {
+    let start = CommandId::Soulshale(SoulshaleOp::PregenStart);
+    let mut node = node.executes(start);
+    if from == 0 {
+        node = node
+            .then(pregen_options(
+                argument("world", ArgumentType::Dimension),
+                1,
+            ))
+            .then(literal("worldborder").executes(start));
+    }
+    if from <= 1 {
+        node = node
+            .then(literal("center").then(pregen_options(
+                argument("center", ArgumentType::ColumnPos),
+                2,
+            )))
+            .then(pregen_options(literal("spawn"), 2));
+        if from == 1 {
+            node = node.then(literal("worldborder").executes(start));
+        }
+    }
+    if from <= 2 {
+        let radius = || {
+            argument(
+                "radius",
+                ArgumentType::Integer {
+                    min: Some(1),
+                    max: Some(30_000_000),
+                },
+            )
+            .suggests(suggest::SOULSHALE_RADIUS)
+        };
+        node = node.then(
+            literal("radius").then(
+                pregen_options(radius(), 3)
+                    .then(pregen_options(literal("blocks"), 3))
+                    .then(pregen_options(literal("chunks"), 3)),
+            ),
+        );
+    }
+    if from <= 3 {
+        node = node.then(
+            literal("shape")
+                .then(literal("square").executes(start))
+                .then(literal("circle").executes(start)),
+        );
+    }
+    node
 }
 
 /// `soulshale plugins [list | reload [<plugin>] | enable <plugin> | disable <plugin> |
-/// load <file>]`.
+/// load [<file>]]`.
 fn plugins_node() -> Builder<CommandId> {
     let run = CommandId::Soulshale;
     let plugin = |op: SoulshaleOp| {
@@ -529,11 +863,13 @@ fn plugins_node() -> Builder<CommandId> {
         .then(literal("enable").then(plugin(SoulshaleOp::PluginsEnable)))
         .then(literal("disable").then(plugin(SoulshaleOp::PluginsDisable)))
         .then(
-            literal("load").then(
-                argument("file", ArgumentType::String(StringKind::GreedyPhrase))
-                    .suggests(suggest::PLUGIN_FILES)
-                    .executes(run(SoulshaleOp::PluginsLoad)),
-            ),
+            literal("load")
+                .executes(run(SoulshaleOp::PluginsLoad))
+                .then(
+                    argument("file", ArgumentType::String(StringKind::GreedyPhrase))
+                        .suggests(suggest::PLUGIN_FILES)
+                        .executes(run(SoulshaleOp::PluginsLoad)),
+                ),
         )
 }
 

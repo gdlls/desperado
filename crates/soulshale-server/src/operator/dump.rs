@@ -244,11 +244,26 @@ fn write_zip(path: &Path, files: &[(&str, String)]) -> std::io::Result<()> {
 /// Writes a dump in the background; `then` gets its file or the error.
 pub(crate) fn create(server: &Server, then: impl FnOnce(Result<PathBuf, String>) + Send + 'static) {
     let facts = facts(server);
+    // Shared with the thread, so that the sender also hears when it cannot start.
+    let then = std::sync::Arc::new(std::sync::Mutex::new(Some(then)));
+    let in_thread = std::sync::Arc::clone(&then);
+    let take = |slot: &std::sync::Mutex<Option<_>>| {
+        slot.lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take()
+    };
     let spawned = std::thread::Builder::new()
         .name("Dump".to_owned())
-        .spawn(move || then(write(&facts)));
+        .spawn(move || {
+            if let Some(then) = take(&in_thread) {
+                then(write(&facts));
+            }
+        });
     if let Err(e) = spawned {
         log::error!("Cannot start the dump thread: {e}");
+        if let Some(then) = take(&then) {
+            then(Err(format!("cannot start the dump thread: {e}")));
+        }
     }
 }
 

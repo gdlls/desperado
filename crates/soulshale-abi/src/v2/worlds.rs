@@ -7,6 +7,28 @@ use super::prelude::*;
 decl! {
     types {}
     consts {
+        /// Since 2.8. Properties of a world for `prop` and `set_prop`.
+        pub mod world_prop: u32 {
+            /// Whether entities below the world take void damage (Paper's
+            /// `isVoidDamageEnabled`, on by default). Not saved.
+            VOID_DAMAGE = 1,
+            /// The void damage per tick ([`value_tag::FLOAT`], 4 by default). Not saved.
+            VOID_DAMAGE_AMOUNT = 2,
+            /// Where void damage starts, relative to the world's lowest block
+            /// ([`value_tag::FLOAT`], -64 by default). Not saved.
+            VOID_DAMAGE_OFFSET = 3,
+            /// The block entities in the world's loaded chunks, read only.
+            BLOCK_ENTITIES = 4,
+            /// The ticking block entities among them, read only.
+            TICKING_BLOCK_ENTITIES = 5,
+        }
+        /// Since 2.8. Whose plugin data `plugin_data` and `set_plugin_data` mean.
+        pub mod data_scope: u32 {
+            /// The world's (Paper's `BukkitValues` of its `level.dat`).
+            WORLD = 0,
+            /// A loaded chunk's (Paper's `ChunkBukkitValues`, saved with the chunk).
+            CHUNK = 1,
+        }
         /// Weather.
         pub mod weather: u32 {
             /// Clear.
@@ -82,6 +104,10 @@ decl! {
             NO_STRUCTURES = 2,
             /// Only load a world its folder holds; [`status::NOT_FOUND`] when it holds none.
             EXISTING = 4,
+            /// Since 2.9. `spawn` and `spawn_yaw` are set: a new world takes them as its spawn
+            /// instead of searching one (Bukkit's `ChunkGenerator.getFixedSpawnLocation`), so
+            /// creating it generates no chunks. A world created before keeps its spawn.
+            SPAWN = 8,
         }
         /// Flags of [`WorldInfo`].
         pub mod world_flag: u32 {
@@ -182,7 +208,10 @@ decl! {
             /// Size of this record in bytes.
             pub size: u32,
             /// Its name and folder (letters, digits, `_`, `-`, `.`); the dimension key is
-            /// `minecraft:<name in lower case>`.
+            /// `minecraft:<name in lower case>`. Since 2.7 also a namespaced key of another
+            /// namespace (`iris:name`, a Bukkit `WorldCreator` key): the dimension key itself, a
+            /// dimension of the default world (`<level>/dimensions/<namespace>/<path>/`), as
+            /// Paper keeps such worlds.
             pub name: Str,
             /// One of [`environment`] (not `CUSTOM`).
             pub environment: u32,
@@ -194,6 +223,15 @@ decl! {
             pub seed: i64,
             /// Flags from [`world_create_flag`].
             pub flags: u32,
+            /// Since 2.7. The dimension type of a new world, a data pack's key (e.g. one of a
+            /// world generator plugin, which needs its own heights); empty for the type of
+            /// `environment`. A world created before keeps its type.
+            pub dimension_type: Str,
+            /// Since 2.9. The spawn of a new world with [`world_create_flag::SPAWN`] (its block
+            /// is the one that contains it).
+            pub spawn: Vec3,
+            /// Since 2.9. The spawn's yaw in degrees with [`world_create_flag::SPAWN`].
+            pub spawn_yaw: f32,
         }
         /// What `info` tells about a world.
         pub struct WorldInfo {
@@ -215,6 +253,8 @@ decl! {
             pub min_y: i32,
             /// Height in blocks.
             pub height: u32,
+            /// Since 2.7. Its dimension type key, e.g. `minecraft:overworld`.
+            pub dimension_type: Str,
         }
         /// A world's weather as `level.dat` keeps it: times in ticks, 0 when not set (Vanilla
         /// then rolls a new one).
@@ -411,7 +451,7 @@ output_by_pointer!(
 
 interface! {
     /// The worlds.
-    pub interface Worlds = "soulshale.worlds" (2, 6), export soulshale_worlds {
+    pub interface Worlds = "soulshale.worlds" (2, 9), export soulshale_worlds {
         /// The worlds, loaded or not, in index order.
         fn list(plugin: PluginId) -> Each<WorldHandle> [global];
         /// What a world is (one element).
@@ -546,6 +586,28 @@ interface! {
         /// [`status::NOT_FOUND`] when there is none in reach or the world has no generator;
         /// [`status::INVALID_ARGUMENT`] for a start beyond the world's 30 million blocks.
         fn locate_biome(ctx: Ctx, world: WorldHandle, search: In<BiomeSearch>) -> BiomeHit [read(world)];
+        /// Since 2.8. A property of the world ([`world_prop`]).
+        fn prop(ctx: Ctx, world: WorldHandle, prop: u32) -> Value [read(world)];
+        /// Since 2.8. Sets a property of the world ([`world_prop`]).
+        fn set_prop(ctx: Ctx, world: WorldHandle, prop: u32, value: In<Value>) [write(world)];
+        /// Since 2.8. Where lightning near `pos` strikes (`findLightningTargetAround`: a
+        /// lightning rod in reach, else a living entity under the open sky in reach, else the
+        /// top of the column), a [`value_tag::VEC3`] block position; with `rod_only` only a
+        /// rod, none without one. Uses the world's random.
+        fn lightning_target(ctx: Ctx, world: WorldHandle, pos: BlockPos, rod_only: Bool) -> Value [write(world)];
+        /// Since 2.8. The plugin data of the world or of the loaded chunk `x`, `z`
+        /// ([`data_scope`]): uncompressed NBT with a named root compound, empty without any.
+        /// [`status::NOT_FOUND`] for a chunk that is not loaded.
+        fn plugin_data(ctx: Ctx, world: WorldHandle, scope: u32, x: i32, z: i32) -> Bytes [read(world)];
+        /// Since 2.8. Replaces that plugin data (an empty compound removes it); saved with the
+        /// world or the chunk.
+        fn set_plugin_data(ctx: Ctx, world: WorldHandle, scope: u32, x: i32, z: i32, nbt: Bytes) [write(world)];
+        /// Since 2.8. Where a player with the respawn point `at` (its block position, yaw and
+        /// pitch; `forced` as `/spawnpoint` sets it) respawns in this world
+        /// (`findRespawnAndUseSpawnBlock` without using an anchor charge): beside a usable bed
+        /// or charged anchor, or on a free forced position. [`status::NOT_FOUND`] when the
+        /// bed or anchor is gone or the forced position is blocked. Loads the chunks there.
+        fn respawn_position(ctx: Ctx, world: WorldHandle, at: In<Location>, forced: Bool) -> Location [write(world)];
     }
 }
 

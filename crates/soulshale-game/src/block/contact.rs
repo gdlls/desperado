@@ -247,6 +247,14 @@ pub fn can_trample(width: f32, height: f32) -> bool {
 /// Bukkit's `PlayerInteractEvent` `PHYSICAL`: whether a plugin cancelled the step of
 /// `entity` on the block at `pos` (pressure plates, tripwire, farmland). Only players fire it.
 pub fn physical_cancelled(level: &Level, pos: BlockPos, entity: EntityId) -> bool {
+    // A vanished player triggers nothing, as if a vanish plugin cancelled it.
+    if level
+        .entities
+        .player(entity)
+        .is_some_and(crate::player::PlayerData::vanished)
+    {
+        return true;
+    }
     let Some(hooks) = level.hooks_for(soulshale_abi::event::PLAYER_INTERACT) else {
         return false;
     };
@@ -267,7 +275,7 @@ pub fn physical_cancelled(level: &Level, pos: BlockPos, entity: EntityId) -> boo
         soulshale_abi::interact::PHYSICAL,
         soulshale_abi::hand::MAIN,
         &crate::item::ItemStack::EMPTY,
-        Some((pos, up, level.block(pos))),
+        Some((pos, up, level.block(pos), None)),
     )
 }
 

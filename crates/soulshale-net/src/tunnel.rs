@@ -1,0 +1,794 @@
+//! Tunnel client (#673): makes the server reachable through a relay without port forwarding.
+//!
+//! The server connects outward to the relay over TLS 1.3 and proves its Ed25519 key (kept in
+//! `tunnel.key` in the server folder); the relay names the address players join. For every
+//! player the relay asks for a stream: the server opens a plain TCP connection to the relay,
+//! reads the PROXY protocol v2 header with the player's address and hands the connection to
+//! the network like an accepted one. The header is trusted because the server opened the
+//! connection itself to the configured relay. The protocol is described in the relay's
+//! `PROTOCOL.md`.
+//!
+//! The relay host may stand for several relays (#679): the server probes them, connects to the
+//! best one with room and fails over to the next (see `select`).
+
+mod select;
+
+use std::net::SocketAddr;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::{Duration, Instant};
+
+use ring::signature::{Ed25519KeyPair, KeyPair};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
+use tokio::net::TcpStream;
+use tokio::sync::{mpsc, watch};
+use tokio_rustls::rustls;
+use tokio_rustls::rustls::client::danger::{
+    HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier,
+};
+use tokio_rustls::rustls::pki_types::{CertificateDer, ServerName, UnixTime};
+
+use crate::StreamAcceptor;
+
+/// The file of the key pair in the server folder.
+pub const KEY_FILE: &str = "tunnel.key";
+const ALPN: &[u8] = b"soulshale-relay/1";
+const VERSION: u16 = 1;
+const STREAM_MAGIC: &[u8; 8] = b"SSRSTRM1";
+const MAX_FRAME: usize = 1024;
+const EXPORTER_LABEL: &[u8] = b"EXPORTER-soulshale-relay-auth";
+const AUTH_CONTEXT: &[u8] = b"soulshale-relay auth v1\0";
+const PROXY_SIGNATURE: &[u8; 12] = b"\r\n\r\n\0\r\nQUIT\n";
+/// Connecting, the TLS handshake, the authentication and opening a stream each get this.
+const STEP_TIMEOUT: Duration = Duration::from_secs(10);
+/// Keep-alive interval; the connection is given up after three without a frame.
+const KEEPALIVE: Duration = Duration::from_secs(15);
+/// Longest wait between attempts.
+const MAX_BACKOFF_SECS: u64 = 300;
+/// An attempt that stayed online this long starts the backoff over.
+const STABLE: Duration = Duration::from_secs(60);
+
+/// What the tunnel connects with.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TunnelSettings {
+    /// The relay's tunnel port, `host:port`.
+    pub relay: String,
+    /// Requested own name (empty = the relay's default for the key).
+    pub name: String,
+    /// SHA-256 fingerprint of a self-signed relay certificate (hex; empty = web PKI).
+    pub fingerprint: String,
+    /// Id of the one relay to use when the relay host stands for several (empty = the best).
+    pub pin: String,
+    /// The server folder (`tunnel.key`).
+    pub dir: PathBuf,
+    /// Server software and version, told to the relay.
+    pub software: String,
+}
+
+/// Where the tunnel stands.
+#[derive(Debug, Clone)]
+pub enum TunnelState {
+    /// Connecting to the relay.
+    Connecting {
+        /// Attempt since the last stable connection.
+        attempt: u32,
+    },
+    /// Online: players join `address`.
+    Online {
+        /// Tunnel name.
+        name: String,
+        /// The address players join.
+        address: String,
+        /// Players the relay lets through at once.
+        max_players: u32,
+        /// Since when.
+        since: Instant,
+        /// The relay it is connected to (id or address, and the time to it).
+        relay: String,
+    },
+    /// Waiting before the next attempt.
+    Retrying {
+        /// Why the last attempt failed or ended.
+        error: String,
+        /// When the next attempt starts.
+        at: Instant,
+    },
+    /// Stopped: the relay refused in a way only the operator can change (name taken or not
+    /// allowed, banned, another protocol version, the same key elsewhere).
+    Refused {
+        /// The relay's refusal code.
+        code: u8,
+        /// The relay's message.
+        message: String,
+    },
+}
+
+/// A running tunnel; stops when dropped.
+#[derive(Debug)]
+pub struct Tunnel {
+    settings: TunnelSettings,
+    state: Arc<Mutex<TunnelState>>,
+    joins: Arc<AtomicU64>,
+    stop: watch::Sender<bool>,
+}
+
+impl Tunnel {
+    /// Loads (or creates) the key and starts connecting on the network's runtime.
+    pub fn start(acceptor: &StreamAcceptor, settings: TunnelSettings) -> Result<Self, String> {
+        let key = Arc::new(load_or_create_key(&settings.dir)?);
+        let state = Arc::new(Mutex::new(TunnelState::Connecting { attempt: 0 }));
+        let joins = Arc::new(AtomicU64::new(0));
+        let (stop, stopped) = watch::channel(false);
+        let task = Task {
+            acceptor: acceptor.clone(),
+            settings: settings.clone(),
+            key,
+            state: Arc::clone(&state),
+            joins: Arc::clone(&joins),
+            previous: Mutex::new(String::new()),
+        };
+        acceptor.runtime().spawn(task.run(stopped));
+        Ok(Self {
+            settings,
+            state,
+            joins,
+            stop,
+        })
+    }
+
+    /// What the tunnel was started with.
+    pub fn settings(&self) -> &TunnelSettings {
+        &self.settings
+    }
+
+    /// Where it stands.
+    pub fn state(&self) -> TunnelState {
+        self.state
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
+    /// Player connections (joins and pings) that came through the tunnel.
+    pub fn streams(&self) -> u64 {
+        self.joins.load(Ordering::Relaxed)
+    }
+}
+
+impl Drop for Tunnel {
+    fn drop(&mut self) {
+        self.stop.send_replace(true);
+    }
+}
+
+/// Reads the key pair from the server folder, or creates it (readable by the owner only).
+fn load_or_create_key(dir: &Path) -> Result<Ed25519KeyPair, String> {
+    let path = dir.join(KEY_FILE);
+    let fail = |e: &dyn std::fmt::Display| format!("{}: {e}", path.display());
+    match std::fs::read(&path) {
+        Ok(bytes) => {
+            return Ed25519KeyPair::from_pkcs8_maybe_unchecked(&bytes)
+                .map_err(|e| fail(&format!("not a tunnel key ({e}); delete it for a new one")));
+        }
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(fail(&e)),
+        Err(_) => {}
+    }
+    let pkcs8 =
+        Ed25519KeyPair::generate_pkcs8(&ring::rand::SystemRandom::new()).map_err(|e| fail(&e))?;
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    let mut file = options.open(&path).map_err(|e| fail(&e))?;
+    std::io::Write::write_all(&mut file, pkcs8.as_ref()).map_err(|e| fail(&e))?;
+    file.sync_all().map_err(|e| fail(&e))?;
+    log::info!("Created the tunnel key {}", path.display());
+    Ed25519KeyPair::from_pkcs8(pkcs8.as_ref()).map_err(|e| fail(&e))
+}
+
+/// How a session ended.
+enum End {
+    /// Worth another attempt after at least this long.
+    Retry(String, Duration),
+    /// This relay cannot take the tunnel now: try the next one at once, and when none can, wait
+    /// at least this long.
+    Next(String, Duration),
+    /// Only the operator can change it (with the relay's code).
+    Stop(u8, String),
+}
+
+/// What a refusal code means: another relay, retry after how long, or stop.
+fn refusal(code: u8, message: String) -> End {
+    let minute = Duration::from_secs(60);
+    match code {
+        // Full.
+        6 => End::Next(message, minute),
+        // Too many new keys or tunnels from this address.
+        7 => End::Next(message, Duration::from_secs(MAX_BACKOFF_SECS)),
+        // Closed by the relay's operator (also when the name changed).
+        8 => End::Retry(message, minute),
+        // The relay shuts down.
+        9 => End::Next(message, Duration::ZERO),
+        // The name registry or the name check cannot be reached.
+        12 => End::Next(message, Duration::from_secs(30)),
+        _ => End::Stop(code, message),
+    }
+}
+
+struct Task {
+    acceptor: StreamAcceptor,
+    settings: TunnelSettings,
+    key: Arc<Ed25519KeyPair>,
+    state: Arc<Mutex<TunnelState>>,
+    joins: Arc<AtomicU64>,
+    /// Id of the relay used last.
+    previous: Mutex<String>,
+}
+
+impl Task {
+    fn set(&self, state: TunnelState) {
+        *self.state.lock().unwrap_or_else(PoisonError::into_inner) = state;
+    }
+
+    async fn run(self, mut stop: watch::Receiver<bool>) {
+        let mut attempt: u32 = 0;
+        loop {
+            self.set(TunnelState::Connecting { attempt });
+            let started = Instant::now();
+            let end = tokio::select! {
+                end = self.session() => end,
+                _ = stop.changed() => return,
+            };
+            let (error, min_wait) = match end {
+                End::Retry(error, min_wait) | End::Next(error, min_wait) => (error, min_wait),
+                End::Stop(code, message) => {
+                    log::warn!("Tunnel stopped: {message}");
+                    self.set(TunnelState::Refused { code, message });
+                    return;
+                }
+            };
+            if started.elapsed() >= STABLE {
+                attempt = 0;
+            }
+            let wait = backoff(attempt).max(min_wait);
+            attempt = attempt.saturating_add(1);
+            log::warn!(
+                "Tunnel to {}: {error}; trying again in {} s",
+                self.settings.relay,
+                wait.as_secs()
+            );
+            self.set(TunnelState::Retrying {
+                error,
+                at: Instant::now()
+                    .checked_add(wait)
+                    .unwrap_or_else(Instant::now),
+            });
+            tokio::select! {
+                () = tokio::time::sleep(wait) => {}
+                _ = stop.changed() => return,
+            }
+        }
+    }
+
+    /// One connection to the best relay that takes it, from connecting to its end.
+    async fn session(&self) -> End {
+        let previous = self
+            .previous
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        let list =
+            match select::candidates(&self.settings.relay, &self.settings.pin, &previous).await {
+                Ok(list) => list,
+                Err(e) => return End::Retry(e, Duration::ZERO),
+            };
+        let config = match client_config(&self.settings.fingerprint) {
+            Ok(c) => Arc::new(c),
+            Err(e) => return End::Stop(0, e),
+        };
+        let mut failure = End::Retry(
+            format!("{} has no relay", self.settings.relay),
+            Duration::ZERO,
+        );
+        for candidate in list {
+            match self.attempt(&candidate, &config).await {
+                End::Next(error, wait) => {
+                    log::info!("Tunnel: relay {}: {error}", candidate.label());
+                    failure = End::Retry(error, wait);
+                }
+                end => return end,
+            }
+        }
+        failure
+    }
+
+    /// One relay: connect, authenticate, then serve until the connection ends.
+    async fn attempt(&self, relay: &select::Candidate, config: &Arc<rustls::ClientConfig>) -> End {
+        let next = |e: String| End::Next(e, Duration::ZERO);
+        let addr = relay.addr;
+        let Ok(server_name) = ServerName::try_from(relay.tls_name.clone()) else {
+            return End::Stop(0, format!("{} is not a host name", relay.tls_name));
+        };
+        let connected = tokio::time::timeout(STEP_TIMEOUT, async {
+            let socket = TcpStream::connect(addr).await?;
+            let _ = socket.set_nodelay(true);
+            tokio_rustls::TlsConnector::from(Arc::clone(config))
+                .connect(server_name, socket)
+                .await
+        })
+        .await;
+        let mut tls = match connected {
+            Ok(Ok(tls)) => tls,
+            Ok(Err(e)) => return next(format!("cannot connect to {addr}: {e}")),
+            Err(_) => return next(format!("cannot connect to {addr}: timed out")),
+        };
+        let mut exporter = [0u8; 32];
+        if tls
+            .get_ref()
+            .1
+            .export_keying_material(&mut exporter, EXPORTER_LABEL, None)
+            .is_err()
+        {
+            return next("TLS keying material unavailable".into());
+        }
+        let ready = tokio::time::timeout(STEP_TIMEOUT, self.handshake(&mut tls, &exporter)).await;
+        let (name, address, max_players) = match ready {
+            Ok(Ok(Ok(ready))) => ready,
+            Ok(Ok(Err(end))) => return end,
+            Ok(Err(e)) => return next(format!("connection to the relay lost: {e}")),
+            Err(_) => return next("the relay did not answer".into()),
+        };
+        log::info!(
+            "Tunnel online via {}: players join {address} (up to {max_players} at once)",
+            relay.label()
+        );
+        relay
+            .id
+            .clone_into(&mut self.previous.lock().unwrap_or_else(PoisonError::into_inner));
+        self.set(TunnelState::Online {
+            name,
+            address,
+            max_players,
+            since: Instant::now(),
+            relay: relay.label(),
+        });
+        self.online(tls, addr).await
+    }
+
+    /// Hello, challenge, signature: the tunnel's name, address and player limit, or the end.
+    async fn handshake<S>(
+        &self,
+        tls: &mut S,
+        exporter: &[u8; 32],
+    ) -> std::io::Result<Result<(String, String, u32), End>>
+    where
+        S: AsyncRead + tokio::io::AsyncWrite + Unpin,
+    {
+        let mut hello = Vec::with_capacity(128);
+        hello.extend_from_slice(&VERSION.to_be_bytes());
+        hello.extend_from_slice(self.key.public_key().as_ref());
+        put_str(&mut hello, &self.settings.name);
+        put_str(&mut hello, &self.settings.software);
+        tls.write_all(&frame(1, &hello)?).await?;
+        let mut buf = Vec::with_capacity(64);
+        read_frame(tls, &mut buf).await?;
+        let mut r = Reader(&buf);
+        let nonce = match r.u8() {
+            Some(0x81) => r.bytes(32).ok_or_else(invalid)?,
+            Some(0x83) => return Ok(Err(refused(&mut r))),
+            _ => return Err(invalid()),
+        };
+        let message = [AUTH_CONTEXT, nonce, exporter.as_slice()].concat();
+        let signature = self.key.sign(&message);
+        tls.write_all(&frame(2, signature.as_ref())?).await?;
+        read_frame(tls, &mut buf).await?;
+        let mut r = Reader(&buf);
+        match r.u8() {
+            Some(0x82) => {
+                let name = r.str().ok_or_else(invalid)?;
+                let address = r.str().ok_or_else(invalid)?;
+                let max = r
+                    .bytes(4)
+                    .and_then(|b| b.try_into().ok())
+                    .ok_or_else(invalid)?;
+                Ok(Ok((name, address, u32::from_be_bytes(max))))
+            }
+            Some(0x83) => Ok(Err(refused(&mut r))),
+            _ => Err(invalid()),
+        }
+    }
+
+    /// The online tunnel: keep-alives and streams, until the relay closes it.
+    async fn online<S>(&self, tls: S, relay: SocketAddr) -> End
+    where
+        S: AsyncRead + tokio::io::AsyncWrite + Unpin,
+    {
+        let (mut read, mut write) = tokio::io::split(tls);
+        let (tx, mut rx) = mpsc::channel::<Vec<u8>>(16);
+        let reader = async {
+            let mut buf = Vec::with_capacity(64);
+            loop {
+                let got = tokio::time::timeout(
+                    KEEPALIVE.saturating_mul(3),
+                    read_frame(&mut read, &mut buf),
+                )
+                .await;
+                match got {
+                    Ok(Ok(())) => {}
+                    Ok(Err(e)) => {
+                        return End::Retry(
+                            format!("connection to the relay lost: {e}"),
+                            Duration::ZERO,
+                        );
+                    }
+                    Err(_) => {
+                        return End::Retry("the relay stopped answering".into(), Duration::ZERO);
+                    }
+                }
+                let mut r = Reader(&buf);
+                match r.u8() {
+                    Some(0x84) => {
+                        let Some(token) = r.bytes(16).and_then(|t| <[u8; 16]>::try_from(t).ok())
+                        else {
+                            return End::Retry("bad message from the relay".into(), Duration::ZERO);
+                        };
+                        self.joins.fetch_add(1, Ordering::Relaxed);
+                        let acceptor = self.acceptor.clone();
+                        tokio::spawn(async move {
+                            if let Err(e) = open_stream(&acceptor, relay, token).await {
+                                log::debug!("Tunnel stream failed: {e}");
+                            }
+                        });
+                    }
+                    Some(0x85) => {
+                        let mut pong = Vec::with_capacity(8);
+                        pong.extend_from_slice(r.bytes(8).unwrap_or_default());
+                        if let Ok(f) = frame(4, &pong)
+                            && tx.try_send(f).is_err()
+                        {
+                            return End::Retry(
+                                "the relay connection is stuck".into(),
+                                Duration::ZERO,
+                            );
+                        }
+                    }
+                    Some(0x86) => {}
+                    Some(0x83) => return refused(&mut r),
+                    _ => return End::Retry("bad message from the relay".into(), Duration::ZERO),
+                }
+            }
+        };
+        let writer = async {
+            let mut tick = tokio::time::interval(KEEPALIVE);
+            let mut n: u64 = 0;
+            loop {
+                let msg = tokio::select! {
+                    m = rx.recv() => m,
+                    _ = tick.tick() => {
+                        n = n.wrapping_add(1);
+                        frame(3, &n.to_be_bytes()).ok()
+                    }
+                };
+                let Some(msg) = msg else { continue };
+                let sent =
+                    tokio::time::timeout(KEEPALIVE.saturating_mul(2), write.write_all(&msg)).await;
+                if !matches!(sent, Ok(Ok(()))) {
+                    return End::Retry("connection to the relay lost".into(), Duration::ZERO);
+                }
+            }
+        };
+        tokio::select! {
+            end = reader => end,
+            end = writer => end,
+        }
+    }
+}
+
+/// Wait before attempt `attempt`: 1, 2, 4, ... seconds up to five minutes, with a little
+/// jitter so many servers do not come back at once.
+fn backoff(attempt: u32) -> Duration {
+    let secs = 1u64
+        .checked_shl(attempt.min(9))
+        .unwrap_or(MAX_BACKOFF_SECS)
+        .min(MAX_BACKOFF_SECS);
+    let [random] = crate::rand_bytes::<1>();
+    let jitter = u64::from(random % 4);
+    Duration::from_secs(secs.saturating_add(jitter))
+}
+
+fn invalid() -> std::io::Error {
+    std::io::Error::new(
+        std::io::ErrorKind::InvalidData,
+        "bad message from the relay",
+    )
+}
+
+fn refused(r: &mut Reader<'_>) -> End {
+    let code = r.u8().unwrap_or(0);
+    let message = r.str().unwrap_or_default();
+    refusal(code, message)
+}
+
+/// Opens the stream of `token` and hands it to the network with the player's address.
+async fn open_stream(
+    acceptor: &StreamAcceptor,
+    relay: SocketAddr,
+    token: [u8; 16],
+) -> std::io::Result<()> {
+    let (socket, player) = tokio::time::timeout(STEP_TIMEOUT, async {
+        let mut s = TcpStream::connect(relay).await?;
+        let _ = s.set_nodelay(true);
+        let mut greeting = [0u8; 24];
+        let (magic, rest) = greeting.split_at_mut(8);
+        magic.copy_from_slice(STREAM_MAGIC);
+        rest.copy_from_slice(&token);
+        s.write_all(&greeting).await?;
+        let mut head = [0u8; 16];
+        s.read_exact(&mut head).await?;
+        let [.., hi, lo] = head;
+        let len = usize::from(u16::from_be_bytes([hi, lo]));
+        if len > 216 {
+            return Err(invalid());
+        }
+        let mut body = vec![0u8; len];
+        s.read_exact(&mut body).await?;
+        let player = proxy_source(&head, &body).ok_or_else(invalid)?;
+        Ok::<_, std::io::Error>((s, player))
+    })
+    .await
+    .map_err(|_| std::io::Error::from(std::io::ErrorKind::TimedOut))??;
+    acceptor.accept(socket, player);
+    Ok(())
+}
+
+/// The source address of a PROXY protocol v2 header (`head` = its first 16 bytes).
+fn proxy_source(head: &[u8; 16], body: &[u8]) -> Option<SocketAddr> {
+    let (signature, rest) = head.split_first_chunk::<12>()?;
+    if signature != PROXY_SIGNATURE || rest.first() != Some(&0x21) {
+        return None;
+    }
+    let port = |at: usize| {
+        let b = body.get(at..at.checked_add(2)?)?;
+        Some(u16::from_be_bytes(b.try_into().ok()?))
+    };
+    match rest.get(1)? {
+        0x11 => {
+            let ip: [u8; 4] = body.get(..4)?.try_into().ok()?;
+            Some(SocketAddr::from((ip, port(8)?)))
+        }
+        0x21 => {
+            let ip: [u8; 16] = body.get(..16)?.try_into().ok()?;
+            let ip = std::net::Ipv6Addr::from(ip);
+            let ip = ip
+                .to_ipv4_mapped()
+                .map_or(std::net::IpAddr::V6(ip), std::net::IpAddr::V4);
+            Some(SocketAddr::new(ip, port(32)?))
+        }
+        _ => None,
+    }
+}
+
+fn put_str(out: &mut Vec<u8>, s: &str) {
+    let mut end = s.len().min(255);
+    while !s.is_char_boundary(end) {
+        end = end.saturating_sub(1);
+    }
+    let s = s.get(..end).unwrap_or_default();
+    out.push(u8::try_from(s.len()).unwrap_or(0));
+    out.extend_from_slice(s.as_bytes());
+}
+
+/// A control frame: length, type, payload.
+fn frame(kind: u8, payload: &[u8]) -> std::io::Result<Vec<u8>> {
+    let len = payload
+        .len()
+        .checked_add(1)
+        .and_then(|n| u16::try_from(n).ok())
+        .ok_or_else(invalid)?;
+    let mut out = Vec::with_capacity(usize::from(len).saturating_add(2));
+    out.extend_from_slice(&len.to_be_bytes());
+    out.push(kind);
+    out.extend_from_slice(payload);
+    Ok(out)
+}
+
+async fn read_frame<R: AsyncRead + Unpin>(r: &mut R, buf: &mut Vec<u8>) -> std::io::Result<()> {
+    let mut len = [0u8; 2];
+    r.read_exact(&mut len).await?;
+    let len = usize::from(u16::from_be_bytes(len));
+    if len == 0 || len > MAX_FRAME {
+        return Err(invalid());
+    }
+    buf.resize(len, 0);
+    r.read_exact(buf).await?;
+    Ok(())
+}
+
+/// Reads fields of a frame.
+struct Reader<'a>(&'a [u8]);
+
+impl<'a> Reader<'a> {
+    fn bytes(&mut self, n: usize) -> Option<&'a [u8]> {
+        let (head, rest) = self.0.split_at_checked(n)?;
+        self.0 = rest;
+        Some(head)
+    }
+
+    fn u8(&mut self) -> Option<u8> {
+        self.bytes(1)?.first().copied()
+    }
+
+    fn str(&mut self) -> Option<String> {
+        let n = usize::from(self.u8()?);
+        String::from_utf8(self.bytes(n)?.to_vec()).ok()
+    }
+}
+
+/// Checks the relay's certificate against a pinned SHA-256 fingerprint.
+#[derive(Debug)]
+struct Pinned {
+    fingerprint: String,
+    provider: Arc<rustls::crypto::CryptoProvider>,
+}
+
+impl ServerCertVerifier for Pinned {
+    fn verify_server_cert(
+        &self,
+        end_entity: &CertificateDer<'_>,
+        _intermediates: &[CertificateDer<'_>],
+        _server_name: &ServerName<'_>,
+        _ocsp: &[u8],
+        _now: UnixTime,
+    ) -> Result<ServerCertVerified, rustls::Error> {
+        let digest = ring::digest::digest(&ring::digest::SHA256, end_entity.as_ref());
+        let hex = digest
+            .as_ref()
+            .iter()
+            .fold(String::with_capacity(64), |mut s, b| {
+                let _ = std::fmt::Write::write_fmt(&mut s, format_args!("{b:02x}"));
+                s
+            });
+        if hex == self.fingerprint {
+            Ok(ServerCertVerified::assertion())
+        } else {
+            Err(rustls::Error::General(
+                "the relay's certificate does not match tunnel.relay-fingerprint".into(),
+            ))
+        }
+    }
+
+    fn verify_tls12_signature(
+        &self,
+        _message: &[u8],
+        _cert: &CertificateDer<'_>,
+        _dss: &rustls::DigitallySignedStruct,
+    ) -> Result<HandshakeSignatureValid, rustls::Error> {
+        Err(rustls::Error::General("TLS 1.2 is not used".into()))
+    }
+
+    fn verify_tls13_signature(
+        &self,
+        message: &[u8],
+        cert: &CertificateDer<'_>,
+        dss: &rustls::DigitallySignedStruct,
+    ) -> Result<HandshakeSignatureValid, rustls::Error> {
+        rustls::crypto::verify_tls13_signature(
+            message,
+            cert,
+            dss,
+            &self.provider.signature_verification_algorithms,
+        )
+    }
+
+    fn supported_verify_schemes(&self) -> Vec<rustls::SignatureScheme> {
+        self.provider
+            .signature_verification_algorithms
+            .supported_schemes()
+    }
+}
+
+#[allow(
+    deprecated,
+    reason = "newer rustls deprecates the ring provider for lacking post-quantum key exchange; \
+              the control connection carries no player data"
+)]
+fn provider() -> Arc<rustls::crypto::CryptoProvider> {
+    Arc::new(rustls::crypto::ring::default_provider())
+}
+
+/// TLS 1.3 with the tunnel's ALPN; the web PKI, or a pinned fingerprint.
+fn client_config(fingerprint: &str) -> Result<rustls::ClientConfig, String> {
+    let provider = provider();
+    let builder = rustls::ClientConfig::builder_with_provider(Arc::clone(&provider))
+        .with_protocol_versions(&[&rustls::version::TLS13])
+        .map_err(|e| e.to_string())?;
+    let fingerprint = fingerprint.trim().replace(':', "").to_ascii_lowercase();
+    let mut config = if fingerprint.is_empty() {
+        let roots =
+            rustls::RootCertStore::from_iter(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
+        builder.with_root_certificates(roots).with_no_client_auth()
+    } else {
+        if fingerprint.len() != 64 || !fingerprint.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return Err("tunnel.relay-fingerprint must be 64 hex digits (SHA-256)".into());
+        }
+        builder
+            .dangerous()
+            .with_custom_certificate_verifier(Arc::new(Pinned {
+                fingerprint,
+                provider,
+            }))
+            .with_no_client_auth()
+    };
+    config.alpn_protocols = vec![ALPN.to_vec()];
+    Ok(config)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn proxy_headers() {
+        let mut v4 = [0u8; 16];
+        v4[..12].copy_from_slice(PROXY_SIGNATURE);
+        v4[12] = 0x21;
+        v4[13] = 0x11;
+        v4[15] = 12;
+        let body = [203, 0, 113, 7, 198, 51, 100, 1, 0xc7, 0x38, 0x63, 0xdd];
+        assert_eq!(
+            proxy_source(&v4, &body),
+            Some("203.0.113.7:51000".parse().unwrap())
+        );
+        let mut v6 = v4;
+        v6[13] = 0x21;
+        let mut body6 = [0u8; 36];
+        body6[..16].copy_from_slice(
+            &"2001:db8::7"
+                .parse::<std::net::Ipv6Addr>()
+                .unwrap()
+                .octets(),
+        );
+        body6[32..34].copy_from_slice(&51000u16.to_be_bytes());
+        assert_eq!(
+            proxy_source(&v6, &body6),
+            Some("[2001:db8::7]:51000".parse().unwrap())
+        );
+        let mut bad = v4;
+        bad[0] = b'G';
+        assert_eq!(proxy_source(&bad, &body), None);
+        assert_eq!(proxy_source(&v4, &body[..4]), None);
+    }
+
+    #[test]
+    fn frames_and_names() {
+        assert_eq!(frame(3, &[1, 2]).unwrap(), [0, 3, 3, 1, 2]);
+        assert_eq!(
+            select::host_of("tunnel.example.org:25580"),
+            "tunnel.example.org"
+        );
+        let mut out = Vec::new();
+        put_str(&mut out, &"ä".repeat(200));
+        let (len, text) = out.split_first().unwrap();
+        assert_eq!(usize::from(*len), text.len());
+        assert!(std::str::from_utf8(text).is_ok());
+        assert!(matches!(refusal(4, "taken".into()), End::Stop(4, _)));
+        assert!(matches!(refusal(11, "names off".into()), End::Stop(11, _)));
+        assert!(matches!(refusal(6, "full".into()), End::Next(..)));
+        assert!(matches!(refusal(12, "registry".into()), End::Next(..)));
+        assert!(backoff(0) < Duration::from_secs(5));
+        assert!(backoff(30) <= Duration::from_secs(MAX_BACKOFF_SECS + 3));
+        assert!(client_config("zz").is_err());
+        assert!(client_config("").is_ok());
+    }
+
+    #[test]
+    fn the_key_is_created_once() {
+        let dir = std::env::temp_dir().join(format!("soulshale-tunnel-key-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let a = load_or_create_key(&dir).unwrap();
+        let b = load_or_create_key(&dir).unwrap();
+        assert_eq!(a.public_key().as_ref(), b.public_key().as_ref());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+}

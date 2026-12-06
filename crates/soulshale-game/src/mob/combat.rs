@@ -37,6 +37,9 @@ use knock::knockback_event;
 mod death;
 pub use death::*;
 
+mod tracker;
+pub use tracker::current as combat_tracker;
+
 /// A damage source caused by an entity (`damageSources().mobAttack(mob)` and friends): the
 /// source position is the attacker's.
 pub fn entity_source(
@@ -58,6 +61,59 @@ pub fn entity_source(
     source
 }
 
+/// The plugins' `ENTITY_DAMAGE` (Bukkit's `EntityDamageEvent`) of `amount` damage to `target`:
+/// the damage to apply, `None` when a plugin cancelled it.
+pub(crate) fn plugin_damage(
+    level: Option<&Level>,
+    ents: &Entities,
+    env: &Env<'_>,
+    target: EntityId,
+    source: &DamageSource,
+    amount: f32,
+) -> Option<f32> {
+    let Some(e) = ents.store.get(target) else {
+        return Some(amount);
+    };
+    let uuid_of = |id: Option<EntityId>| id.and_then(|i| ents.store.get(i)).map(|e| e.uuid());
+    let world = match level {
+        Some(level) => crate::hooks::HookWorld::split(level, ents),
+        None => crate::hooks::HookWorld::entities(ents),
+    };
+    env.hooks.entity_damage(
+        world,
+        e.uuid(),
+        e.kind().name(),
+        &env.types.get(source.kind).id,
+        amount,
+        uuid_of(source.cause),
+        uuid_of(source.direct),
+    )
+}
+
+/// `HANGING_BREAK` (Bukkit's `HangingBreakEvent`) of the hanging entity `id` broken by
+/// `source` (`None`: it lost its support, `obstructed`: a block took its place): whether it
+/// may break.
+pub(crate) fn hanging_break(
+    ents: &Entities,
+    env: &Env<'_>,
+    id: EntityId,
+    source: Option<&DamageSource>,
+    obstructed: bool,
+) -> bool {
+    use crate::gameplay_actions::{action, hanging_cause};
+    let cause = match source {
+        None if obstructed => hanging_cause::OBSTRUCTION,
+        None => hanging_cause::PHYSICS,
+        Some(s) if env.types.is(s.kind, tag::IS_EXPLOSION) => hanging_cause::EXPLOSION,
+        Some(s) if s.cause.is_some() => hanging_cause::ENTITY,
+        Some(_) => hanging_cause::DEFAULT,
+    };
+    crate::gameplay_actions::allowed(ents, action::HANGING_BREAK, id, |a| {
+        a.cause(cause)
+            .other_of(ents, source.and_then(|s| s.cause.or(s.direct)))
+    })
+}
+
 /// `hurtServer` of any living entity, decoration or vehicle: players go through the survival
 /// logic, mobs through [`hurt_mob`]. Returns whether the damage was taken.
 pub fn hurt(
@@ -74,10 +130,10 @@ pub fn hurt(
         return hurt_mob(level, ents, env, cx, target, source, amount);
     }
     if ents.special(target).is_some() {
-        return super::boss::special::hurt(ents, env, cx, target, &source);
+        return super::boss::special::hurt(ents, env, cx, target, &source, amount);
     }
     if ents.decor(target).is_some() {
-        return crate::decoration::hurt(level, ents, env, cx, target, &source);
+        return crate::decoration::hurt(level, ents, env, cx, target, &source, amount);
     }
     if ents
         .missile(target)
@@ -97,9 +153,15 @@ pub fn hurt(
         {
             return false;
         }
-        if !cx.discarded.contains(&target) {
-            crate::mob::tame::break_knot(ents, env, target, &mut cx.discarded);
+        if cx.discarded.contains(&target) {
+            return true;
         }
+        if plugin_damage(Some(level), ents, env, target, &source, amount).is_none()
+            || !hanging_break(ents, env, target, Some(&source), false)
+        {
+            return false;
+        }
+        crate::mob::tame::break_knot(ents, env, target, &mut cx.discarded);
         return true;
     }
     // `VehicleEntity.hurtServer`.
@@ -378,7 +440,7 @@ fn hurt_mob_inner(
     let kind = source.kind;
     let types = env.types;
     if ents.mob(target).is_some_and(|m| m.kind == Kind::ArmorStand) {
-        return crate::decoration::stand::hurt(level, ents, env, cx, target, &source);
+        return crate::decoration::stand::hurt(level, ents, env, cx, target, &source, amount);
     }
     if super::entity_nbt::invulnerable_to(ents, types, target, &source) {
         return false;
@@ -443,20 +505,9 @@ fn hurt_mob_inner(
         }
     }
     // Plugins see the damage after the kind's own filters.
-    if let Some(e) = ents.store.get(target) {
-        let uuid_of = |id: Option<EntityId>| id.and_then(|i| ents.store.get(i)).map(|e| e.uuid());
-        match env.hooks.entity_damage(
-            crate::hooks::HookWorld::split(level, ents),
-            e.uuid(),
-            e.kind().name(),
-            &types.get(kind).id,
-            amount,
-            uuid_of(source.cause),
-            uuid_of(source.direct),
-        ) {
-            Some(changed) => amount = changed,
-            None => return false,
-        }
+    match plugin_damage(Some(level), ents, env, target, &source, amount) {
+        Some(changed) => amount = changed,
+        None => return false,
     }
     let max = ents.max_damage_cooldown_of(target);
     let Some(m) = ents.mob_mut(target) else {
@@ -955,7 +1006,11 @@ fn actually_hurt(
     let absorbed = damage - remaining;
     let damage = remaining;
     if damage != 0.0 {
-        m.health = (m.health - damage).max(0.0);
+        let alive = m.health > 0.0 && !m.dead;
+        tracker::record(ents, env, target, source, damage, alive);
+        if let Some(m) = ents.mob_mut(target) {
+            m.health = (m.health - damage).max(0.0);
+        }
         if let Some(mut e) = ents.store.get_mut(target) {
             e.mark_data_dirty();
         }

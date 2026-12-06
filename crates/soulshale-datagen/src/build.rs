@@ -144,20 +144,15 @@ fn announce<T>(
     Ok(result)
 }
 
-/// Writes generated files to `out`. `mod.rs` is included into the crate with `include!`, so
-/// its submodules get absolute `#[path]`s and its inner doc comments become plain comments.
+/// Writes generated files to `out`. `mod.rs` is included into the crate with `include!`, so its
+/// inner doc comments become plain comments. Its `pub mod` lines stay relative: rustc resolves
+/// them next to the included file, so the target directory can move without a rebuild failing.
 fn write_module(out: &Path, files: Vec<(String, String)>) -> Result<()> {
     for (name, contents) in files {
         let contents = if name == "mod.rs" {
             let mut s = String::new();
             for line in contents.lines() {
-                if let Some(m) = line
-                    .strip_prefix("pub mod ")
-                    .and_then(|l| l.strip_suffix(';'))
-                {
-                    let path = out.join(format!("{m}.rs")).display().to_string();
-                    let _ = writeln!(s, "#[path = {path:?}]\npub mod {m};");
-                } else if let Some(doc) = line.strip_prefix("//!") {
+                if let Some(doc) = line.strip_prefix("//!") {
                     let _ = writeln!(s, "//{doc}");
                 } else {
                     let _ = writeln!(s, "{line}");

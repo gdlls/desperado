@@ -68,7 +68,16 @@ const SKULL_PATCH: &str = r#"{"geometry":{"default":"geometry.soulshale.skull"}}
 const SKULL_GEOMETRY: &str = r#"{"format_version":"1.10.0","geometry.soulshale.skull":{"texturewidth":64,"textureheight":64,"visible_bounds_width":2,"visible_bounds_height":1,"visible_bounds_offset":[0,0,0],"bones":[{"name":"head","pivot":[0,24,0],"cubes":[{"origin":[-4,0,-4],"size":[8,8,8],"uv":[0,0]}]},{"name":"hat","parent":"head","pivot":[0,24,0],"cubes":[{"origin":[-4,0,-4],"size":[8,8,8],"uv":[32,0],"inflate":0.5}]}]}}"#;
 
 /// Where Java skins may be loaded from.
-const TEXTURE_HOST: &str = "http://textures.minecraft.net/texture/";
+const TEXTURE_HOST: &str = "https://textures.minecraft.net/texture/";
+
+/// A Java skin in the frontend's cache.
+#[derive(Debug, Clone)]
+pub(crate) enum JavaSkin {
+    Loading,
+    /// The load failed at this time.
+    Failed(std::time::Instant),
+    Loaded(std::sync::Arc<Skin>),
+}
 
 /// The skin URL and model (slim) of a Java profile's `textures` property.
 pub fn java_texture(properties: &[soulshale_protocol::types::Property]) -> Option<(String, bool)> {
@@ -84,7 +93,7 @@ pub fn texture_of(value: &str) -> Option<(String, bool)> {
     let url = skin.get("url")?.as_str()?;
     let hash = url
         .strip_prefix(TEXTURE_HOST)
-        .or_else(|| url.strip_prefix("https://textures.minecraft.net/texture/"))?;
+        .or_else(|| url.strip_prefix("http://textures.minecraft.net/texture/"))?;
     if hash.is_empty() || hash.len() > 128 || !hash.bytes().all(|b| b.is_ascii_hexdigit()) {
         return None;
     }

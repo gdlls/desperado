@@ -78,7 +78,7 @@ pub fn player_throw(
         return;
     };
     let eye = crate::mob::missile::eye_height(ents, player);
-    crate::mob::missile::spawn_from_rotation(
+    if crate::mob::missile::spawn_from_rotation(
         ents,
         network_ids,
         player,
@@ -87,7 +87,12 @@ pub fn player_throw(
         1.5,
         1.0,
         new_charge(MissileKind::WindCharge),
-    );
+    )
+    .is_none()
+    {
+        // A plugin cancelled the launch: the item stays.
+        return;
+    }
     let pitch = 0.4 / (env.random.next_float() * 0.4 + 0.8);
     crate::survival::play_sound(
         env.out,

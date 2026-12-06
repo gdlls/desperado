@@ -728,7 +728,9 @@ pub(crate) fn format_list(items: Vec<Component>) -> Component {
 
 /// `ListPlayersCommand`.
 pub(crate) fn list(source: &CommandSource, global: &Global, uuids: bool) -> i32 {
-    let players = global.players.snapshot();
+    let known = crate::operator::vanish::known_to(global, source.receiver_uuid());
+    let mut players = global.players.snapshot();
+    players.retain(|p| known(p.uuid.0));
     let names: Vec<Component> = players
         .iter()
         .map(|p| {

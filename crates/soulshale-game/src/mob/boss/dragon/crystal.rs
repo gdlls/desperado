@@ -217,6 +217,7 @@ pub fn hurt_crystal(
     cx: &mut MobContext,
     id: EntityId,
     source: &DamageSource,
+    amount: f32,
 ) -> bool {
     let Some(e) = ents.store.get(id) else {
         return false;
@@ -237,6 +238,9 @@ pub fn hurt_crystal(
             && !creative_cause
         || env.types.is(source.kind, tag::IS_FIRE) && fire_immune
     {
+        return false;
+    }
+    if crate::mob::combat::plugin_damage(None, ents, env, id, source, amount).is_none() {
         return false;
     }
     let cause_is_dragon = source.cause.is_some_and(|c| {

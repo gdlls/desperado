@@ -15,10 +15,9 @@ pub(super) fn size(aabb: &Aabb) -> (f32, f32) {
     )
 }
 
-/// `PortalShape.findCollisionFreePosition`: the lowest spot at most one block above `pos`
-/// where a box of `width` × `height` does not collide with blocks, `pos` if there is none.
-/// Vanilla searches the closest free centre in that column of the box's footprint; arrivals
-/// in a portal's air are free at once.
+/// `PortalShape.findCollisionFreePosition`: the bottom centre nearest to `pos` where a box of
+/// `width` × `height` does not collide with blocks, its centre at most half the width off
+/// sideways and up to one block higher (`findFreePosition`); `pos` if there is none.
 pub(super) fn free_position(
     level: &soulshale_game::level::Level,
     pos: Vec3,
@@ -28,29 +27,21 @@ pub(super) fn free_position(
     if width > 4.0 || height > 4.0 {
         return pos;
     }
-    let (half, height) = (f64::from(width) / 2.0, f64::from(height));
-    let mut scratch = Vec::new();
-    let free = |y: f64, scratch: &mut Vec<Aabb>| {
-        let b = Aabb::new(
-            pos.x - half,
-            y,
-            pos.z - half,
-            pos.x + half,
-            y + height,
-            pos.z + half,
-        );
-        !soulshale_game::item_entity::collides(&b, level, scratch)
-    };
-    if free(pos.y, &mut scratch) {
-        return pos;
-    }
-    // Block tops come in sixteenths (slabs, snow, carpets).
-    let base = pos.y.floor();
-    (1..=32)
-        .map(|step| base + f64::from(step) / 16.0)
-        .filter(|&y| y > pos.y && y <= pos.y + 1.0)
-        .find(|&y| free(y, &mut scratch))
-        .map_or(pos, |y| Vec3::new(pos.x, y, pos.z))
+    let (w, h) = (f64::from(width), f64::from(height));
+    let half_height = h / 2.0;
+    let center = Vec3::new(pos.x, pos.y + half_height, pos.z);
+    // `AABB.ofSize(center, width, 0, width).expandTowards(0, 1, 0).inflate(1.0E-6)`.
+    let allowed = Aabb::new(
+        center.x - w / 2.0,
+        center.y,
+        center.z - w / 2.0,
+        center.x + w / 2.0,
+        center.y + 1.0,
+        center.z + w / 2.0,
+    )
+    .inflate(1.0e-6, 1.0e-6, 1.0e-6);
+    soulshale_game::experience_orb::find_free_position(level, &allowed, center, [w, h, w])
+        .map_or(pos, |c| Vec3::new(c.x, c.y - half_height, c.z))
 }
 
 /// `BlockPos.containing(pos)`.

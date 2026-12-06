@@ -590,10 +590,7 @@ fn deal_damage(t: &mut Tick<'_, '_>, target: EntityId) {
         return;
     }
     if let Some(p) = t.ents.player(target)
-        && matches!(
-            p.game_mode,
-            soulshale_config::GameMode::Creative | soulshale_config::GameMode::Spectator
-        )
+        && p.unseen_or_creative()
     {
         return;
     }
@@ -992,7 +989,7 @@ fn tempting_player(t: &mut Tick<'_, '_>) -> Option<EntityId> {
         let Some(pd) = t.ents.player(id) else {
             continue;
         };
-        if pd.survival.is_dead_or_dying() || pd.game_mode == soulshale_config::GameMode::Spectator {
+        if pd.survival.is_dead_or_dying() || pd.unseen() {
             continue;
         }
         let holds = [EquipmentSlot::MainHand, EquipmentSlot::OffHand]

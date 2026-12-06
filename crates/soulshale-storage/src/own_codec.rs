@@ -288,6 +288,9 @@ impl OwnCodec {
         for _ in 0..count {
             // Block states in wire form; the summary is counted in the pass that validates them.
             let bits = r.u8()?;
+            if bits > 16 {
+                return Err(invalid(pos, "invalid block bits"));
+            }
             palette.clear();
             let words = if bits == 0 {
                 palette.push(r.varint_u16()?);
@@ -340,7 +343,7 @@ impl OwnCodec {
             let len = r.u32()? as usize;
             let kind = (kind != NO_KIND).then_some(kind);
             block_entities.push(BlockEntityData {
-                pos: at,
+                pos: crate::chunk_nbt::in_chunk(pos, at),
                 kind: match ids {
                     None => kind,
                     Some(ids) => kind.and_then(|kind| ids.block_entity_type(kind)),

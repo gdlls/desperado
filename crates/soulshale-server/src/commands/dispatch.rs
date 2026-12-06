@@ -44,8 +44,9 @@ fn selector_arg<'a>(
     parsed.args.selector(name).ok_or_else(|| missing(name))
 }
 
-/// `GameProfileArgument.getGameProfiles`: selected players, or a name of an online player,
-/// an operator or a whitelisted player. In offline mode an unknown name gets its offline UUID.
+/// `GameProfileArgument.getGameProfiles`: selected players, or a name of an online player, a
+/// known player (user cache, operators, whitelist, bans) or, in online mode, an account the
+/// service finds. In offline mode an unknown name gets its offline UUID.
 pub(super) fn profiles(
     env: &Env<'_>,
     source: &CommandSource,
@@ -65,35 +66,43 @@ pub(super) fn profiles(
             .collect()),
         GameProfileArg::Name(name) => {
             let global = env.global;
-            let online = global
-                .players
-                .snapshot()
-                .into_iter()
-                .find(|p| p.name.eq_ignore_ascii_case(name))
-                .map(|p| Profile {
-                    uuid: p.uuid.0,
-                    name: p.name,
-                });
+            let players = global.players.snapshot();
+            let online = crate::access::unique_name(
+                || players.iter(),
+                name,
+                |p| p.name.as_str(),
+                |p| p.uuid.0,
+            )
+            .map(|p| Profile {
+                uuid: p.uuid.0,
+                name: p.name.clone(),
+            });
             let known = || {
                 global
                     .access
-                    .ops()
-                    .into_iter()
-                    .find(|o| o.name.eq_ignore_ascii_case(name))
-                    .map(|o| Profile {
-                        uuid: o.uuid.0,
-                        name: o.name,
-                    })
+                    .find_name(name)
+                    .map(|(uuid, name)| Profile { uuid, name })
             };
-            let offline = || {
-                (!global.online_mode).then(|| Profile {
-                    uuid: soulshale_protocol::types::Uuid::offline(name).0,
-                    name: name.clone(),
-                })
+            // `nameToIdCache().get`: the account service in online mode (and the name is known
+            // from then on), else the offline UUID.
+            let looked_up = || {
+                if global.online_mode {
+                    let (uuid, name) = soulshale_net::services::lookup_profile(
+                        name,
+                        std::time::Duration::from_secs(5),
+                    )?;
+                    global.access.remember_user(uuid, &name);
+                    Some(Profile { uuid, name })
+                } else {
+                    Some(Profile {
+                        uuid: soulshale_protocol::types::Uuid::offline(name).0,
+                        name: name.clone(),
+                    })
+                }
             };
             online
                 .or_else(known)
-                .or_else(offline)
+                .or_else(looked_up)
                 .map(|p| vec![p])
                 .ok_or_else(|| CommandError::new("argument.player.unknown", vec![]))
         }
@@ -667,7 +676,8 @@ pub(crate) fn plugin_args(
     Ok(out)
 }
 
-/// Runs a plugin's command (no world access: the plugin schedules on the world for that).
+/// Runs a plugin's command with a read-only view of the world the execution owns (writes go
+/// through the plugin's tasks on that world).
 fn plugin_command(
     env: &mut Env<'_>,
     source: &CommandSource,
@@ -675,8 +685,16 @@ fn plugin_command(
     command: u32,
 ) -> Result<i32, CommandError> {
     let args = plugin_args(Some(env), source, &parsed.args, &parsed.input)?;
+    let hooks = crate::plugins::Hooks::of_world(env.global, env.world);
+    let mut view = hooks.view(soulshale_game::hooks::HookWorld::of(env.level));
     env.global
         .plugins
-        .execute_command(command, &source.plugin_sender(), &parsed.input, &args, None)
+        .execute_command(
+            command,
+            &source.plugin_sender(),
+            &parsed.input,
+            &args,
+            Some(&mut view),
+        )
         .ok_or_else(|| CommandError::new("command.failed", vec![]))
 }

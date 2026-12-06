@@ -1,8 +1,9 @@
 //! Crash attribution.
 //!
 //! Around every call into a plugin the host records the plugin in a per-thread slot. The
-//! watchdog lists the slots of hanging threads; a fatal signal (segfault, abort) and a
-//! watchdog kill append the plugins active at that moment to `plugins/.crashed`. The server
+//! watchdog lists the slots of hanging threads; a fatal signal (segfault, abort) appends the
+//! plugins active at that moment to `plugins/.crashed`, a watchdog kill the plugins active on
+//! the threads that run a tick (the hanging ones; [`tick_enter`]). The server
 //! always starts again: a plugin listed there with the same build (same SHA-256) loads again,
 //! unless it crashed the server at the last two runs in a row within a short time (a crash
 //! loop); then one start goes without it (see [`review`]).
@@ -13,7 +14,7 @@ use std::ffi::CString;
 use std::fmt::Write as _;
 use std::path::Path;
 use std::ptr;
-use std::sync::atomic::{AtomicPtr, Ordering};
+use std::sync::atomic::{AtomicPtr, AtomicU32, Ordering};
 use std::sync::{Mutex, OnceLock, PoisonError};
 
 /// The crash file in the plugin folder.
@@ -42,6 +43,8 @@ impl Tag {
 struct Slot {
     thread: String,
     plugin: AtomicPtr<Tag>,
+    /// Ticks (or world tasks) the thread runs right now; written by the thread only.
+    ticking: AtomicU32,
 }
 
 static SLOTS: Mutex<Vec<&'static Slot>> = Mutex::new(Vec::new());
@@ -59,6 +62,7 @@ fn slot() -> &'static Slot {
         let slot: &'static Slot = Box::leak(Box::new(Slot {
             thread: thread.name().unwrap_or("unnamed").to_owned(),
             plugin: AtomicPtr::new(ptr::null_mut()),
+            ticking: AtomicU32::new(0),
         }));
         SLOTS
             .lock()
@@ -182,11 +186,35 @@ pub(crate) fn install(plugins_dir: &Path) {
     signals::install();
 }
 
-/// Records the plugins active right now in the crash file (watchdog kill). Returns their ids.
+/// This thread starts a tick or a world task the watchdog watches (its heartbeat).
+pub fn tick_enter() {
+    let slot = slot();
+    slot.ticking.store(
+        slot.ticking.load(Ordering::Relaxed).saturating_add(1),
+        Ordering::Relaxed,
+    );
+}
+
+/// This thread ended a unit of work it started with [`tick_enter`].
+pub fn tick_leave() {
+    let slot = slot();
+    slot.ticking.store(
+        slot.ticking.load(Ordering::Relaxed).saturating_sub(1),
+        Ordering::Relaxed,
+    );
+}
+
+/// Records the plugins active right now on threads that run a tick in the crash file
+/// (watchdog kill): a plugin busy on another thread (an async task) did not hang the tick.
+/// Returns their ids.
 pub fn record_crash() -> Vec<String> {
     let mut ids = Vec::new();
     let mut text = String::new();
-    for slot in SLOTS.lock().unwrap_or_else(PoisonError::into_inner).iter() {
+    let slots = SLOTS.lock().unwrap_or_else(PoisonError::into_inner);
+    for slot in slots
+        .iter()
+        .filter(|s| s.ticking.load(Ordering::Relaxed) > 0)
+    {
         // SAFETY: tags are leaked and never freed.
         if let Some(tag) = unsafe { slot.plugin.load(Ordering::Acquire).as_ref() } {
             text.push_str(&String::from_utf8_lossy(&tag.line));

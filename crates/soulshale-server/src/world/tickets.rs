@@ -91,6 +91,11 @@ pub(super) fn release_center(
     }
 }
 
+/// Chunks per second a player may load under overload when no
+/// `performance.chunks.player-max-load-rate` is set, before the regulator's divisor: Paper's
+/// default `player-max-chunk-load-rate`.
+pub(crate) const OVERLOAD_LOAD_RATE: f32 = 100.0;
+
 /// The load budgets of the players of one world.
 #[derive(Debug, Default)]
 pub(super) struct LoadRates {
@@ -128,7 +133,11 @@ impl LoadRates {
 
     fn update_rate(&mut self) {
         let divisor = f32::from(self.divisor.max(1));
-        self.rate = self.limit.map(|limit| limit / divisor);
+        // Under overload an unlimited world gets a limit, lifted again with the overload.
+        let limit = self
+            .limit
+            .or_else(|| (self.divisor > 1).then_some(OVERLOAD_LOAD_RATE));
+        self.rate = limit.map(|limit| limit / divisor);
         if self.rate.is_none() {
             self.budgets.clear();
         }

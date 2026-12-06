@@ -5,7 +5,7 @@
 //! options. Unknown keys are kept.
 
 use std::collections::BTreeMap;
-use std::fmt::Write as _;
+use std::fmt::{self, Write as _};
 
 /// The type of a property's value.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -147,19 +147,36 @@ macro_rules! pick {
     };
 }
 
-/// Declares the properties: `field: Type = "key", default[, range = [min, max]][, panel = false];`
+/// Declares the properties: `field: Type = "key", default[, range = [min, max]][, panel = false]
+/// [, secret = true];` (a secret shows as `<redacted>` in `Debug`).
 macro_rules! properties {
     ($(
         $(#[doc = $doc:literal])*
         $field:ident: $ty:ty = $key:literal, $default:expr
             $(, range = [$min:expr, $max:expr])?
             $(, panel = $panel:literal)?
+            $(, secret = $secret:literal)?
         ;
     )*) => {
         /// The typed content of `server.properties`.
-        #[derive(Clone, Debug, PartialEq)]
+        #[derive(Clone, PartialEq)]
         pub struct ServerProperties {
             $( $(#[doc = $doc])* pub $field: $ty, )*
+        }
+
+        /// The values of secret properties show as `<redacted>`.
+        impl fmt::Debug for ServerProperties {
+            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                let mut s = f.debug_struct("ServerProperties");
+                $(
+                    if pick!($($secret)? ; false) {
+                        s.field(stringify!($field), &"<redacted>");
+                    } else {
+                        s.field(stringify!($field), &self.$field);
+                    }
+                )*
+                s.finish()
+            }
         }
 
         impl Default for ServerProperties {
@@ -298,7 +315,7 @@ properties! {
     /// Maximum packets per second before a player is kicked; 0 disables.
     rate_limit: i32 = "rate-limit", 0;
     /// RCON password.
-    rcon_password: String = "rcon.password", String::new();
+    rcon_password: String = "rcon.password", String::new(), secret = true;
     /// RCON port.
     rcon_port: i32 = "rcon.port", 25575, range = [1, 65535];
     /// Compression of chunks in region files.

@@ -67,7 +67,7 @@ impl<'a> PlayerJoinEvent<'a> {
 
 ///  `PLAYER_LOGIN`.
 ///
-/// The record of [`PlayerLogin`](super::super::PlayerLogin).
+/// The record of [`PlayerLogin`](super::super::PlayerLogin), [`PlayerPreLogin`](super::super::PlayerPreLogin).
 #[derive(Debug)]
 pub struct LoginEvent<'a> {
     raw: &'a mut abi::events::LoginEvent,
@@ -408,6 +408,17 @@ impl<'a> InteractEvent<'a> {
     pub fn state(&self) -> abi::BlockState {
         self.raw.state
     }
+
+    ///  Since 2.11. `USE_ON_BLOCK`: where on the block the cursor is, relative to its
+    ///  corner (Bukkit's `getClickedPosition`).
+    pub fn cursor(&self) -> abi::Vec3 {
+        self.raw.cursor
+    }
+
+    ///  Since 2.11. Whether `cursor` is set (only `USE_ON_BLOCK`).
+    pub fn has_cursor(&self) -> bool {
+        self.raw.has_cursor != 0
+    }
 }
 
 ///  `PLAYER_INTERACT_ENTITY` and `PLAYER_ATTACK_ENTITY`.
@@ -509,6 +520,12 @@ impl<'a> PlayerItemEvent<'a> {
     ///  One of `hand` (consuming).
     pub fn hand(&self) -> u32 {
         self.raw.hand
+    }
+
+    ///  Since 2.10. `PLAYER_DROP_ITEM`: the item entity, made but not yet in the world
+    ///  (Bukkit's `getItemDrop`); cancelled, it goes again.
+    pub fn entity(&self) -> abi::Uuid {
+        self.raw.entity
     }
 }
 
@@ -1003,6 +1020,21 @@ impl<'a> PlayerBlockEvent<'a> {
     ///  The state broken, the one to be placed, the bed's.
     pub fn state(&self) -> abi::BlockState {
         self.raw.state
+    }
+
+    ///  Since 2.10. `BLOCK_PLACE`: the block it is placed against.
+    pub fn against(&self) -> abi::BlockPos {
+        self.raw.against
+    }
+
+    ///  Since 2.10. `BLOCK_PLACE`: the hand, one of `hand`.
+    pub fn hand(&self) -> u32 {
+        self.raw.hand
+    }
+
+    ///  Since 2.10. `BLOCK_PLACE`: the item placed (before it is used up).
+    pub fn item(&self) -> crate::event::ItemRef<'a> {
+        crate::event::ItemRef::new(self.raw.item)
     }
 }
 

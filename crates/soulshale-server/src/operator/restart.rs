@@ -1,6 +1,8 @@
 //! Restarts (`/soulshale restart`, `restart.schedule`): a countdown in the chat (the last ten
 //! seconds also above the hotbar), then the server saves and exits with `restart.exit-code`,
-//! which a process manager restarts.
+//! which a process manager restarts. With `restart.keep-players` (Linux) the process instead
+//! replaces itself with the server program and hands it the players' connections
+//! ([`soulshale_net::handover`]).
 
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
@@ -26,6 +28,10 @@ pub(crate) struct Plan {
     pub(crate) reason: String,
     /// The seconds left the countdown spoke at last.
     announced: u64,
+    /// The seconds left it speaks at; `None`: [`MARKS`].
+    marks: Option<std::sync::Arc<[u32]>>,
+    /// The scheduled task that started it (`[schedule.tasks.<name>]`).
+    pub(crate) task: Option<String>,
 }
 
 impl Plan {
@@ -44,6 +50,8 @@ pub(crate) struct Restarts {
     plan: Mutex<Option<Plan>>,
     /// The exit code once the server stops for a restart; -1 for a plain stop.
     exit_code: AtomicI32,
+    /// The restart hands the players to the new process (`restart.keep-players`).
+    keep_players: AtomicBool,
     /// The local minute of the day (since the Unix epoch) of the last scheduled restart
     /// started, so a cancelled one does not start again.
     last_scheduled: Mutex<Option<i64>>,
@@ -55,6 +63,7 @@ impl Default for Restarts {
             pending: AtomicBool::new(false),
             plan: Mutex::new(None),
             exit_code: AtomicI32::new(-1),
+            keep_players: AtomicBool::new(false),
             last_scheduled: Mutex::new(None),
         }
     }
@@ -77,6 +86,11 @@ impl Restarts {
     /// Whether the server stops for a restart.
     pub(crate) fn restarting(&self) -> bool {
         self.exit_code.load(Ordering::Relaxed) >= 0
+    }
+
+    /// Whether the server stops for a restart that keeps the players connected.
+    pub(crate) fn keeps_players(&self) -> bool {
+        self.restarting() && self.keep_players.load(Ordering::Relaxed)
     }
 }
 
@@ -125,6 +139,18 @@ fn announce(global: &Global, seconds: u64, reason: &str) {
 /// Schedules a restart in `seconds` (replacing one); `false` when a plugin cancelled it
 /// (`SERVER_RESTART_SCHEDULE`). Runs on the server.
 pub(crate) fn schedule(global: &Global, seconds: u64, reason: &str) -> bool {
+    schedule_with(global, seconds, reason, None, None)
+}
+
+/// [`schedule`] with the seconds left it speaks at (`None`: the default ones) and the
+/// scheduled task that starts it.
+pub(crate) fn schedule_with(
+    global: &Global,
+    seconds: u64,
+    reason: &str,
+    marks: Option<std::sync::Arc<[u32]>>,
+    task: Option<String>,
+) -> bool {
     if !super::events::restart(global, true, seconds, reason) {
         return false;
     }
@@ -133,6 +159,8 @@ pub(crate) fn schedule(global: &Global, seconds: u64, reason: &str) -> bool {
         at: Instant::now() + Duration::from_secs(seconds),
         reason: reason.to_owned(),
         announced: seconds,
+        marks,
+        task,
     });
     restarts.pending.store(true, Ordering::Relaxed);
     if seconds > 0 {
@@ -180,7 +208,11 @@ pub(crate) fn tick(server: &mut Server, tick: u64) {
         let left = plan.seconds_left();
         if left == 0 {
             stop = true;
-        } else if left < plan.announced && MARKS.contains(&left) {
+        } else if left < plan.announced
+            && plan.marks.as_ref().map_or(MARKS.contains(&left), |marks| {
+                u32::try_from(left).is_ok_and(|left| marks.contains(&left))
+            })
+        {
             plan.announced = left;
             speak = Some((left, plan.reason.clone()));
         }
@@ -189,10 +221,22 @@ pub(crate) fn tick(server: &mut Server, tick: u64) {
         announce(&global, left, &reason);
     }
     if stop {
-        let code = server.config().server.restart.exit_code;
+        let config = &server.config().server.restart;
+        let code = config.exit_code;
         restarts.exit_code.store(i32::from(code), Ordering::Relaxed);
         restarts.pending.store(false, Ordering::Relaxed);
-        log::info!("Restarting the server (exit code {code})");
+        let keep = config.keep_players && soulshale_net::handover::SUPPORTED;
+        restarts.keep_players.store(keep, Ordering::Relaxed);
+        if keep {
+            log::info!("Restarting the server; players stay connected");
+        } else if config.keep_players {
+            log::info!(
+                "Restarting the server (exit code {code}); keeping the players connected needs \
+                 Linux"
+            );
+        } else {
+            log::info!("Restarting the server (exit code {code})");
+        }
         server.stop();
     }
 }

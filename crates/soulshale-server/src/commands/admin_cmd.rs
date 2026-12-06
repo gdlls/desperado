@@ -13,11 +13,11 @@ use soulshale_protocol::text::style;
 use soulshale_protocol::text::{ClickEvent, Component, HoverEvent};
 
 use super::Env;
-use super::soulshale_cmd::{arg, count, err, name, not_running, plain, short, t, value, world_arg};
+use super::soulshale_cmd::{arg, count, err, name, not_running, plain, short, t, value};
 use super::soulshale_debug::{client_short, client_text, ping_value};
 use super::source::CommandSource;
 use crate::global::Global;
-use crate::operator::{maintenance, pregen, restart, vanish};
+use crate::operator::{maintenance, restart, vanish};
 use crate::player_list::Uuid;
 use crate::server::Server;
 use crate::world::WorldId;
@@ -43,21 +43,34 @@ pub(crate) fn run(
         SoulshaleOp::Restart | SoulshaleOp::RestartCancel => {
             restart_cmd(op, parsed, source, global)
         }
-        SoulshaleOp::BackupStatus | SoulshaleOp::BackupNow | SoulshaleOp::BackupList => {
-            backup_cmd(op, page(parsed), source, global)
-        }
+        SoulshaleOp::BackupNow
+        | SoulshaleOp::BackupStatus
+        | SoulshaleOp::BackupList
+        | SoulshaleOp::BackupRestore
+        | SoulshaleOp::BackupRestoreConfirm
+        | SoulshaleOp::BackupRestoreCancel
+        | SoulshaleOp::BackupExport => super::backup_cmd::run(op, parsed, source, global),
         SoulshaleOp::PregenStart
+        | SoulshaleOp::PregenConfirm
         | SoulshaleOp::PregenStatus
         | SoulshaleOp::PregenPause
         | SoulshaleOp::PregenResume
-        | SoulshaleOp::PregenCancel => pregen_cmd(op, parsed, source, global),
+        | SoulshaleOp::PregenCancel => super::pregen_cmd::run(op, parsed, source, global),
+        SoulshaleOp::TrimStart
+        | SoulshaleOp::TrimConfirm
+        | SoulshaleOp::TrimStatus
+        | SoulshaleOp::TrimPause
+        | SoulshaleOp::TrimResume
+        | SoulshaleOp::TrimCancel
+        | SoulshaleOp::TrimUndo
+        | SoulshaleOp::TrimPurge => super::trim_cmd::run(op, parsed, source, global),
         SoulshaleOp::Dump => dump(source, global),
         _ => Err(err("unknown", "Unknown subcommand")),
     }
 }
 
 /// Runs `task` on the global owner with the source.
-fn on_server(
+pub(super) fn on_server(
     global: &Global,
     source: &CommandSource,
     task: impl FnOnce(&mut Server, &CommandSource) + Send + 'static,
@@ -68,12 +81,12 @@ fn on_server(
     Ok(1)
 }
 
-fn reply(source: &CommandSource, line: Component) {
+pub(super) fn reply(source: &CommandSource, line: Component) {
     source.send_system(&source.global, line);
 }
 
 /// Entries per page of `players` and `backup list`.
-const PER_PAGE: usize = 10;
+pub(super) const PER_PAGE: usize = 10;
 
 /// The `page` argument, 1 without one.
 pub(super) fn page(parsed: &Parsed<CommandId>) -> usize {
@@ -85,7 +98,7 @@ pub(super) fn page(parsed: &Parsed<CommandId>) -> usize {
 }
 
 /// A file name in a line (its full path on hover, a click copies it).
-fn file(path: &std::path::Path) -> Component {
+pub(super) fn file(path: &std::path::Path) -> Component {
     let shown = path.display().to_string();
     let file_name = path
         .file_name()
@@ -544,393 +557,11 @@ fn restart_cmd(
     })
 }
 
-fn age_text(at: SystemTime) -> String {
+pub(super) fn age_text(at: SystemTime) -> String {
     let secs = SystemTime::now()
         .duration_since(at)
         .map_or(0, |d| d.as_secs());
     format!("{} ago", restart::duration_text(secs))
-}
-
-/// `soulshale backup [status | now | list [<page>]]`.
-fn backup_cmd(
-    op: SoulshaleOp,
-    page: usize,
-    source: &CommandSource,
-    global: &Global,
-) -> Result<i32, CommandError> {
-    match op {
-        SoulshaleOp::BackupNow => on_server(global, source, |server, source| {
-            let waiter = source.clone();
-            server
-                .global()
-                .operator
-                .backups
-                .wait(Box::new(move |result| backup_result(&waiter, result)));
-            let line = if server.backup_running() {
-                style::text(t(
-                    "backup.running",
-                    "A backup is running; you are told when it is written",
-                    vec![],
-                ))
-            } else if server.start_backup() {
-                style::success(t(
-                    "backup.started",
-                    "Backup started; you are told when it is written",
-                    vec![],
-                ))
-            } else {
-                style::error(t(
-                    "backup.prevented",
-                    "A plugin prevented the backup",
-                    vec![],
-                ))
-            };
-            reply(source, line);
-        }),
-        SoulshaleOp::BackupList => on_server(global, source, move |server, source| {
-            let rules = &server.config().server.backup;
-            let dir = server.global().operator.dir().join(&rules.directory);
-            let name = server.config().properties.level_name.clone();
-            let source = source.clone();
-            // Reading the folder may take a moment on slow disks.
-            let spawned = std::thread::Builder::new()
-                .name("Backup list".to_owned())
-                .spawn(move || backup_list(&source, &dir, &name, page));
-            if let Err(e) = spawned {
-                log::error!("Cannot list the backups: {e}");
-            }
-        }),
-        _ => on_server(global, source, |server, source| {
-            let (running, last) = server.global().operator.backups.status();
-            let interval = server.config().server.backup.interval.get();
-            reply(source, style::header(t("backup", "Backups", vec![])));
-            if let Some(since) = running {
-                reply(
-                    source,
-                    style::field(
-                        t("backup.since", "Running since", vec![]),
-                        style::value(age_text(since)),
-                    ),
-                );
-            }
-            if let Some(last) = last {
-                let text = match &last.archive {
-                    Ok(path) => file(path).append(style::text(Component::text(format!(
-                        " ({}, {:.1} s)",
-                        age_text(last.at),
-                        last.took.as_secs_f64()
-                    )))),
-                    Err(e) => style::hover(
-                        style::error(Component::text("failed")),
-                        Component::text(e.clone()),
-                    )
-                    .append(style::text(Component::text(format!(
-                        " ({})",
-                        age_text(last.at)
-                    )))),
-                };
-                reply(source, style::field(t("backup.last", "Last", vec![]), text));
-            }
-            let auto = match (interval, server.next_backup_in()) {
-                (Some(minutes), Some(next)) => style::value(format!(
-                    "every {minutes} min, next in {}",
-                    restart::duration_text(next.as_secs())
-                )),
-                _ => style::hover(
-                    style::warning(Component::text("off")),
-                    Component::text("backup.interval in soulshale.toml"),
-                ),
-            };
-            reply(
-                source,
-                style::field(t("backup.auto", "Automatic", vec![]), auto),
-            );
-            reply(
-                source,
-                style::button(
-                    Component::text("Back up now"),
-                    Component::text("/soulshale backup now"),
-                    ClickEvent::SuggestCommand("/soulshale backup now".to_owned()),
-                )
-                .append(Component::text(" "))
-                .append(style::button(
-                    Component::text("List"),
-                    Component::text("/soulshale backup list"),
-                    ClickEvent::RunCommand("/soulshale backup list".to_owned()),
-                )),
-            );
-        }),
-    }
-}
-
-fn backup_result(source: &CommandSource, result: &crate::operator::BackupResult) {
-    let line = match &result.archive {
-        Ok(path) => style::success(t(
-            "backup.done",
-            "Backup written: %s (%s)",
-            vec![
-                arg(file(path)),
-                plain(format!("{:.1} s", result.took.as_secs_f64())),
-            ],
-        )),
-        Err(e) => style::error(t(
-            "backup.failed",
-            "The backup failed: %s",
-            vec![plain(e.clone())],
-        )),
-    };
-    reply(source, line);
-}
-
-/// The archives of `name` in `dir`, newest first, the page `page`.
-fn backup_list(source: &CommandSource, dir: &std::path::Path, name: &str, page: usize) {
-    let prefix = format!("{name}-");
-    let mut archives: Vec<(String, u64, Option<SystemTime>)> = std::fs::read_dir(dir)
-        .map(|entries| {
-            entries
-                .flatten()
-                .filter_map(|e| {
-                    let file = e.file_name().to_string_lossy().into_owned();
-                    let meta = e.metadata().ok()?;
-                    (file.starts_with(&prefix)
-                        && std::path::Path::new(&file)
-                            .extension()
-                            .is_some_and(|e| e.eq_ignore_ascii_case("zip")))
-                    .then(|| (file, meta.len(), meta.modified().ok()))
-                })
-                .collect()
-        })
-        .unwrap_or_default();
-    archives.sort_by(|a, b| b.0.cmp(&a.0));
-    let total: u64 = archives.iter().map(|a| a.1).sum();
-    let (entries, page, pages) = style::page(&archives, page, PER_PAGE);
-    reply(
-        source,
-        style::hover(
-            style::header_page(
-                t(
-                    "backup.list",
-                    "Backups: %s, %s",
-                    vec![
-                        plain(archives.len().to_string()),
-                        plain(crate::diagnostics::bytes(total)),
-                    ],
-                ),
-                page,
-                pages,
-            ),
-            Component::text(dir.display().to_string()),
-        ),
-    );
-    if archives.is_empty() {
-        reply(
-            source,
-            style::text(t("backup.none", "No backups yet", vec![])),
-        );
-    }
-    for (file_name, size, modified) in entries {
-        let age = modified.map(age_text).unwrap_or_default();
-        // `world-2026-12-04_22-00-00.zip` shows as its time.
-        let stamp = file_name
-            .strip_prefix(&prefix)
-            .and_then(|f| f.strip_suffix(".zip"))
-            .unwrap_or(file_name);
-        let path = dir.join(file_name).display().to_string();
-        reply(
-            source,
-            style::item(
-                style::name(stamp)
-                    .append(style::separator())
-                    .append(style::value(crate::diagnostics::bytes(*size)))
-                    .append(style::separator())
-                    .append(style::colored(age, style::TEXT)),
-            )
-            .hover(HoverEvent::ShowText(Component::text(format!(
-                "{path}\nClick to copy the path"
-            ))))
-            .click(ClickEvent::CopyToClipboard(path)),
-        );
-    }
-    if let Some(pager) = style::pager("/soulshale backup list", page, pages) {
-        reply(source, pager);
-    }
-}
-
-/// `soulshale pregen ...`.
-fn pregen_cmd(
-    op: SoulshaleOp,
-    parsed: &Parsed<CommandId>,
-    source: &CommandSource,
-    global: &Global,
-) -> Result<i32, CommandError> {
-    let world = world_arg(parsed, global)?;
-    let jobs = &global.operator.pregen;
-    let none = || style::text(t("pregen.none", "No pregeneration is running", vec![]));
-    match op {
-        SoulshaleOp::PregenStart => pregen_start(parsed, source, global, world),
-        SoulshaleOp::PregenPause | SoulshaleOp::PregenResume => {
-            let pause = op == SoulshaleOp::PregenPause;
-            let n = jobs.set_paused(world, pause);
-            jobs.save(global.operator.dir());
-            let line = if n == 0 {
-                none()
-            } else if pause {
-                style::success(t(
-                    "pregen.paused",
-                    "Paused %s pregenerations",
-                    vec![value(n.to_string())],
-                ))
-            } else {
-                style::success(t(
-                    "pregen.resumed",
-                    "Resumed %s pregenerations",
-                    vec![value(n.to_string())],
-                ))
-            };
-            reply(source, line);
-            Ok(i32::try_from(n).unwrap_or(i32::MAX))
-        }
-        SoulshaleOp::PregenCancel => {
-            let n = jobs.cancel(world);
-            let line = if n == 0 {
-                none()
-            } else {
-                style::success(t(
-                    "pregen.cancelling",
-                    "Cancelling %s pregenerations",
-                    vec![value(n.to_string())],
-                ))
-            };
-            reply(source, line);
-            Ok(i32::try_from(n).unwrap_or(i32::MAX))
-        }
-        _ => {
-            let list = jobs.list();
-            reply(source, style::header(t("pregen", "Pregeneration", vec![])));
-            if list.is_empty() {
-                reply(source, none());
-            }
-            for job in &list {
-                reply(source, pregen_line(job));
-            }
-            Ok(i32::try_from(list.len()).unwrap_or(i32::MAX))
-        }
-    }
-}
-
-/// A running pregeneration: world, percent and chunks; rate and time left on hover.
-fn pregen_line(job: &pregen::Job) -> Component {
-    use std::sync::atomic::Ordering;
-    let done = job.done.load(Ordering::Relaxed).min(job.total);
-    let permille = done.saturating_mul(1000) / job.total.max(1);
-    let mut line = style::item(
-        style::name(short(&job.dimension))
-            .append(style::colored(": ", style::TEXT))
-            .append(style::value(format!(
-                "{}.{}%",
-                permille / 10,
-                permille % 10
-            )))
-            .append(style::colored(
-                format!(
-                    " ({}/{} chunks)",
-                    style::number(done),
-                    style::number(job.total)
-                ),
-                style::TEXT,
-            )),
-    );
-    if job.paused.load(Ordering::Relaxed) {
-        line = line.append(style::colored(" paused", style::WARNING));
-    }
-    style::hover(line, Component::text(pregen::progress_text(job)))
-}
-
-/// `soulshale pregen <world> (<radius> | border) [<center>]`: radius in blocks around the
-/// center (the source's position, or the given column); `border` covers the world border.
-fn pregen_start(
-    parsed: &Parsed<CommandId>,
-    source: &CommandSource,
-    global: &Global,
-    world: Option<WorldId>,
-) -> Result<i32, CommandError> {
-    let world = world.ok_or_else(|| err("pregen.world", "Name a world"))?;
-    let center = match parsed.args.coordinates("center") {
-        Some(c) => {
-            let pos = super::exec::resolve_position(source, c);
-            Some((
-                soulshale_base::math::floor(pos.x),
-                soulshale_base::math::floor(pos.z),
-            ))
-        }
-        None if parsed.args.int("radius").is_some() => Some((
-            soulshale_base::math::floor(source.pos.x),
-            soulshale_base::math::floor(source.pos.z),
-        )),
-        None => None,
-    };
-    let radius = parsed.args.int("radius").copied();
-    let source = source.clone();
-    global.run_in_world(world, move |w| {
-        // The border's square, or the radius in blocks; both to whole chunks.
-        let border = &w.level().border;
-        let (center, blocks) = match radius {
-            Some(r) => (center.unwrap_or((0, 0)), f64::from(r)),
-            None => (
-                center.unwrap_or((
-                    soulshale_base::math::floor(border.center_x()),
-                    soulshale_base::math::floor(border.center_z()),
-                )),
-                border.size() / 2.0,
-            ),
-        };
-        #[allow(
-            clippy::cast_possible_truncation,
-            reason = "clamped to the largest radius first"
-        )]
-        let radius = (blocks / 16.0)
-            .ceil()
-            .clamp(1.0, f64::from(pregen::MAX_RADIUS)) as i32;
-        let spec = pregen::Spec {
-            world,
-            center: (center.0 >> 4, center.1 >> 4),
-            radius,
-            resume: (0, 0),
-            paused: false,
-        };
-        let global = Arc::clone(&source.global);
-        let Some(handle) = global.handle.get() else {
-            return;
-        };
-        handle.run_global(move |server| {
-            let line = match pregen::start(server, spec, Some(source.clone())) {
-                Ok(job) => style::hover(
-                    style::success(t(
-                        "pregen.started",
-                        "Pregenerating %s chunks of %s",
-                        vec![count(job.total), name(short(&job.dimension))],
-                    )),
-                    Component::text(format!(
-                        "Radius {} chunks around chunk {} {}\n/soulshale pregen status shows \
-                         the progress",
-                        job.radius, job.center.0, job.center.1
-                    )),
-                ),
-                Err(pregen::StartError::Running) => style::error(t(
-                    "pregen.running",
-                    "This world is being pregenerated already",
-                    vec![],
-                )),
-                Err(pregen::StartError::Cancelled) => style::error(t(
-                    "pregen.prevented",
-                    "A plugin prevented the pregeneration",
-                    vec![],
-                )),
-            };
-            reply(&source, line);
-        });
-    });
-    Ok(1)
 }
 
 /// `soulshale dump`: a zip for bug reports in `dumps/`.

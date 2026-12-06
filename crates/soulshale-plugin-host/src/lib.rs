@@ -33,8 +33,11 @@ mod restart;
 mod scheduler;
 mod serial_lock;
 mod server;
+mod timing;
 mod v1;
 pub mod v2;
+
+pub use timing::PluginTime;
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -44,9 +47,11 @@ use std::sync::{Arc, Mutex, OnceLock, PoisonError, RwLock, Weak};
 use soulshale_abi::{self as abi, Status, status};
 
 pub use commands::{Arg, ArgValue, SUGGEST_PREFIX, Sender};
-pub use events::{GameEvent, InteractTarget, LoginOutcome, NewText, PlayerDeath, TextDecision};
+pub use events::{
+    GameEvent, InteractTarget, LoginOutcome, NewText, PlaceFacts, PlayerDeath, TextDecision,
+};
 pub use generator::PluginPopulator;
-pub use generator::{NamedGenerator, PluginGeneratorProvider};
+pub use generator::{GeneratorFailure, NamedGenerator, PluginGeneratorProvider};
 pub use goals::PluginGoal;
 pub use loader::{Manifest, Threading};
 pub use restart::{MANAGER_SERVICE, ManagerRequest, ManagerTable, RestartDone, manager_op};
@@ -73,7 +78,7 @@ impl<'a> Text<'a> {
 }
 
 /// A new extra world (`world_create`, Bukkit's `WorldCreator`).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct WorldCreator<'a> {
     /// Name and folder.
     pub name: &'a str,
@@ -85,6 +90,10 @@ pub struct WorldCreator<'a> {
     pub seed: Option<i64>,
     /// Whether structures are generated.
     pub structures: bool,
+    /// The dimension type key of a new world (a data pack's); empty for the environment's.
+    pub dimension_type: &'a str,
+    /// The spawn of a new world instead of the search (position, yaw).
+    pub spawn: Option<([f64; 3], f32)>,
 }
 
 /// Where an entity is.
@@ -210,7 +219,8 @@ pub struct PluginEntry {
     pub website: String,
     /// Whether it is enabled.
     pub enabled: bool,
-    /// Why it is disabled when the server knows (a failed load, a crash); else empty.
+    /// Why it is disabled when the server knows (a failed load, a crash), or, while it is
+    /// enabled, what of it failed (its world generator); else empty.
     pub reason: String,
 }
 
@@ -270,6 +280,8 @@ pub(crate) struct Plugin {
     pub(crate) config: Mutex<Option<toml::Table>>,
     /// Refused calls already logged: (why, event kind or `u32::MAX`).
     refused: Mutex<std::collections::HashSet<(crash::Refused, u32)>>,
+    /// The time of its calls while the server measures.
+    timing: timing::Timing,
 }
 
 // SAFETY: `info` points to static data and functions of the plugin's library, which is never
@@ -314,11 +326,26 @@ impl Plugin {
 
     /// [`Plugin::call`] of an event handler of `kind`; it may nest into a call of the plugin
     /// running on this thread when subscribed with [`abi::subscribe_flag::NESTED`].
-    pub(crate) fn call_event(&self, kind: u32, nested: bool, f: impl FnOnce() -> Status) -> Status {
+    pub(crate) fn call_event(
+        &self,
+        kind: u32,
+        nested: bool,
+        locked: bool,
+        f: impl FnOnce() -> Status,
+    ) -> Status {
         if !self.enabled.load(Ordering::Acquire) {
             return status::DISABLED;
         }
-        self.enter("an event handler", Some((kind, nested)), true, f)
+        self.enter("an event handler", Some((kind, nested)), locked, f)
+    }
+
+    /// [`Plugin::call`] of a pure query (the permission provider's check): it may nest into a
+    /// call of the plugin running on this thread.
+    pub(crate) fn call_query(&self, what: &str, f: impl FnOnce() -> Status) -> Status {
+        if !self.enabled.load(Ordering::Acquire) {
+            return status::DISABLED;
+        }
+        self.enter(what, Some((u32::MAX, true)), true, f)
     }
 
     /// [`Plugin::call`] of one of its commands: it may nest into a call of the plugin running on
@@ -353,7 +380,11 @@ impl Plugin {
             Some(None) => return self.refuse(crash::Refused::Deadlock, what, event),
             lock => lock,
         };
-        let result = f();
+        let result = if self.timing.is_on() {
+            self.timing.time(f)
+        } else {
+            f()
+        };
         if result == status::PANICKED && self.enabled.swap(false, Ordering::AcqRel) {
             log::error!(
                 "Plugin {} panicked in {what} and is disabled; the server keeps running",
@@ -451,6 +482,8 @@ pub(crate) struct Inner {
     pub(crate) generator: Mutex<Option<(u32, abi::ChunkGeneratorProvider)>>,
     /// Named generators (`register_generator`): name, plugin, provider.
     pub(crate) named_generators: Mutex<Vec<(String, u32, abi::ChunkGeneratorProvider)>>,
+    /// Generators that failed while their worlds are loaded (#714).
+    pub(crate) generator_failures: Mutex<Vec<generator::GeneratorFailure>>,
     /// Chunk populators in registration order.
     pub(crate) populators: Mutex<Vec<(u32, abi::ChunkPopulatorProvider)>>,
     pub(crate) tasks: scheduler::Tasks,
@@ -568,6 +601,7 @@ impl PluginHost {
             channels: RwLock::new(Vec::new()),
             generator: Mutex::new(None),
             named_generators: Mutex::new(Vec::new()),
+            generator_failures: Mutex::new(Vec::new()),
             populators: Mutex::new(Vec::new()),
             tasks: scheduler::Tasks::default(),
             server: OnceLock::new(),
@@ -628,21 +662,21 @@ impl PluginHost {
                 Some(crash::Crashed::Skip {
                     persistent: true, ..
                 }) => {
-                    log::warn!(
+                    log::error!(
                         "Skipping plugin {id}: it crashed the server at the last run \
                          (plugins.skip-crashed = true). It is skipped until its library changes \
-                         or {} is deleted",
+                         or {} is deleted. {WITHOUT}",
                         file.display()
                     );
                     host.failed(&package, "crashed the server");
                     continue;
                 }
                 Some(crash::Crashed::Skip { .. }) => {
-                    log::warn!(
+                    log::error!(
                         "Skipping plugin {id} for this start: it crashed the server at the last \
                          two runs in a row. The server runs without it now; it loads again at \
                          the next start or when its library changes. Update or remove it if it \
-                         keeps crashing"
+                         keeps crashing. {WITHOUT}"
                     );
                     host.failed(&package, "crashed the server");
                     continue;
@@ -654,15 +688,9 @@ impl PluginHost {
                 ),
                 None => {}
             }
-            if let Some(pin) = pins.get(id.as_str())
-                && !pin.eq_ignore_ascii_case(&package.sha256)
-            {
-                log::error!(
-                    "Skipping plugin {id}: its SHA-256 {} does not match the pin {pin} \
-                     (plugins.pins)",
-                    package.sha256
-                );
-                host.failed(&package, "its SHA-256 does not match plugins.pins");
+            if let Some(refused) = pin_refusal(&pins, &id, &package.sha256) {
+                log::error!("Skipping plugin {id}: {refused}");
+                host.failed(&package, &refused);
                 continue;
             }
             if let Err(e) = host.load_package(&package) {
@@ -756,6 +784,7 @@ impl PluginHost {
                 serialized: (manifest.threading == Threading::Serialized).then(SerialLock::default),
                 enabled: AtomicBool::new(true),
                 refused: Mutex::default(),
+                timing: timing::Timing::default(),
                 config: Mutex::new(None),
             }));
             local
@@ -796,8 +825,21 @@ impl PluginHost {
 
     /// Every plugin for `/plugins`, `/version` and Query: the native plugins in load order
     /// (disabled ones too), then the plugins they host, as reported. A hosted plugin counts as
-    /// disabled while its host is.
+    /// disabled while its host is. A plugin whose world generator failed carries the reason.
     pub fn list(&self) -> Vec<PluginEntry> {
+        let mut list = self.entries();
+        for failure in self.generator_failures() {
+            if let Some(entry) = list
+                .iter_mut()
+                .find(|e| e.name == failure.plugin && e.reason.is_empty())
+            {
+                entry.reason = failure.reason();
+            }
+        }
+        list
+    }
+
+    fn entries(&self) -> Vec<PluginEntry> {
         let plugins = self
             .inner
             .plugins
@@ -928,13 +970,10 @@ impl PluginHost {
             .into_iter()
             .find(|p| p.manifest.id == id)
             .ok_or_else(|| format!("the package of {id} is gone"))?;
-        if let Some(pin) = parse_pins(&self.inner.settings.pins).get(id)
-            && !pin.eq_ignore_ascii_case(&package.sha256)
+        if let Some(refused) =
+            pin_refusal(&parse_pins(&self.inner.settings.pins), id, &package.sha256)
         {
-            return Err(format!(
-                "its SHA-256 {} does not match the pin {pin} (plugins.pins)",
-                package.sha256
-            ));
+            return Err(refused);
         }
         let bytes = std::fs::read(&package.library)
             .map_err(|e| format!("{}: {e}", package.library.display()))?;
@@ -944,8 +983,7 @@ impl PluginHost {
                 package.library.display()
             ));
         }
-        let copies = self.inner.dir.join(".dev");
-        std::fs::create_dir_all(&copies).map_err(|e| e.to_string())?;
+        let copies = loader::private_dir(&self.inner.dir, ".dev")?;
         let n = self.inner.dev_copies.fetch_add(1, Ordering::Relaxed);
         let copy = copies.join(format!(
             "{id}-{}-{n}-{}",
@@ -987,6 +1025,7 @@ impl PluginHost {
                 .then(SerialLock::default),
             enabled: AtomicBool::new(true),
             refused: Mutex::default(),
+            timing: timing::Timing::default(),
             config: Mutex::new(None),
         });
         if let Some(slot) = self
@@ -1060,6 +1099,14 @@ impl PluginHost {
         self.inner.tasks.run_global(&self.inner, tick, worlds);
     }
 
+    /// How many tasks due at once the calling thread has put on world queues so far: a value
+    /// that changed while a player's packet was handled means a plugin deferred a change to
+    /// the end of the packets, so the player's next packets wait for it (as on Paper, where
+    /// the change was made at once).
+    pub fn same_tick_world_tasks(&self) -> u64 {
+        scheduler::same_tick_world_tasks()
+    }
+
     /// Runs the tasks due on a world (call once per world tick, with the world borrowed).
     pub fn run_world_tasks(&self, world: &mut dyn crate::v2::World, tick: u64) {
         self.inner.tasks.run_world(&self.inner, world, tick);
@@ -1127,8 +1174,30 @@ impl Inner {
     }
 }
 
+/// The warning when a start goes without a crashed plugin.
+const WITHOUT: &str = "WARNING: what it provides is off while players can join: with the \
+                       Bukkit layer every Paper/Spigot plugin, including protection, permission \
+                       and login plugins. Stop the server if it must not run without them";
+
 fn canonical(path: &Path) -> PathBuf {
     std::fs::canonicalize(path).unwrap_or_else(|_| path.to_owned())
+}
+
+/// Why `plugins.pins` refuses package `id` with the library hash `sha256`: once pins are set,
+/// only listed packages with their pinned hash load.
+fn pin_refusal(pins: &HashMap<&str, &str>, id: &str, sha256: &str) -> Option<String> {
+    if pins.is_empty() {
+        return None;
+    }
+    match pins.get(id) {
+        Some(pin) if pin.eq_ignore_ascii_case(sha256) => None,
+        Some(pin) => Some(format!(
+            "its SHA-256 {sha256} does not match the pin {pin} (plugins.pins)"
+        )),
+        None => Some(format!(
+            "it is not listed in plugins.pins (SHA-256 {sha256}); only pinned plugins load"
+        )),
+    }
 }
 
 fn parse_pins(pins: &str) -> HashMap<&str, &str> {

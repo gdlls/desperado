@@ -1,13 +1,14 @@
 name: CI
 
-# Changes to Markdown files alone start no run; docs/configuration.md is generated from the
-# configuration schema and checked, so it still counts.
+# Changes to Markdown files or published benchmark results alone start no run (nothing checks
+# them); docs/configuration.md is generated from the configuration schema and checked, so it
+# still counts.
 on:
   push:
     branches: [dev, main]
-    paths: ['**', '!**.md', 'docs/configuration.md']
+    paths: ['**', '!**.md', '!benchmarks/**', 'docs/configuration.md']
   pull_request:
-    paths: ['**', '!**.md', 'docs/configuration.md']
+    paths: ['**', '!**.md', '!benchmarks/**', 'docs/configuration.md']
   workflow_dispatch:
 
 permissions:
@@ -360,6 +361,42 @@ jobs:
         with:
           name: junit-worldgen-${{ matrix.part }}
           path: target/nextest/ci/junit.xml
+
+  # The size of the server binary (#677): `cargo xtask size` builds it with the release-fast
+  # profile (the release profile without fat LTO, which takes too long for every run) and fails
+  # when it is more than 5 % above its entry in size-baseline.toml.
+  size:
+    name: Binary size
+    runs-on: ubuntu-latest
+    env:
+      SCCACHE_GHA_ENABLED: "true"
+      RUSTC_WRAPPER: sccache
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+      # The pinned toolchain (rust-toolchain.toml) from the cache: faster than rustup's download.
+      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: |
+            ~/.rustup/toolchains/1.*
+            ~/.rustup/update-hashes/1.*
+          key: rustup-${{ runner.os }}-${{ hashFiles('rust-toolchain.toml') }}
+      - run: rustup toolchain install --profile minimal
+      # The Vanilla data the build extracts from Mojang's server jars (#213), restored as in the
+      # other jobs (the codegen job saves it).
+      - uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: ~/.cache/soulshale/vanilla-data
+          key: vanilla-data-v2-${{ hashFiles('data/**/version.toml', 'tools/extractor/src/**/*.java', 'crates/soulshale-datagen/src/**') }}
+          restore-keys: vanilla-data-v2-
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/dev' || github.event_name == 'workflow_dispatch' }}
+      # The workspace crates through sccache (GitHub cache): crates a change does not touch come
+      # from the cache instead of being optimised again.
+      - uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
+        with:
+          version: v0.19.0
+      - run: cargo xtask size
 
   deny:
     name: Dependencies (cargo-deny)

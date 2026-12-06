@@ -13,6 +13,12 @@ are in the [configuration reference](configuration.md).
 `level.dat`, player data (`players/`) and the saved data in `data/` are Vanilla files in both
 formats. A world keeps the format it was found in until it is converted.
 
+Vanilla, Paper and Spigot cannot read the own format: an own-format world copied into them is
+generated anew. Use `soulshale export` (below) first. As a reminder, Soulshale keeps a short
+note, `<level>/README-SOULSHALE.txt`, in every own-format world (rewritten at startup only when
+its text changed) and removes it when the world is in the Anvil format. The other servers
+ignore it.
+
 The own format keeps Anvil's 32 × 32 chunk grid per file, so conversion is 1:1 per file. Its
 records are zstd-compressed (`storage.compression-level`), and every record carries a
 checksum that is checked on every read. Each file has two copies of its index: a save writes
@@ -26,6 +32,7 @@ the file as of its last completed save.
 | `soulshale convert [--to soulshale\|anvil]` | Converts a stopped world into the given format (default: `storage.world-format`). |
 | `storage.convert-world = true` | The same at startup, before the world loads. |
 | `soulshale export <folder> [--to anvil\|soulshale]` | Writes a copy of the world in the other format into `<folder>`: by default a Vanilla (Anvil) copy of an own-format world, with `--to soulshale` an own-format copy of an Anvil world. Every file is copied, every record verified; the world itself stays unchanged. |
+| `soulshale trim [--confirm]` | Removes chunks players only passed through from a stopped world ([Trimming barely visited chunks](#trimming-barely-visited-chunks)). |
 | `soulshale upgrade-world` | Rewrites every chunk of an own-format world that an older Minecraft version wrote (otherwise chunks are upgraded when they are saved). |
 
 A conversion never risks the original: the new files are written next to the old ones, read
@@ -172,10 +179,197 @@ generator = "bukkit:VoidGen"           # a Bukkit plugin's getDefaultWorldGenera
   record goes to `<dimension>/unreadable/` before the chunk is generated again, a damaged
   own-format region file is kept as `<file>.damaged-<time>`, and a damaged `level.dat`, player,
   statistics, advancements or saved data file as `<file>.corrupted-<hash>`.
+- **Oversized records:** a chunk, entity or player record above 100 MiB uncompressed is not
+  written (it could not be read back); the last saved version stays on disk, the chunk stays in
+  memory and the server logs an error at every attempt.
+- **Symbolic links** inside a world folder are refused at start, like in Vanilla: saves would
+  write through them to places outside the world. The world folder itself may be a link.
+
+## Pregenerating chunks
+
+Generating terrain is the most expensive work of a server: a world whose area is generated
+ahead of time loads it from disk when players explore, which is much faster.
+`/soulshale pregen start` generates every chunk of a square or circle around a center (or the
+whole world border), and `/soulshale pregen confirm` starts it after showing how many chunks it
+covers and how much disk space they take (see [Commands](commands.md)):
+
+```text
+/soulshale pregen start minecraft:overworld spawn radius 5000 shape circle
+/soulshale pregen confirm
+/soulshale pregen status
+```
+
+- The chunks are generated exactly as when players walk there (the same generator, structures,
+  light), saved and unloaded again, so memory use stays flat however large the area is.
+- Chunks that exist are skipped from the region index without loading them; a stopped
+  pregeneration (`pause`, `cancel`, a restart) costs nothing to start again. In Anvil worlds
+  every stored chunk counts as generated, since their index keeps no generation status.
+- It uses the spare capacity of the server at full speed and admits no new chunks while ticks
+  get slow, so players online do not lag. Its progress survives restarts.
+- Every generated chunk takes disk space: about 5 KiB in the overworld in the default format,
+  about twice that in Anvil. A circle with a radius of 5000 blocks is about 300,000 chunks,
+  1.5 GiB (3 GiB in Anvil).
+- `pregen.idle` (off by default) pregenerates a circle of `pregen.idle-radius` blocks (3000)
+  around the overworld spawn while nobody is online and pauses as soon as someone joins. Once
+  done (or cancelled) it does not run again until the radius changes; turning it off stops it.
+- Plugins that pregenerate (Chunky through the Paper layer, native plugins through the plugin
+  API) keep working as before.
+
+## Forks: test copies of a world
+
+`/soulshale fork <world> [<name>]` copies a running world into a separate world to try builds,
+redstone or plugins without risk, and `/soulshale fork delete <name>` removes it again (see
+[Commands](commands.md)):
+
+```text
+/soulshale fork minecraft:overworld redstone-test
+/soulshale fork tp redstone-test
+/soulshale fork reset redstone-test
+/soulshale fork delete redstone-test
+```
+
+- The source is saved in its normal save round, so the server does not stall, and then copied
+  on a background thread; players can keep playing in it. Region files are copied while no
+  chunk is written into them, so every chunk in the fork is complete. On file systems with
+  copy-on-write (Btrfs, XFS, ZFS) the copy shares the data blocks with the source: it is
+  nearly instant and takes no extra space until either world changes. Elsewhere the files are
+  copied in full.
+- Nothing is written into the source world. The fork is an extra world in its own folder
+  `<name>/` next to the default world, with the source's seed, generator and spawn, so chunks
+  generated in the fork match the source. One dimension is copied per fork (the overworld,
+  the nether, the end or an extra world).
+- The fork is marked by the file `soulshale-fork.json` in its folder. Only folders with it can
+  be reset or deleted with the command; the default world and the worlds of `[extra-worlds]`
+  never can. Forks load again at the next start.
+- **Players and inventories:** players keep their inventory, experience and advancements in a
+  fork (they are the same players), but the world is a separate copy: blocks, chests and
+  entities changed there stay there. Items taken out of a fork's chests come back with the
+  player. With `creative` (`/soulshale fork <world> <name> creative`) visitors play in creative
+  mode inside the fork; the game mode they had before comes back when they arrive in or join
+  any other world (kept in `soulshale-forks.json` across restarts).
+- Backups leave forks out (`backup.skip-forks = true`).
+
+## Trimming barely visited chunks
+
+Players who explore leave behind many chunks they only flew or rode past. `/soulshale trim`
+removes such chunks to save disk space; when someone comes back, they are generated again
+from the world seed, the same as before. A chunk is only removed when its stored data shows
+nothing of players:
+
+- players spent at most `trim.max-inhabited-seconds` (10 seconds) near it (Vanilla's
+  `InhabitedTime`, counted while a player is within 128 blocks): flying past with elytra stays
+  below that, while walking, riding, building or mining near a chunk take longer;
+- no block entity players made or used: signs, banners, player heads, beacons, shulker boxes,
+  containers with items that did not come from a loot table, named or locked blocks, vaults
+  and trial spawners that know players;
+- no entity of players: dropped items, item frames, armour stands, paintings, boats,
+  minecarts (except untouched mineshaft carts), projectiles, displays, and no mob that is
+  named, tamed, leashed, saddled, persistent, from a bucket, built by players or a villager
+  that traded;
+- no data of plugins or mods, and every record of it is readable;
+- the block log ([block log](commands.md#block-log)) recorded no change in it;
+- it is not within `trim.protect-radius` chunks (4) of a place of players: their respawn points
+  (beds, respawn anchors), last positions and death locations, lit nether portals and
+  lodestones; not within `trim.spawn-radius` chunks (16) of the world spawn (in the End of
+  0 0); not loaded and no player within the view distance.
+
+Pregenerated chunks nobody visited are removed as well. Worlds of plugin generators are not trimmed: they may not generate removed chunks the same way
+again.
+
+```text
+/soulshale trim start minecraft:overworld
+/soulshale trim confirm
+/soulshale trim status
+/soulshale trim undo
+```
+
+- `start` only looks: it shows the chunks to remove, their area and the disk space freed, how
+  many chunks stay and why, and the regions with the most chunks to remove (a click teleports
+  there). `inhabited <seconds>` uses another limit for this trim. Nothing changes before
+  `confirm` (within 30 minutes).
+- The trim works region by region in the background and waits while ticks get slow. For each
+  region it reads the chunks again, judges them again, writes them into the undo store
+  (`trim/` in the server folder) and syncs it, and only then removes them, where the world did
+  not save them meanwhile; then the region files are rewritten without the removed chunks, into
+  a new file that replaces the old one only when it is complete, so a crash leaves the old or
+  the new file. Its progress survives restarts.
+- `trim undo` puts the chunks of the newest trim back where no chunk was generated meanwhile.
+  The undo store is kept for `trim.keep-days` days (14) or until `trim purge`.
+- The trim refuses to start when the disk has too little free space for the undo store. Before
+  the first trim of a world a named backup `pre-trim` is made when backups are set up
+  (`backup.interval`, `trim.backup-first`).
+- The world must stay in its format between a trim and its undo.
+
+From the command line, while the server is stopped:
+
+```sh
+soulshale trim                      # shows what a trim would remove
+soulshale trim --confirm            # trims (and finishes an interrupted trim first)
+soulshale trim undo --world minecraft:overworld
+soulshale trim purge
+```
 
 ## Backups
 
-`backup.interval` (minutes, off by default) makes zip archives of the world in
-`backup.directory` while the server runs: the server saves, then a background thread copies the
-files, so ticks never wait. Region files are copied while no chunk is written into them, so
-every chunk in an archive is complete. `backup.keep` limits the number of archives.
+`backup.interval` (minutes, off by default) makes backups of the world in `backup.directory`
+while the server runs: the server saves, then a background thread reads the files, so ticks
+never wait. Region files are read while no chunk is written into them, so every chunk in a
+backup is complete. `/soulshale backup [<name>]` makes one at once; a backup with a name is
+never deleted by `backup.keep`, which limits the number of the others (the oldest go first).
+
+**Formats** (`backup.format`):
+
+- `"incremental"` (default): each backup is a small manifest `<level>-<date>_<time>[-<name>].manifest`
+  listing every file with the SHA-256 of its content; the contents lie once in
+  `backup.directory/objects/`, compressed with zstd (`backup.compression-level`). A file that
+  did not change since the previous backup is neither read nor stored again, so a backup of a
+  large world whose players changed a few regions takes seconds and adds only those regions.
+  Every backup is still a complete snapshot: deleting older ones never affects newer ones, and
+  rotation deletes only objects no remaining backup needs. This is the default because it
+  saves most of the space and time while each backup stays restorable on its own.
+- `"zip"`: one self-contained zip archive `<level>-<date>_<time>[-<name>].zip` per backup with
+  every file, readable by any zip tool.
+
+`/soulshale backup list` shows each backup with the size of the world it holds; its hover shows
+what it added to the folder, and the header the size of the whole folder.
+
+**Restoring.** A running world is never overwritten. `/soulshale backup restore <backup>`
+(`latest`, a time stamp such as `2026-12-05_15-00-00`, or a backup's name) shows the folders it
+replaces and asks for a confirmation; once confirmed, the restore is applied at the next start
+(`restore-pending.txt` in the server folder), after the world is locked and before it is read:
+the folders are backed up first as the named backup `before-restore`, then emptied and filled
+from the backup. `/soulshale backup restore cancel` drops a scheduled restore. From the command
+line, with the server stopped:
+
+```sh
+soulshale backup list
+soulshale backup restore latest                # in place; the worlds are kept as before-restore
+soulshale backup restore 2026-12-05_15-00-00 --to /srv/copy   # into a new folder
+soulshale backup export latest --to world.zip  # an incremental backup as one zip archive
+```
+
+Restoring an incremental backup checks every file against its hash. `/soulshale backup export
+<backup>` writes the zip archive into `backup.directory/exports/` while the server runs.
+
+**Remote copies** (`backup.remote`): with an `endpoint`, each backup is uploaded in the
+background to an S3-compatible bucket (AWS S3, MinIO, Backblaze B2, Cloudflare R2), objects
+first so that a backup on the remote is always complete; what the rotation deletes locally is
+deleted there too (enable versioning or object lock on the bucket to keep deleted backups).
+Failed requests are retried with growing pauses; what is still missing is uploaded after the
+next backup, and `remote-state.txt` in the backup folder records what is there. Files above
+64 MiB go up in parts. The next backup waits until an upload is done (it is skipped meanwhile),
+and stopping the server ends an upload after its current request.
+
+```toml
+[backup.remote]
+endpoint = "https://s3.eu-central-1.amazonaws.com"   # R2: https://<account>.r2.cloudflarestorage.com
+bucket = "my-backups"
+prefix = "survival/"
+region = "eu-central-1"                              # R2: auto
+path-style = true                                    # MinIO needs it
+```
+
+The keys come from `access-key` and `secret-key`, from the environment variables
+`SOULSHALE_BACKUP__REMOTE__ACCESS_KEY` and `SOULSHALE_BACKUP__REMOTE__SECRET_KEY`, or, when both are
+empty, from `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY`. They are never logged or shown.
+`/soulshale backup status` shows the remote and the last upload.

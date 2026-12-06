@@ -31,6 +31,9 @@ decl! {
             /// Since 2.2. Collides in some state (Vanilla's `hasCollision`: a block without
             /// `noCollision`), read from the states' collision shapes.
             COLLISION = 1024,
+            /// Since 2.4. Using it can do something: its class (or the class it extends)
+            /// declares `useWithoutItem` or `useItemOn` (Bukkit's `Material.isInteractable`).
+            INTERACTABLE = 2048,
         }
         /// Flags of [`ItemTypeInfo`].
         pub mod item_type_flag: u32 {
@@ -208,7 +211,7 @@ output_by_pointer!(
 
 interface! {
     /// Configuration, rules, registries, tags, keys and data packs.
-    pub interface Data = "soulshale.data" (2, 3), export soulshale_data {
+    pub interface Data = "soulshale.data" (2, 5), export soulshale_data {
         /// Loads `config.toml` from the data folder; writes `defaults` there first when the
         /// file does not exist. Keys are read with the `config_*` functions.
         fn config_load(plugin: PluginId, defaults: Str) [host];
@@ -239,7 +242,14 @@ interface! {
         /// the data packs, in protocol id order; [`status::NOT_FOUND`] for an unknown registry.
         fn registry_entries(plugin: PluginId, registry: Str) -> Each<Str> [global];
         /// The data of an entry of a data-driven registry as loaded from the data packs, as
-        /// JSON; [`status::NOT_FOUND`] for an unknown registry or entry.
+        /// JSON; [`status::NOT_FOUND`] for an unknown registry or entry. Since 2.5 also the
+        /// static facts of entries of three built-in registries: `minecraft:game_rule`
+        /// (`{"type": "bool" | "int", "default", "min", "max"}`, the bounds for numbers),
+        /// `minecraft:mob_effect` (`{"category": "beneficial" | "harmful" | "neutral",
+        /// "color", "instantaneous", "attribute_modifiers": [{"attribute", "id", "amount",
+        /// "operation": "add_value" | "add_multiplied_base" | "add_multiplied_total"}]}`, the
+        /// amounts for amplifier 0) and `minecraft:game_event` (`{"notification_radius",
+        /// "vibration_frequency"}`, 0 for events without one).
         fn registry_entry(plugin: PluginId, registry: Str, entry: Str) -> Str [global];
         /// The tag names of a registry loaded from the data packs.
         fn registry_tags(plugin: PluginId, registry: Str) -> Each<Str> [global];

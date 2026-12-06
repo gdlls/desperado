@@ -273,6 +273,8 @@ pub struct Actor {
     pub luck: f32,
     /// `isDeadOrDying`: health 0 (on the death screen).
     pub dead: bool,
+    /// The player is vanished (`/soulshale vanish`): it opens containers silently.
+    pub vanished: bool,
 }
 
 /// The mining attributes [`destroy_progress`] reads, in the order of [`OwnMining`].
@@ -405,9 +407,20 @@ pub struct PlayContext<'a> {
     pub advancements: Option<&'a mut crate::advancements::PlayerAdvancements>,
     /// The player's item cooldowns (`None` in tests).
     pub cooldowns: Option<&'a mut crate::player::cooldowns::ItemCooldowns>,
+    /// The player's attribute modifiers, for plugins (`None` in tests).
+    pub attributes: Option<crate::hooks::LentAttributes<'a>>,
 }
 
 impl PlayContext<'_> {
+    /// What plugins may read during the hooks of this player's action: the level and the
+    /// player's own inventory (out of the level while its packets are handled).
+    pub fn hook_world(&self) -> crate::hooks::HookWorld<'_> {
+        self.level
+            .hook_world()
+            .with_player(self.actor.uuid, self.inventory)
+            .with_attributes(self.attributes)
+    }
+
     /// `ServerPlayer.awardStat`.
     pub fn award_stat(&mut self, stat: Stat, count: i32) {
         if let Some(stats) = self.stats.as_deref_mut() {
@@ -523,7 +536,7 @@ fn build_limit_message(sink: &dyn PacketSink, too_high: bool, limit: i32) {
     );
 }
 
-fn block_update(sink: &dyn PacketSink, level: &dyn PlayLevel, pos: BlockPos) {
+pub(crate) fn block_update(sink: &dyn PacketSink, level: &dyn PlayLevel, pos: BlockPos) {
     sink.send(&BlockUpdate {
         pos: wire(pos),
         state: i32::from(level.block(pos).0),
@@ -730,6 +743,16 @@ impl Digging {
             ..Digging::default()
         }
     }
+
+    /// A new `ServerPlayerGameMode` (a respawned player): no dig in progress or delayed.
+    pub fn reset_game_mode(&mut self) {
+        *self = Digging {
+            fast_break_check: self.fast_break_check,
+            ack_up_to: self.ack_up_to,
+            drop_spam: self.drop_spam,
+            ..Digging::new()
+        };
+    }
 }
 
 /// `ANY_BLOCK_USE` after a use that consumed the click, with the stack now in the hand.
@@ -835,6 +858,7 @@ fn open_menu(
         spectator: ctx.actor.game_mode == GameMode::Spectator,
         infinite: ctx.actor.creative(),
         disconnected: false,
+        vanished: ctx.actor.vanished,
     };
     // Spectators open menus without using the block, so without its statistic.
     let stat = open_stat(request.block).filter(|_| !who.spectator);

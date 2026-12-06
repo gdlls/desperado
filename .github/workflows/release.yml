@@ -12,6 +12,10 @@ name: Release
 # signature of SHA256SUMS (SHA256SUMS.sigstore.json) and of the Docker image. Next to the
 # per-platform files, soulshale-<version>-mc<mc>-all-platforms.zip holds the binaries of every
 # platform (Windows signed) in one download (scripts/release/all-platforms.sh).
+#
+# Only a pushed v* tag publishes, signs or pushes (meta's output `publish`); a manual run is a dry
+# run on any ref, also on a tag. Tag builds restore no caches: what they publish is built only
+# from the tagged source and the pinned downloads.
 on:
   push:
     tags: ["v*"]
@@ -40,6 +44,8 @@ jobs:
       tag: ${{ steps.meta.outputs.tag }}
       name: ${{ steps.meta.outputs.name }}
       prerelease: ${{ steps.meta.outputs.prerelease }}
+      # Whether this run publishes: a pushed v* tag, never a manual run.
+      publish: ${{ github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') }}
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
       # A tag must match the workspace version and the generated Minecraft version.
@@ -49,7 +55,7 @@ jobs:
         run: scripts/release/meta.sh ${TAG:+"$TAG"} | tee -a "$GITHUB_OUTPUT"
 
   # One job per binary, so the fat-LTO builds of a platform run side by side instead of one after
-  # the other; `package` packs them. Linux: static musl binaries (mimalloc), cross-compiled with
+  # the other; `package` packs them. Linux: static musl binaries (jemalloc on x86_64, mimalloc on aarch64), cross-compiled with
   # cargo-zigbuild, so they run on any distribution; x86_64 also the x86-64-v3 build (AVX2),
   # which the baseline binary starts on CPUs that have it (crates/soulshale/src/cpu.rs); plus
   # soulshale-gnu (glibc 2.28), which loads plugins (crates/soulshale/src/runtime.rs). Every binary
@@ -67,9 +73,9 @@ jobs:
         include:
           - { os: linux, arch: x86_64, file: soulshale, runner: ubuntu-latest, target: x86_64-unknown-linux-musl, zig: true, smoke: true, licences: x86_64-unknown-linux-musl x86_64-unknown-linux-gnu }
           - { os: linux, arch: x86_64, file: soulshale-x86-64-v3, runner: ubuntu-latest, target: x86_64-unknown-linux-musl, zig: true, rustflags: -C target-cpu=x86-64-v3, licences: x86_64-unknown-linux-musl x86_64-unknown-linux-gnu }
-          - { os: linux, arch: x86_64, file: soulshale-gnu, runner: ubuntu-latest, target: x86_64-unknown-linux-gnu, glibc: ".2.28", features: mimalloc, zig: true, smoke: true, licences: x86_64-unknown-linux-musl x86_64-unknown-linux-gnu }
+          - { os: linux, arch: x86_64, file: soulshale-gnu, runner: ubuntu-latest, target: x86_64-unknown-linux-gnu, glibc: ".2.28", features: release-allocator, zig: true, smoke: true, licences: x86_64-unknown-linux-musl x86_64-unknown-linux-gnu }
           - { os: linux, arch: aarch64, file: soulshale, runner: ubuntu-latest, target: aarch64-unknown-linux-musl, zig: true, licences: aarch64-unknown-linux-musl aarch64-unknown-linux-gnu }
-          - { os: linux, arch: aarch64, file: soulshale-gnu, runner: ubuntu-latest, target: aarch64-unknown-linux-gnu, glibc: ".2.28", features: mimalloc, zig: true, licences: aarch64-unknown-linux-musl aarch64-unknown-linux-gnu }
+          - { os: linux, arch: aarch64, file: soulshale-gnu, runner: ubuntu-latest, target: aarch64-unknown-linux-gnu, glibc: ".2.28", features: release-allocator, zig: true, licences: aarch64-unknown-linux-musl aarch64-unknown-linux-gnu }
           - { os: windows, arch: x86_64, file: soulshale.exe, runner: windows-latest, target: x86_64-pc-windows-msvc, smoke: true, licences: x86_64-pc-windows-msvc }
           - { os: macos, arch: aarch64, file: soulshale, runner: macos-latest, target: aarch64-apple-darwin, smoke: true, licences: aarch64-apple-darwin }
           - { os: macos, arch: x86_64, file: soulshale, runner: macos-latest, target: x86_64-apple-darwin, licences: x86_64-apple-darwin }
@@ -103,14 +109,18 @@ jobs:
       - run: rustup toolchain install --profile minimal && rustup target add ${{ matrix.target }}
       # The Vanilla data the build extracts from Mojang's server jars (#213), one entry per
       # pinned version and pipeline: restored instead of extracted again; a missing entry is
-      # extracted by the build and saved with the new key.
+      # extracted by the build and saved with the new key. Not in a publishing run: a restored
+      # entry is trusted unchecked, so the release extracts its data itself.
       - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        if: needs.meta.outputs.publish != 'true'
         with:
           path: ${{ runner.temp }}/soulshale-cache/vanilla-data
           key: vanilla-data-${{ hashFiles('data/**/version.toml', 'tools/extractor/src/**/*.java', 'crates/soulshale-datagen/src/**') }}
           restore-keys: vanilla-data-
-      # Tag builds cannot see the caches of other refs: this one helps a re-run of the same tag.
+      # Dry runs only: a publishing run compiles everything from source (restored build output
+      # would go into the signed binaries unchecked).
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        if: needs.meta.outputs.publish != 'true'
         with:
           key: release-${{ matrix.target }}-${{ matrix.file }}
       - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
@@ -169,12 +179,15 @@ jobs:
           path: bin/*
           if-no-files-found: error
 
-  # Packs each platform's binaries into its archive and bare binary (scripts/release/package.sh).
+  # Packs each platform's binaries into its archive and bare binary (scripts/release/package.sh):
+  # .tar.xz for Linux and macOS (one dictionary over all binaries of the archive), .zip for
+  # Windows.
   package:
     name: Package ${{ matrix.os }}-${{ matrix.arch }}
     needs: build
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    # xz -9e and 7-Zip's strongest Deflate take one to two minutes per archive.
+    timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
@@ -212,27 +225,50 @@ jobs:
           path: dist/*
           if-no-files-found: error
 
+  # The size of every release binary against its [release] entry in size-baseline.toml
+  # (`cargo xtask size --binary`, #677). Only warns: a release is never held up by it. After a
+  # deliberate growth, record the binaries of a dry run with `--update`.
+  size:
+    name: Binary sizes
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+      - run: rustup toolchain install --profile minimal
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          pattern: bin-*
+          path: bin
+      - name: Sizes
+        run: |
+          for dir in bin/bin-*; do
+            # bin-<os>-<arch>-<file>: os and arch hold no dash.
+            IFS=- read -r os arch file <<< "${dir#bin/bin-}"
+            cargo xtask size --binary "$dir/$file" --key "$os-$arch/$file" --warn
+          done
+
   # The Docker Hub image (linux/amd64, linux/arm64) from the Linux binaries of `build`
   # (Dockerfile, BINARY=prebuilt), checked like docker.yml's dry run. Pushed on a tag when the
   # repository secrets DOCKERHUB_USERNAME and DOCKERHUB_TOKEN are set; a manual run only checks.
   # Docker tags cannot hold the `+` of v<version>+mc<minecraft>, so scripts/release/meta.sh
   # computes them (docs/development.md, "Releases").
   docker:
-    name: ${{ github.ref_type == 'tag' && 'Docker image' || 'Docker image (nothing pushed)' }}
-    needs: build
+    name: ${{ needs.meta.outputs.publish == 'true' && 'Docker image' || 'Docker image (nothing pushed)' }}
+    needs: [meta, build]
     runs-on: ubuntu-latest
     timeout-minutes: 20
     # The Docker Hub secrets belong to the docker-hub environment; a manual run needs none.
-    environment: ${{ github.ref_type == 'tag' && 'docker-hub' || '' }}
+    environment: ${{ needs.meta.outputs.publish == 'true' && 'docker-hub' || '' }}
     permissions:
       contents: read
       # Keyless cosign signature of the pushed image.
       id-token: write
     env:
-      PUSH: ${{ github.ref_type == 'tag' && secrets.DOCKERHUB_USERNAME != '' && secrets.DOCKERHUB_TOKEN != '' }}
+      PUSH: ${{ needs.meta.outputs.publish == 'true' && secrets.DOCKERHUB_USERNAME != '' && secrets.DOCKERHUB_TOKEN != '' }}
     steps:
       - name: Docker Hub secrets
-        if: github.ref_type == 'tag' && env.PUSH != 'true'
+        if: needs.meta.outputs.publish == 'true' && env.PUSH != 'true'
         run: echo "::notice::DOCKERHUB_USERNAME or DOCKERHUB_TOKEN is not set; the image is built and checked but not pushed."
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
@@ -265,6 +301,21 @@ jobs:
             sed -n 's/^docker_tags=//p' "$RUNNER_TEMP/release" | tr ',' '\n' | sed 's/^/type=raw,value=/'
             echo EOF
           } >> "$GITHUB_OUTPUT"
+          sed -n 's/^docker_tags=//p' "$RUNNER_TEMP/release" | tr ',' ' ' | sed 's/^/list=/' >> "$GITHUB_OUTPUT"
+      # The first tag is the release's immutable version tag: a published one is never pushed
+      # again (as in docker.yml).
+      - name: The version tag is not published yet
+        if: env.PUSH == 'true'
+        env:
+          IMAGE: ${{ secrets.DOCKERHUB_USERNAME }}/soulshale
+          TAGS: ${{ steps.release.outputs.list }}
+        run: |
+          read -r version _ <<< "$TAGS"
+          if out="$(docker buildx imagetools inspect "$IMAGE:$version" 2>&1)"; then
+            echo "::error::$IMAGE:$version is already published and stays as it is."
+            exit 1
+          fi
+          grep -qi 'not found' <<< "$out" || { echo "$out"; echo "::error::could not check $IMAGE:$version"; exit 1; }
       - id: meta
         uses: docker/metadata-action@c299e40c65443455700f0fdfc63efafe5b349051 # v5.10.0
         with:
@@ -322,14 +373,15 @@ jobs:
 
   # Signs soulshale.exe in the Windows archive (and puts the signed one in place of the bare
   # executable asset) with the Certum cloud certificate (SimplySign
-  # Desktop, logged in unattended with a TOTP code) and replaces the build's artifact. Only on
-  # tags: the release-signing environment admits only v* tags, so pull requests, forks and other
-  # workflows never see the secrets. Without the secrets the job only says so and the release
-  # goes out unsigned as before; with them, any failure stops the release.
+  # Desktop, logged in unattended with a TOTP code) and replaces the build's artifact. Only in a
+  # publishing run (a pushed v* tag): the release-signing environment admits only v* tags, so pull
+  # requests, forks and other workflows never see the secrets. Without the secrets the job only
+  # says so and the release goes out unsigned; with them, any failure stops the release. Signing
+  # happens only here: published files are never replaced afterwards.
   sign:
     name: Sign the Windows build
-    needs: package
-    if: github.ref_type == 'tag'
+    needs: [meta, package]
+    if: needs.meta.outputs.publish == 'true'
     runs-on: windows-latest
     timeout-minutes: 20
     environment: release-signing
@@ -409,7 +461,7 @@ jobs:
           "signed=${{ steps.secrets.outputs.enabled }}" >> $env:GITHUB_OUTPUT
 
   publish:
-    name: ${{ github.ref_type == 'tag' && 'Publish the release' || 'Dry run (nothing published)' }}
+    name: ${{ needs.meta.outputs.publish == 'true' && 'Publish the release' || 'Dry run (nothing published)' }}
     needs: [meta, package, sign]
     # Also when sign was skipped (no tag); never when it failed.
     if: ${{ !cancelled() && !failure() }}
@@ -435,7 +487,7 @@ jobs:
           ls -l dist
       # A dry run publishes nothing: the zip as a workflow artifact to look at.
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
-        if: github.ref_type != 'tag'
+        if: needs.meta.outputs.publish != 'true'
         with:
           name: all-platforms-zip
           path: dist/*-all-platforms.zip
@@ -458,13 +510,12 @@ jobs:
               echo "**Soulshale $VERSION for Minecraft Java Edition $MC.**"
             fi
             echo
-            # The signing sentences are the ones scripts/release/sign-windows.ps1 replaces.
             if [[ "$SIGNED" == true ]]; then
               signature="\`soulshale.exe\` is code-signed (publisher: Open Source Developer Hannes Thöne)."
             else
-              signature="\`soulshale.exe\` code signature follows shortly (publisher: Open Source Developer Hannes Thöne); until then Windows SmartScreen may warn on the first start."
+              signature="\`soulshale.exe\` is not code-signed in this release; Windows SmartScreen may warn on the first start."
             fi
-            echo "Download the archive for your system, unpack it and start \`soulshale\` (\`soulshale.exe\` on Windows); the README.txt inside explains the first start. Or download only the program without unpacking (\`${NAME}-<os>-<arch>\`, Windows: \`${NAME}-windows-x86_64.exe\`), put it into its own folder and start it there; the first start writes LICENSE, NOTICE, THIRD-PARTY-LICENSES and README.txt next to it, \`--license\` prints the licence and \`--license --third-party\` the licences of the third-party software in it. On Linux and macOS make it executable once with \`chmod +x <file>\`; on macOS the binary is not signed, so also run \`xattr -d com.apple.quarantine <file>\` (or open it once with right-click > Open). Plugins on Linux need the archive (it holds \`soulshale-gnu\`). All systems in one file: \`${NAME}-all-platforms.zip\` (one folder per system with its programs, README.txt for all). Licence: [LICENSE](https://github.com/${REPO}/blob/${TAG}/LICENSE), [NOTICE](https://github.com/${REPO}/blob/${TAG}/NOTICE). Docker: \`docker pull thoenehannes/soulshale:${VERSION}-mc${MC}\`. Checksums: SHA256SUMS (signed with Sigstore: SHA256SUMS.sigstore.json; build provenance: `gh attestation verify <file> --repo ${REPO}`). $signature"
+            echo "Download the archive for your system, unpack it (Linux and macOS: \`tar -xf <file>.tar.xz\`) and start \`soulshale\` (\`soulshale.exe\` on Windows); the README.txt inside explains the first start. Or download only the program without unpacking (\`${NAME}-<os>-<arch>\`, Windows: \`${NAME}-windows-x86_64.exe\`), put it into its own folder and start it there; the first start writes LICENSE, NOTICE, THIRD-PARTY-LICENSES and README.txt next to it, \`--license\` prints the licence and \`--license --third-party\` the licences of the third-party software in it. On Linux and macOS make it executable once with \`chmod +x <file>\`; on macOS the binary is not signed, so also run \`xattr -d com.apple.quarantine <file>\` (or open it once with right-click > Open). Plugins on Linux need the archive (it holds \`soulshale-gnu\`). All systems in one file: \`${NAME}-all-platforms.zip\` (one folder per system with its programs, README.txt for all). Licence: [LICENSE](https://github.com/${REPO}/blob/${TAG}/LICENSE), [NOTICE](https://github.com/${REPO}/blob/${TAG}/NOTICE). Docker: \`docker pull thoenehannes/soulshale:${VERSION}-mc${MC}\`. Checksums: SHA256SUMS (signed with Sigstore: SHA256SUMS.sigstore.json; build provenance: \`gh attestation verify <file> --repo ${REPO}\`). $signature"
             # The version's section of CHANGELOG.md, without its heading.
             changes="$(awk -v v="## $VERSION" '$0 == v { on = 1; next } on && /^## / { exit } on' CHANGELOG.md)"
             if [[ -n "${changes//[[:space:]]/}" ]]; then
@@ -478,19 +529,19 @@ jobs:
           cat notes.md
       # Provenance of every release file (`gh attestation verify <file> --repo <repository>`).
       - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
-        if: github.ref_type == 'tag'
+        if: needs.meta.outputs.publish == 'true'
         with:
           subject-path: |
             dist/soulshale-*
             dist/SHA256SUMS
       - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
-        if: github.ref_type == 'tag'
+        if: needs.meta.outputs.publish == 'true'
       # SHA256SUMS signed apart from the release: `cosign verify-blob --bundle SHA256SUMS.sigstore.json`.
       - name: Sign SHA256SUMS
-        if: github.ref_type == 'tag'
+        if: needs.meta.outputs.publish == 'true'
         run: cosign sign-blob --yes --bundle dist/SHA256SUMS.sigstore.json dist/SHA256SUMS
       - name: Create the GitHub release
-        if: github.ref_type == 'tag'
+        if: needs.meta.outputs.publish == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ needs.meta.outputs.tag }}

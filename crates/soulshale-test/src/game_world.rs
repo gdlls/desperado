@@ -447,13 +447,11 @@ impl GameWorld {
         };
         level.settings.difficulty = difficulty;
         // The world starts at day time 0 unless the scenario sets one; time advances with
-        // `advance_time` (off by default).
-        let env = environment(
-            spec,
-            spec.time.unwrap_or(0),
-            LevelWeather::default(),
-            &mut level,
-        );
+        // `advance_time` (off by default). The environment holds the scenario's weather from
+        // the start: without `advance_time` and `advance_weather` it is never computed again
+        // (rain keeps bees in their hives, `BEES_STAY_IN_HIVE`).
+        let weather = level.weather();
+        let env = environment(spec, spec.time.unwrap_or(0), weather, &mut level);
         // What spawner blocks and creaking hearts read when the block entities tick.
         level.spawner_env = soulshale_game::block::spawner::SpawnerEnv {
             env,
@@ -488,8 +486,15 @@ impl GameWorld {
             scoreboard: soulshale_game::scoreboard::Scoreboard::new(),
             board_lent: false,
         };
+        // A snapshot's missing chunks decorate one at a time in the recorder's order first
+        // (`ScenarioRecorder.predecorate`); its tickets expire with the settle's first purge.
+        let predecorated = if spec.snapshot.is_some() {
+            crate::snapshot::predecorate(&mut world.level, &spec.forced)?
+        } else {
+            Vec::new()
+        };
         world
-            .set_forced(&spec.forced, true)
+            .force(&spec.forced, true, predecorated)
             .map_err(|_| "the scenario region does not become ticking".to_owned())?;
         if spec.snapshot.is_some() && !spec.snapshot_entities {
             // What chunk generation spawned (see the scenario documentation).
@@ -550,6 +555,7 @@ impl GameWorld {
                 dimension: "minecraft:overworld",
                 raining_at: &raining,
                 border: None,
+                void_damage: soulshale_game::level::VoidDamage::default(),
                 enter_gateway: &mut no_gateway,
                 random: &mut random,
                 out: &mut self.effects,

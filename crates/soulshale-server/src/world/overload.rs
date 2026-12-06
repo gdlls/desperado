@@ -55,7 +55,8 @@ impl Default for Relief {
 pub(crate) struct Limited {
     /// The path finding budget (`performance.mobs.path-nodes-per-tick`).
     pub(crate) paths: bool,
-    /// The players' chunk load rate (`performance.chunks.player-max-load-rate`).
+    /// The players' chunk load rate (`performance.chunks.player-max-load-rate`; without one the
+    /// regulator's step introduces [`super::tickets::OVERLOAD_LOAD_RATE`]).
     pub(crate) loads: bool,
 }
 

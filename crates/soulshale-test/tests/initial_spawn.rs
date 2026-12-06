@@ -9,20 +9,19 @@
     reason = "tests may unwrap, index and do unchecked arithmetic on the values they build"
 )]
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
-use soulshale_server::{ServerBuilder, VanillaPack};
+use soulshale_server::{Server, ServerBuilder, VanillaPack};
 use soulshale_storage::level_dat::LevelData;
 
 /// The spawn of a new default overworld with `level-seed=1` in Vanilla's order of features
 /// steps, Vanilla 26.3's most frequent one.
 const VANILLA_SEED_1: [i32; 3] = [160, 78, 160];
 
-/// Starts a server on a new world with `level-seed=1` in `profile`, stops it and reads the
-/// spawn it wrote to `level.dat`.
-fn initial_spawn(profile: &str) -> [i32; 3] {
+/// A new server folder with `level-seed=1` in `profile` (`name` keeps tests apart).
+fn new_world(profile: &str, name: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!(
-        "soulshale-initial-spawn-{profile}-{}",
+        "soulshale-initial-spawn-{name}-{profile}-{}",
         std::process::id()
     ));
     let _ = std::fs::remove_dir_all(&dir);
@@ -38,6 +37,11 @@ fn initial_spawn(profile: &str) -> [i32; 3] {
         format!("profile = \"{profile}\"\n"),
     )
     .unwrap();
+    dir
+}
+
+/// Starts a server in `dir` on the shared Vanilla pack cache.
+fn start(dir: &Path) -> Server {
     let cache = std::env::var_os("SOULSHALE_CACHE").map_or_else(
         || PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/vanilla-cache"),
         PathBuf::from,
@@ -45,12 +49,19 @@ fn initial_spawn(profile: &str) -> [i32; 3] {
     let cache = std::fs::canonicalize(&cache).unwrap_or(cache);
     // The shared Vanilla pack cache, where the link `dir/cache` used to stand; that link was a
     // symlink, which only the Unix build made, so Windows extracted a pack per test.
-    let mut builder = ServerBuilder::new(&dir);
+    let mut builder = ServerBuilder::new(dir);
     builder
         .vanilla_pack(VanillaPack::Download)
         .network(false)
         .cache_dir(&cache);
-    let mut server = builder.start().unwrap();
+    builder.start().unwrap()
+}
+
+/// Starts a server on a new world with `level-seed=1` in `profile`, stops it and reads the
+/// spawn it wrote to `level.dat`.
+fn initial_spawn(profile: &str) -> [i32; 3] {
+    let dir = new_world(profile, "level");
+    let mut server = start(&dir);
     server.stop();
     server.run();
     assert!(
@@ -75,4 +86,49 @@ fn vanilla_profile_spawn_is_vanillas() {
 #[test]
 fn paper_profile_spawn_is_vanillas() {
     assert_eq!(initial_spawn("paper"), VANILLA_SEED_1);
+}
+
+/// The `#minecraft:load` functions of a data pack run after the spawn of a new world is ready
+/// (the port opens before it, #663): they run at the searched spawn.
+#[test]
+fn load_functions_see_the_new_spawn() {
+    let dir = new_world("vanilla", "load");
+    let pack = dir.join("world/datapacks/spawn_check");
+    std::fs::create_dir_all(pack.join("data/minecraft/tags/function")).unwrap();
+    std::fs::create_dir_all(pack.join("data/spawn_check/function")).unwrap();
+    std::fs::write(
+        pack.join("pack.mcmeta"),
+        r#"{"pack": {"description": "spawn check", "min_format": 121, "max_format": 121}}"#,
+    )
+    .unwrap();
+    std::fs::write(
+        pack.join("data/minecraft/tags/function/load.json"),
+        r#"{"values": ["spawn_check:load"]}"#,
+    )
+    .unwrap();
+    std::fs::write(
+        pack.join("data/spawn_check/function/load.mcfunction"),
+        "scoreboard objectives add spawn dummy\n\
+         summon minecraft:marker ~ ~ ~ {Tags:[\"spawn\"]}\n\
+         execute store result score x spawn run data get entity @e[type=marker,tag=spawn,limit=1] Pos[0]\n\
+         execute store result score y spawn run data get entity @e[type=marker,tag=spawn,limit=1] Pos[1]\n\
+         execute store result score z spawn run data get entity @e[type=marker,tag=spawn,limit=1] Pos[2]\n",
+    )
+    .unwrap();
+    let mut server = start(&dir);
+    server.step();
+    let (scores, _) = server.scores_and_storage();
+    server.stop();
+    server.run();
+    let _ = std::fs::remove_dir_all(&dir);
+    let score = |holder: &str| {
+        scores
+            .iter()
+            .find(|(objective, h, _, _)| objective == "spawn" && h == holder)
+            .map(|line| line.2)
+    };
+    assert_eq!(
+        [score("x"), score("y"), score("z")],
+        VANILLA_SEED_1.map(Some)
+    );
 }
