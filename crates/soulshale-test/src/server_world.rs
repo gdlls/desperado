@@ -54,36 +54,92 @@ const CHUNKS_PER_TICK: f32 = 64.0;
 /// View and simulation distance (`ScenarioRecorder.VIEW_DISTANCE`).
 const VIEW_DISTANCE: u32 = 2;
 
+/// Whether the scenario clients split a batch into its packets as they receive it (the trait's
+/// default, one copy per packet) instead of queueing it as one entry like a real connection.
+/// A benchmark-only switch for an A/B of the two: `SOULSHALE_BENCH_SPLIT_BATCHES=1`.
+fn split_batches() -> bool {
+    static SPLIT: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *SPLIT.get_or_init(|| std::env::var_os("SOULSHALE_BENCH_SPLIT_BATCHES").is_some())
+}
+
 /// The packets a scenario player's client receives (id + body each), until the frame takes
 /// them.
 #[derive(Default)]
-struct Capture(std::sync::Mutex<Vec<Vec<u8>>>);
+struct Capture(std::sync::Mutex<Vec<Entry>>);
+
+/// What a scenario player's client received: one packet body, or a batch of frames queued as
+/// one entry, as a real connection queues it ([`soulshale_net::Outbound::send_batch`]).
+enum Entry {
+    Body(Vec<u8>),
+    Batch {
+        frames: Vec<u8>,
+        threshold: Option<usize>,
+    },
+}
 
 impl Capture {
     fn take(&self) -> Vec<Vec<u8>> {
-        std::mem::take(
+        let entries = std::mem::take(
             &mut *self
                 .0
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner),
-        )
+        );
+        // The batches are split into their packets here, outside the tick that queued them:
+        // the ticks' own work is then what a real connection does (one entry per batch), and
+        // the frames still reach the callers as the packets they hold, in order.
+        let mut out = Vec::with_capacity(entries.len());
+        for entry in entries {
+            match entry {
+                Entry::Body(body) => out.push(body),
+                Entry::Batch { frames, threshold } => {
+                    let _ = soulshale_protocol::frame::for_each_body(&frames, threshold, |body| {
+                        out.push(body.to_vec());
+                        // `true` keeps the walk going: `false` would stop after the first
+                        // packet of the batch.
+                        Ok(true)
+                    });
+                }
+            }
+        }
+        out
     }
 
-    fn push(&self, body: Vec<u8>) -> bool {
+    fn push(&self, entry: Entry) -> bool {
         self.0
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .push(body);
+            .push(entry);
         true
     }
 }
 
 impl soulshale_game::player::sink::PacketSink for Capture {
     fn send_body(&self, body: Vec<u8>) -> bool {
-        self.push(body)
+        self.push(Entry::Body(body))
     }
     fn send_shared(&self, packet: &Arc<soulshale_protocol::SharedPacket>) -> bool {
-        self.push(packet.body().to_vec())
+        self.push(Entry::Body(packet.body().to_vec()))
+    }
+    fn send_batch(
+        &self,
+        frames: Vec<u8>,
+        threshold: Option<usize>,
+        _mark: soulshale_protocol::tap::BatchMark,
+    ) -> bool {
+        if split_batches() {
+            // What the trait's default does, for an A/B against the batch entry below: a
+            // benchmark-only switch (`SOULSHALE_BENCH_SPLIT_BATCHES=1`).
+            let mut open = true;
+            let _ = soulshale_protocol::frame::for_each_body(&frames, threshold, |body| {
+                open = self.send_body(body.to_vec());
+                Ok(open)
+            });
+            return open;
+        }
+        // A real connection queues the frames as one entry (its writer frames them once for
+        // the socket); the trait's default splits the batch and copies every packet.
+        self.push(Entry::Batch { frames, threshold })
     }
     fn close(&self) {}
     fn is_closed(&self) -> bool {
@@ -1406,8 +1462,34 @@ pub fn factory(spec: &WorldSpec, execution: Execution) -> Box<dyn ScenarioWorld>
 
 #[cfg(test)]
 mod tests {
-    use super::{PARITY_HELPERS, scheduler_for};
+    use super::{Capture, PARITY_HELPERS, scheduler_for};
     use crate::world::Execution;
+    use soulshale_game::player::sink::PacketSink;
+
+    /// A batch a client received as one entry comes back as every packet it holds, in order.
+    /// (The walk stops at the first `false` of its callback: a batch must not be cut short.)
+    #[test]
+    fn a_batch_is_split_into_all_of_its_packets() {
+        let capture = Capture::default();
+        let bodies: [&[u8]; 3] = [&[0x27, 1, 2, 3], &[0x28], &[0x29, 9, 9]];
+        let mut frames = Vec::new();
+        let mut codec = soulshale_protocol::compress::Codec::default();
+        for body in bodies {
+            soulshale_protocol::frame::encode_frame(body, None, &mut codec, &mut frames)
+                .expect("frame");
+        }
+        assert!(capture.send_batch(frames, None, soulshale_protocol::tap::BatchMark::UNKNOWN));
+        assert!(capture.send_body(vec![0x2a, 7]));
+        assert_eq!(
+            capture.take(),
+            vec![
+                vec![0x27, 1, 2, 3],
+                vec![0x28],
+                vec![0x29, 9, 9],
+                vec![0x2a, 7]
+            ]
+        );
+    }
 
     /// The parallel recording of the verify mode has to run the tick phases on other threads.
     #[test]
