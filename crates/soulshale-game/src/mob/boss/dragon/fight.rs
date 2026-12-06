@@ -1086,4 +1086,204 @@ mod tests {
         assert_eq!(back.gateways, f.gateways);
         assert_eq!(back.respawn_stage, Some(RespawnStage::SummoningPillars));
     }
+
+    struct NoBlocks;
+
+    impl crate::survival::blocks::BlockAccess for NoBlocks {
+        fn block_state(&self, _: BlockPos) -> Option<soulshale_data::block::BlockState> {
+            None
+        }
+    }
+
+    /// `minecraft:generic` and `minecraft:explosion` with their tags.
+    fn explosion_types() -> crate::survival::damage::DamageTypes {
+        use crate::survival::damage::{DamageType, DeathMessageType, Effects, Scaling, tag};
+        let t = |id: &str, tags: u32| DamageType {
+            id: id.to_owned(),
+            msg_id: id.to_owned(),
+            scaling: Scaling::Never,
+            exhaustion: 0.0,
+            effects: Effects::Hurt,
+            death_message_type: DeathMessageType::Default,
+            tags,
+        };
+        crate::survival::damage::DamageTypes::new(vec![
+            t("minecraft:generic", tag::BYPASSES_ARMOR),
+            t("minecraft:explosion", tag::IS_EXPLOSION),
+        ])
+    }
+
+    /// `DragonRespawnStage.SUMMONING_PILLARS` on a pillar that still carries a crystal (upstream
+    /// issue #13): the pillar is cleared, the explosion is dealt and the pillar is rebuilt with a
+    /// new crystal. The explosion's damage is queued (`explosion_hurts`) and lands afterwards, so
+    /// this checks that it hits the old crystal only: the rebuilt pillar, the obsidian under it,
+    /// the bedrock under the new crystal and the new crystal itself must all survive.
+    #[test]
+    fn a_rebuilt_pillar_survives_the_explosion_that_clears_it() {
+        use super::super::crystal::{Crystal, hurt_crystal, spawn_crystal};
+        use crate::survival::blocks::BlockFacts;
+        use crate::survival::rules::{Difficulty, GameRules};
+
+        let mut level = crate::level::tests::flat_level();
+        let types = explosion_types();
+        let facts = BlockFacts::default();
+        let rules = GameRules::default();
+        let mut random = LegacyRandom::new(5);
+        let mut out = Vec::new();
+        let mut cx = MobContext::default();
+        let mut fight = DragonFight::new(None, 7, &mut random);
+
+        let raining = |_| false;
+        let mut no_gateway = |_| false;
+        let names = |name: &str, _| Component::text(name);
+        let mut env = Env {
+            hooks: &crate::hooks::NoHooks,
+            hook_world: crate::hooks::HookWorld::NONE,
+            types: &types,
+            facts: &facts,
+            blocks: &NoBlocks,
+            rules: &rules,
+            difficulty: Difficulty::Normal,
+            game_time: 0,
+            min_y: -64,
+            logical_height: 384,
+            dimension: "minecraft:the_end",
+            raining_at: &raining,
+            border: None,
+            void_damage: crate::level::VoidDamage::default(),
+            enter_gateway: &mut no_gateway,
+            display_name: &names,
+            entity_team: &|_| None,
+            random: &mut random,
+            out: &mut out,
+            inside_ahead: &[],
+            lend: None,
+        };
+
+        // The first pillar of the world and its crystal, as a player leaves it behind.
+        let spikes = spikes_for_seed(7);
+        let (sx, sz, sh) = (spikes[0].center_x, spikes[0].center_z, spikes[0].height);
+        let old = {
+            let mut ents = std::mem::take(&mut level.entities);
+            let id = spawn_crystal(
+                &level,
+                &mut ents,
+                &mut env,
+                Vec3::new(
+                    f64::from(sx) + 0.5,
+                    f64::from(sh + 1),
+                    f64::from(sz) + 0.5,
+                ),
+                0.0,
+                Crystal {
+                    invulnerable: false,
+                    ..Crystal::default()
+                },
+            );
+            level.entities = ents;
+            id
+        };
+
+        // `time % 40 == 39`: clear the pillar, explode and rebuild it.
+        fight.respawn_stage = Some(RespawnStage::SummoningPillars);
+        fight.stage_tick(
+            RespawnStage::SummoningPillars,
+            &mut level,
+            &mut env,
+            &mut cx,
+            &[],
+            39,
+        );
+
+        // The rebuilt pillar is already in place when the queued damage lands.
+        assert_eq!(
+            level.block(BlockPos::new(sx, sh - 1, sz)).block(),
+            ids::OBSIDIAN,
+            "the rebuilt pillar's obsidian"
+        );
+        assert_eq!(
+            level.block(BlockPos::new(sx, sh, sz)).block(),
+            ids::BEDROCK,
+            "the bedrock under the new crystal"
+        );
+
+        let hurts = std::mem::take(&mut level.output().explosion_hurts);
+        assert!(
+            hurts.iter().any(|h| h.target == old),
+            "the explosion hurts the crystal that was on the pillar"
+        );
+        let source = DamageSource::of(types.explosion);
+        {
+            let mut ents = std::mem::take(&mut level.entities);
+            for hurt in &hurts {
+                hurt_crystal(&mut ents, &mut env, &mut cx, hurt.target, &source, hurt.amount);
+            }
+            level.entities = ents;
+        }
+        // A crystal that is not hit by an explosion explodes itself (`ExplodeWith`); the server
+        // applies that after the mob system, so a wrong damage type would break the new pillar.
+        for action in std::mem::take(&mut cx.actions) {
+            if let crate::mob::WorldAction::ExplodeWith {
+                source,
+                indirect,
+                pos,
+                radius,
+                blocks,
+            } = action
+            {
+                level.explode(
+                    source,
+                    indirect,
+                    pos,
+                    radius,
+                    if blocks {
+                        BlockInteraction::Destroy
+                    } else {
+                        BlockInteraction::Keep
+                    },
+                );
+            }
+        }
+        for d in std::mem::take(&mut cx.discarded) {
+            level.entities.despawn(d);
+        }
+
+        let crystal_alive = |level: &Level, id: EntityId| {
+            matches!(
+                level.entities.special(id),
+                Some(SpecialData::EndCrystal(c)) if !c.removed
+            )
+        };
+        assert!(
+            !crystal_alive(&level, old),
+            "the explosion destroys the crystal that was on the pillar"
+        );
+
+        let area = Aabb::new(
+            f64::from(sx) - 1.0,
+            f64::from(sh),
+            f64::from(sz) - 1.0,
+            f64::from(sx) + 2.0,
+            f64::from(sh + 4),
+            f64::from(sz) + 2.0,
+        );
+        let mut rebuilt = 0;
+        level.entities.store.for_each_in(&area, false, |id| {
+            if id != old && crystal_alive(&level, id) {
+                rebuilt += 1;
+            }
+        });
+        assert_eq!(rebuilt, 1, "the rebuilt pillar keeps its own new crystal");
+
+        assert_eq!(
+            level.block(BlockPos::new(sx, sh - 1, sz)).block(),
+            ids::OBSIDIAN,
+            "the queued damage left the rebuilt obsidian alone"
+        );
+        assert_eq!(
+            level.block(BlockPos::new(sx, sh, sz)).block(),
+            ids::BEDROCK,
+            "the queued damage left the bedrock alone"
+        );
+    }
 }

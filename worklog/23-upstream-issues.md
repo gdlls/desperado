@@ -22,9 +22,26 @@
 이 jar 로 확인한 것: `EndCrystal.tick`, `BaseFireBlock.getState`, `FireBlock.getStateForPlacement`,
 `AbstractGolem.removeWhenFarAway`, `Mob.checkDespawn`, `Enderman.requiresCustomPersistence`,
 `AbstractBoat.getDismountLocationForPassenger`, `NaturalSpawner` 전체, `ChunkGenerator.getMobsAt`,
-`EnvironmentAttributes`, `ServerExplosion.explode`, `EnderDragonFight.resetSpikeCrystals`,
-`DragonRespawnStage$1`~`$3`, 그리고 `the_end` / `end_highlands` / `plains` 바이옴과
-`the_end` / `overworld` `dimension_type` JSON.
+`EnvironmentAttributes`, `ServerExplosion.explode`, `EnderDragonFight.tick`/`updateCrystalCount`/
+`tryRespawn`/`respawnDragon`/`resetSpikeCrystals`/`setDragonKilled`, `DragonRespawnStage$1`~`$4`,
+`EndCrystalItem.useOn`, 그리고 `the_end` / `end_highlands` / `plains` 바이옴과
+`the_end` / `overworld` `dimension_type` JSON, `minecraft:tags/damage_type/is_explosion.json`.
+
+jar 전체에서 심볼을 찾을 때 쓴 방법(같은 절차로 `tryRespawn` 의 호출자가 `EndCrystalItem` 과
+`EnderDragonFight` 뿐이고, `resetSpikeCrystals` 의 호출자가 `DragonRespawnStage$4` 와
+`EnderDragonFight` 뿐임을 확인했다):
+
+```powershell
+$needle=[System.Text.Encoding]::ASCII.GetBytes('tryRespawn')
+$zip=[System.IO.Compression.ZipFile]::OpenRead($inner)
+foreach ($e in $zip.Entries) {
+  if (-not $e.FullName.EndsWith('.class')) { continue }
+  $s=$e.Open(); $ms=New-Object System.IO.MemoryStream; $s.CopyTo($ms)
+  if ([System.Text.Encoding]::ASCII.GetString($ms.ToArray()).Contains($needle)) { $e.FullName }
+  $ms.Dispose(); $s.Dispose()
+}
+$zip.Dispose()
+```
 
 ---
 
@@ -143,7 +160,7 @@ jar 전체를 스캔해 `setPersistenceRequired` 를 호출하는 구조물 클�
 
 ---
 
-## 5. 이슈 #13 — 드래건 리스폰 시 크리스탈 기둥 폭발 (조사만, 미수정)
+## 5. 이슈 #13 — 드래건 리스폰 시 크리스탈 기둥 폭발 (재현 불가)
 
 **증상**(원문, 버전 `0.1.0-beta.13`): 드래건 리스폰 시 크리스탈이 남아 있는 기둥에서 폭발이 일어나
 재생성된 흑요석과 크리스탈이 앉은 베드락까지 부서진다. 크리스탈을 부순 기둥은 정상.
@@ -172,9 +189,39 @@ jar 전체를 스캔해 `setPersistenceRequired` 를 호출하는 구조물 클�
 파괴된다(바닐라는 그 반대). 다만 피해원이 `IS_EXPLOSION` 이므로 `explodes = false` 이고,
 이 차이만으로 보고된 증상(재생성 기둥과 베드락 파괴)을 코드로 재현하지 못했다.
 
-**미수정.** 고치려면 `live::place_spike` 이전에 크리스탈 피해를 적용하도록 바꿔야 하는데,
-이는 저장소의 지연 큐잉 설계 전반을 건드린다. parity 시나리오 + 바닐라 골든 녹화
-(`cargo xtask golden`)로 실제로 재현한 뒤에만 손댄다.
+**재현 시험**: `mob::boss::dragon::fight::tests::a_rebuilt_pillar_survives_the_explosion_that_clears_it`.
+`spikes_for_seed(7)` 의 첫 기둥 위에 크리스탈을 올리고 `stage_tick(SummoningPillars, …, 39)` 을
+직접 호출해 `removeBlock` → `level.explode` → `live::place_spike` 를 실행한 뒤, 큐잉된
+`explosion_hurts` 를 `hurt_crystal` 로 적용한다. 확인하는 것:
+
+1. 재생성된 기둥의 흑요석과 새 크리스탈 아래 베드락이 `place_spike` 직후에 이미 놓여 있다.
+2. 폭발 피해 큐에 **옛 크리스탈**이 들어 있다.
+3. 피해를 적용하면 옛 크리스탈만 죽는다.
+4. 재생성된 기둥 위에 새 크리스탈이 정확히 1개 살아 있다.
+5. 큐잉된 피해가 재생성된 흑요석과 베드락을 건드리지 않는다.
+
+**결과: 통과.** 저장소의 현재 코드(beta.14)로 보고된 증상은 재현되지 않는다.
+`explosion_hurts` 의 피해원은 `mobs.rs:1343` 의 `(direct, _) => DamageSource::of(env.types.explosion)`
+이고, `load_damage_types` 가 `minecraft:tags/damage_type/is_explosion.json`
+(`fireworks` / `explosion` / `player_explosion` / `bad_respawn_point`)을 읽어 `IS_EXPLOSION` 을
+설정하므로 `hurt_crystal` 의 `explodes = !is(IS_EXPLOSION)` 은 `false` 다. 크리스탈이 6.0 으로
+재폭발하는 경로가 없다.
+
+**변이 시험**: `hurt_crystal` 의 `explodes` 를 `true` 로 고정하면 이 시험이
+`assertion left == right failed: the queued damage left the rebuilt obsidian alone /
+left: BlockId(0) / right: BlockId(237)` 로 **FAILED** 한다 — 재생성된 흑요석이 공기가 된다.
+즉 **리포트된 증상은 정확히 이 분기가 잘못 true 가 되는 경우에 발생한다.**
+복원 후 다시 통과한다. 이로써 (a) 현재 구현이 올바르고 (b) 시험이 그 분기를 실제로 감시한다는
+두 가지가 함께 확인된다.
+
+**남은 차이는 순서뿐이다**: 바닐라는 `hurtEntities()` 를 `interactWithBlocks()` **앞에** 실행해
+옛 크리스탈이 죽은 뒤 `place_spike` 가 새 크리스탈을 만든다. 저장소는 `place_spike` 뒤에 피해가
+적용되어 같은 틱 안에 두 크리스탈이 겹친다. 이 겹침은 같은 틱 안에 정리되므로 관측되는 블록
+상태에는 영향이 없다.
+
+**미해결**: 리포트는 beta.13(`fb6de0a`) 기준이고 댓글이 없다. beta.14 에서 고쳐졌는지 여부는
+상류가 확인해 주지 않았다. 바닐라 서버로 리스폰 시나리오를 녹화해 잔여 차이를 실제로 확인하는
+작업(`cargo xtask golden regen`)은 수행하지 않았다.
 
 ---
 
@@ -182,8 +229,9 @@ jar 전체를 스캔해 `setPersistenceRequired` 를 호출하는 구조물 클�
 
 | 시험 | 결과 |
 |---|---|
-| `cargo test --workspace --lib --no-fail-fast` | **EXIT=0, 1210 passed / 0 failed / 15 ignored** (`soulshale-game` 576 passed / 11 ignored — #14·#12·#8 시험 3개를 포함한 최종 수치) |
+| `cargo test --workspace --lib --no-fail-fast` | **EXIT=0, 1211 passed / 0 failed / 15 ignored** (`soulshale-game` 577 passed / 11 ignored — #14·#12·#8·#13 시험 4개를 포함한 최종 수치) |
 | `cargo test -p soulshale-game --lib the_end_spawns_ender_men` | ok (엔더맨 71마리) |
+| `cargo test -p soulshale-game --lib a_rebuilt_pillar_survives_the_explosion_that_clears_it` | ok (변이 `explodes = true` 시 FAILED 확인) |
 | `cargo test -p soulshale-game --lib illager` | 13 passed / 0 failed |
 | `cargo test -p soulshale-test --profile release-fast --test parity` (Fast 티어) | **EXIT=0, 545개 시나리오 전부 ok, 실패 0** |
 
@@ -220,8 +268,9 @@ parity 골든으로 확인하기 전에는 손대지 않는다.
 
 ## 8. 남은 문제 · 미검증
 
-- **#13 미해결** — 지연된 폭발 엔티티 피해와 바닐라의 동기적 `hurtEntities()` 사이의 순서 차이는
-  확인했지만 보고된 증상을 재현하지 못했다. 재현 시험과 바닐라 골든 녹화가 필요하다.
+- **#13 재현 불가** — 저장소 코드(beta.14)로 보고된 증상이 재현되지 않는다(재현 시험 통과).
+  남은 것은 `hurtEntities()` 의 순서 차이와, 바닐라 서버로 리스폰 시나리오를 녹화해
+  잔여 차이를 실제로 확인하는 작업이다.
 - **#8 의 무리 크기 분포 미측정** — 코드 차이는 없지만 바닐라 서버와의 동일 시드 분포 비교는
   수행하지 않았다.
 - **#6 의 `setPose` 미적용** — 별도 과제.
