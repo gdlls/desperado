@@ -197,3 +197,85 @@ fn tiles_split_a_players_headroom_by_their_chunks() {
     assert_eq!(natural::share(5, 0, 0, 0, 3), 0);
     assert_eq!(natural::share(-3, 0, 5, 10, 3), 0);
 }
+
+/// The End's biome (`the_end`): endermen only, four to a pack, as `spawns_by_category` has it.
+fn end_table() -> SpawnTable {
+    let mut end = BiomeSpawns {
+        name: "minecraft:the_end".into(),
+        ..BiomeSpawns::default()
+    };
+    end.by_category[Category::Monster.index()] = vec![SpawnEntry {
+        type_id: EntityTypeId::by_name("minecraft:enderman").expect("the enderman entity type"),
+        weight: 10,
+        min: 4,
+        max: 4,
+        constant: true,
+    }];
+    SpawnTable::new(vec![end], FxHashMap::default())
+}
+
+/// The End's dimension type: a fixed time, ambient light 0.25, a block light limit of 0 and a
+/// constant monster light test of 15 (`minecraft:the_end`).
+fn end_env() -> Environment {
+    Environment {
+        has_fixed_time: true,
+        ambient_light: 0.25,
+        monster_block_light_limit: 0,
+        monster_light_test: (15, 15),
+        ..Environment::default()
+    }
+}
+
+/// Runs `ticks` spawn rounds in the End's environment with one player at the origin and
+/// returns every spawned mob's type.
+fn spawned_in_the_end(ticks: usize) -> Vec<EntityTypeId> {
+    let mut level = flat_level();
+    let mut ids: soulshale_base::SlotMap<EntityId, ()> = soulshale_base::SlotMap::default();
+    let players = [(ids.insert(()), Vec3::new(8.5, -60.0, 8.5))];
+    let table = end_table();
+    let mut spawner = Spawner::default();
+    let input = SpawnInput {
+        players: &players,
+        spawn_point: None,
+        spawn_enemies: true,
+        difficulty: Difficulty::Normal,
+        env: end_env(),
+        limits: SpawnLimits::default(),
+        thunder: crate::lightning::StrikeInput {
+            spawn_mobs: true,
+            clock_time: 0,
+        },
+        due: [true; 7],
+    };
+    crate::mob::set_entity_seed_stream(Some(7));
+    for _ in 0..ticks {
+        level.tick_time();
+        tick(&mut level, &table, &mut spawner, &input, &Phases::INLINE);
+    }
+    crate::mob::set_entity_seed_stream(None);
+    level
+        .entities
+        .mobs
+        .iter()
+        .filter_map(|(id, _)| level.entities.store.get(id))
+        .map(|entity| entity.kind())
+        .collect()
+}
+
+/// The End spawns endermen (upstream issue #8): a constant monster light test of 15 and an
+/// ambient light of 0.25 leave the `isDarkEnoughToSpawn` test the same as in the overworld
+/// at night, so packs of four endermen fill the monster cap.
+#[test]
+fn the_end_spawns_ender_men() {
+    let enderman = EntityTypeId::by_name("minecraft:enderman").expect("the enderman entity type");
+    let mobs = spawned_in_the_end(60);
+    assert!(!mobs.is_empty(), "no mob spawned in the End");
+    assert!(
+        mobs.iter().all(|k| *k == enderman),
+        "the End spawns endermen only: {:?}",
+        mobs.iter()
+            .filter(|k| **k != enderman)
+            .map(|k| k.info().name)
+            .collect::<Vec<_>>()
+    );
+}
