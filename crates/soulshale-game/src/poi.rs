@@ -380,6 +380,10 @@ pub struct PoiManager {
     /// taken out for a tick).
     pub live: bool,
     sections: FxHashMap<SectionPos, PoiSection>,
+    /// The section ys of every chunk column, ascending. `getInChunk`, the save and the unload
+    /// read a column's sections through it instead of looking through the sections of the whole
+    /// dimension, so their cost follows the chunks they touch and not the loaded area.
+    columns: FxHashMap<ChunkPos, Vec<i32>>,
     /// The chunks whose POI are loaded, with the unknown tags of their record.
     chunks: FxHashMap<ChunkPos, Compound>,
     /// Chunks with changes not yet written back.
@@ -403,6 +407,21 @@ impl PoiManager {
     fn set_dirty(&mut self, section: SectionPos) {
         self.dirty.insert(section.chunk());
         self.update_center(section);
+    }
+
+    /// Records in [`Self::columns`] that `section` is in [`Self::sections`]. Every insertion
+    /// into `sections` goes through here, so the index never misses a section.
+    fn register_section(&mut self, section: SectionPos) {
+        let ys = self.columns.entry(section.chunk()).or_default();
+        if let Err(at) = ys.binary_search(&section.y) {
+            ys.insert(at, section.y);
+        }
+    }
+
+    /// Puts a section into [`Self::sections`] and its column index.
+    fn insert_section(&mut self, section: SectionPos, data: PoiSection) {
+        self.sections.insert(section, data);
+        self.register_section(section);
     }
 
     fn update_center(&mut self, section: SectionPos) {
@@ -433,11 +452,15 @@ impl PoiManager {
             return false;
         }
         let section = pos.section();
+        let known = self.sections.contains_key(&section);
         let added = self
             .sections
             .entry(section)
             .or_insert_with(PoiSection::new_valid)
             .add_record(PoiRecord::new(pos, ty));
+        if !known {
+            self.register_section(section);
+        }
         if added {
             self.set_dirty(section);
             if ty == PoiType::Lodestone {
@@ -528,17 +551,12 @@ impl PoiManager {
         occupancy: Occupancy,
         out: &mut Vec<PoiRecord>,
     ) {
-        if !self.is_loaded(chunk) {
+        // `columns` only holds loaded chunks (a column is made when its chunk loads and dropped
+        // when it unloads), so the loaded check of the old scan is implied by the lookup.
+        let Some(ys) = self.columns.get(&chunk) else {
             return;
-        }
-        let mut ys: Vec<i32> = self
-            .sections
-            .keys()
-            .filter(|s| s.x == chunk.x && s.z == chunk.z)
-            .map(|s| s.y)
-            .collect();
-        ys.sort_unstable();
-        for y in ys {
+        };
+        for &y in ys {
             if let Some(s) = self.sections.get(&SectionPos::new(chunk.x, y, chunk.z)) {
                 s.visit(pred, occupancy, out);
             }
@@ -787,7 +805,7 @@ impl PoiManager {
                         s.valid = true;
                         changed = true;
                     }
-                    self.sections.insert(section_pos, s);
+                    self.insert_section(section_pos, s);
                 }
                 None => {
                     if may {
@@ -795,7 +813,7 @@ impl PoiManager {
                         scan(section_pos, blocks, &mut |pos, ty| {
                             s.add_record(PoiRecord::new(pos, ty));
                         });
-                        self.sections.insert(section_pos, s);
+                        self.insert_section(section_pos, s);
                         changed = true;
                     }
                 }
@@ -805,7 +823,7 @@ impl PoiManager {
         // Sections outside the height stay as stored.
         for (y, s) in unpacked {
             let section_pos = SectionPos::new(chunk.x, y, chunk.z);
-            self.sections.insert(section_pos, s);
+            self.insert_section(section_pos, s);
             self.update_center(section_pos);
         }
         if changed {
@@ -830,18 +848,13 @@ impl PoiManager {
     pub fn save_chunk(&mut self, chunk: ChunkPos) -> Option<Compound> {
         self.dirty.remove(&chunk);
         let extra = self.chunks.get(&chunk)?;
-        let mut ys: Vec<i32> = self
-            .sections
-            .keys()
-            .filter(|s| s.x == chunk.x && s.z == chunk.z)
-            .map(|s| s.y)
-            .collect();
+        let ys: &[i32] = self.columns.get(&chunk).map_or(&[], Vec::as_slice);
         if ys.is_empty() && extra.is_empty() {
             return None;
         }
-        ys.sort_unstable();
+        debug_assert!(ys.windows(2).all(|w| w[0] < w[1]), "column index sorted");
         let mut sections = Compound::new();
-        for y in ys {
+        for &y in ys {
             let Some(s) = self.sections.get(&SectionPos::new(chunk.x, y, chunk.z)) else {
                 continue;
             };
@@ -876,8 +889,11 @@ impl PoiManager {
         if self.chunks.remove(&chunk).is_none() {
             return;
         }
-        self.sections
-            .retain(|s, _| s.x != chunk.x || s.z != chunk.z);
+        if let Some(ys) = self.columns.remove(&chunk) {
+            for y in ys {
+                self.sections.remove(&SectionPos::new(chunk.x, y, chunk.z));
+            }
+        }
         self.centers.remove(&chunk);
         self.dirty.remove(&chunk);
     }
@@ -1040,5 +1056,214 @@ mod tests {
         s.visit(&|_| true, Occupancy::Any, &mut out);
         let xs: Vec<i32> = out.iter().map(|r| r.pos.x).collect();
         assert_eq!(xs, vec![1, 3, 5]);
+    }
+
+    /// The records of the chunks around `center` in Vanilla's order, answered by looking
+    /// through the sections of the whole dimension for every chunk: the reference of the
+    /// column index, before any distance filter.
+    fn reference_collect(
+        m: &PoiManager,
+        pred: &dyn Fn(PoiType) -> bool,
+        center: BlockPos,
+        radius: i32,
+        occupancy: Occupancy,
+    ) -> Vec<PoiRecord> {
+        let chunks = radius.div_euclid(16) + 1;
+        let c = center.chunk();
+        let mut out = Vec::new();
+        for z in c.z - chunks..=c.z + chunks {
+            for x in c.x - chunks..=c.x + chunks {
+                let chunk = ChunkPos::new(x, z);
+                if !m.is_loaded(chunk) {
+                    continue;
+                }
+                let mut ys: Vec<i32> = m
+                    .sections
+                    .keys()
+                    .filter(|s| s.x == chunk.x && s.z == chunk.z)
+                    .map(|s| s.y)
+                    .collect();
+                ys.sort_unstable();
+                for y in ys {
+                    if let Some(s) = m.sections.get(&SectionPos::new(chunk.x, y, chunk.z)) {
+                        s.visit(pred, occupancy, &mut out);
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    /// `getInSquare` as a full scan.
+    fn reference_in_square(
+        m: &PoiManager,
+        pred: &dyn Fn(PoiType) -> bool,
+        center: BlockPos,
+        radius: i32,
+        occupancy: Occupancy,
+    ) -> Vec<PoiRecord> {
+        let mut out = reference_collect(m, pred, center, radius, occupancy);
+        out.retain(|r| {
+            (r.pos.x - center.x).abs() <= radius && (r.pos.z - center.z).abs() <= radius
+        });
+        out
+    }
+
+    /// `getInRange` as a full scan.
+    fn reference_in_range(
+        m: &PoiManager,
+        pred: &dyn Fn(PoiType) -> bool,
+        center: BlockPos,
+        radius: i32,
+        occupancy: Occupancy,
+    ) -> Vec<PoiRecord> {
+        let mut out = reference_in_square(m, pred, center, radius, occupancy);
+        let r2 = f64::from(radius * radius);
+        out.retain(|r| r.pos.dist_sqr(center) <= r2);
+        out
+    }
+
+    /// The column index lists exactly the sections of `sections`, each column ascending, and
+    /// only chunks that are loaded.
+    fn assert_index_matches(m: &PoiManager) {
+        for pos in m.sections.keys() {
+            let ys = m
+                .columns
+                .get(&pos.chunk())
+                .unwrap_or_else(|| panic!("no column for {pos:?}"));
+            assert!(
+                ys.binary_search(&pos.y).is_ok(),
+                "section {pos:?} missing from its column {ys:?}"
+            );
+        }
+        for (chunk, ys) in &m.columns {
+            assert!(
+                m.is_loaded(*chunk),
+                "column {chunk:?} of a chunk that is not loaded"
+            );
+            assert!(
+                ys.windows(2).all(|w| w[0] < w[1]),
+                "column {chunk:?} unsorted"
+            );
+            for &y in ys {
+                assert!(
+                    m.sections.contains_key(&SectionPos::new(chunk.x, y, chunk.z)),
+                    "column {chunk:?} lists a section {y} that is not there"
+                );
+            }
+        }
+    }
+
+    /// A dimension whose chunks hold POI in different sections, one chunk without any, and
+    /// one record added at runtime into a section that did not exist when the chunk loaded.
+    fn loaded_world() -> PoiManager {
+        let blocks = Blocks(vec![
+            (3, 4, 5, state("composter")),
+            (
+                11,
+                2,
+                7,
+                state("red_bed").with("part", "head").expect("head"),
+            ),
+            (1, 1, 1, state("bell")),
+        ]);
+        let mut m = PoiManager::new_live();
+        let chunks: [(i32, i32, &[i32]); 6] = [
+            (0, 0, &[3, 4, 5]),
+            (1, 0, &[4]),
+            (0, 1, &[]),
+            (-1, -1, &[0, 7]),
+            (2, 2, &[4, 6]),
+            (-3, 4, &[2]),
+        ];
+        for (cx, cz, ys) in chunks {
+            let mut sections = ys
+                .iter()
+                .map(|&y| (y, &blocks as &dyn ChunkSectionBlocks));
+            m.load_chunk(ChunkPos::new(cx, cz), None, &mut sections);
+        }
+        // A job site in a section of chunk (1, 0) that the load did not create.
+        assert!(m.add(BlockPos::new(20, 80, 3), PoiType::Librarian));
+        assert_index_matches(&m);
+        m
+    }
+
+    #[test]
+    fn column_index_answers_queries_like_a_full_scan() {
+        let m = loaded_world();
+        let preds: [&dyn Fn(PoiType) -> bool; 2] = [&PoiType::is_job_site, &|_| true];
+        let centers = [
+            BlockPos::new(0, 64, 0),
+            BlockPos::new(8, 64, 8),
+            BlockPos::new(-16, 64, -16),
+            BlockPos::new(33, 70, 30),
+            BlockPos::new(-40, 64, 60),
+            BlockPos::new(100, 64, 100),
+        ];
+        for center in centers {
+            for radius in [0, 1, 15, 16, 17, 48] {
+                for occupancy in [Occupancy::Any, Occupancy::HasSpace, Occupancy::IsOccupied] {
+                    for pred in preds {
+                        assert_eq!(
+                            m.in_range(pred, center, radius, occupancy),
+                            reference_in_range(&m, pred, center, radius, occupancy),
+                            "center {center:?} radius {radius} {occupancy:?}"
+                        );
+                    }
+                }
+            }
+        }
+        // `getInSquare` goes through the same index.
+        let center = BlockPos::new(0, 64, 0);
+        assert_eq!(
+            m.in_square(PoiType::is_job_site, center, 48, Occupancy::Any),
+            reference_in_square(&m, &PoiType::is_job_site, center, 48, Occupancy::Any)
+        );
+        assert_eq!(
+            m.in_square(&|_| true, center, 17, Occupancy::IsOccupied),
+            reference_in_square(&m, &|_| true, center, 17, Occupancy::IsOccupied)
+        );
+    }
+
+    #[test]
+    fn column_index_follows_unload_and_reload() {
+        let mut m = loaded_world();
+        let center = BlockPos::new(0, 64, 0);
+        let before = m.in_range(&|_| true, center, 48, Occupancy::Any);
+        assert!(!before.is_empty());
+
+        m.unload_chunk(ChunkPos::new(0, 0));
+        assert_index_matches(&m);
+        let after = m.in_range(&|_| true, center, 48, Occupancy::Any);
+        assert_eq!(
+            after,
+            reference_in_range(&m, &|_| true, center, 48, Occupancy::Any)
+        );
+        assert!(after.len() < before.len());
+        assert!(
+            after.iter().all(|r| r.pos.chunk() != ChunkPos::new(0, 0)),
+            "an unloaded chunk still answers"
+        );
+
+        // Saving a chunk with several sections keeps them bottom up.
+        let saved = m.save_chunk(ChunkPos::new(2, 2)).expect("saved");
+        let Some(Tag::Compound(sections)) = saved.get("Sections") else {
+            panic!("no sections");
+        };
+        let keys: Vec<i32> = sections
+            .iter()
+            .filter_map(|(k, _)| k.parse::<i32>().ok())
+            .collect();
+        assert_eq!(keys, vec![4, 6]);
+
+        // And loading it again rebuilds the same index.
+        let mut n = PoiManager::new_live();
+        n.load_chunk(ChunkPos::new(2, 2), Some(saved), &mut std::iter::empty());
+        assert_index_matches(&n);
+        let center = BlockPos::new(32, 64, 32);
+        assert_eq!(
+            n.in_range(&|_| true, center, 48, Occupancy::Any),
+            reference_in_range(&n, &|_| true, center, 48, Occupancy::Any)
+        );
     }
 }

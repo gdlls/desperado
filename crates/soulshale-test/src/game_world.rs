@@ -331,12 +331,15 @@ fn command_server() -> &'static soulshale_server::Global {
             PathBuf::from,
         );
         let cache = std::fs::canonicalize(&cache).unwrap_or(cache);
-        #[cfg(unix)]
-        std::os::unix::fs::symlink(&cache, dir.join("cache")).expect("link the pack cache");
+        // The command server shares the one extracted Vanilla pack with every scenario server
+        // (`ServerBuilder::cache_dir`), where the link `dir/cache` used to stand. That link was
+        // a symlink, which only the Unix build made: on Windows this server downloaded the
+        // server jar and wrote some 9 900 files into its own directory on every run.
         let mut builder = soulshale_server::ServerBuilder::new(&dir);
         builder
             .vanilla_pack(soulshale_server::VanillaPack::Download)
-            .network(false);
+            .network(false)
+            .cache_dir(&cache);
         let server = builder.start().expect("scenario server starts");
         crate::assert_vanilla_profile(server.config().profile);
         let global = server.global().arc().expect("server global");
@@ -935,5 +938,23 @@ impl GameWorld {
         self.board_lent = false;
         soulshale_server::swap_scoreboard(global, &mut self.scoreboard);
         r
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    /// The headless command server shares the one extracted Vanilla pack, like the scenario
+    /// servers across dimensions: the builder takes the cache directory itself, so no run
+    /// downloads the server jar and extracts some 9 900 files into the command server's own
+    /// directory. That used to be a `dir/cache` symlink, which only the Unix build made.
+    #[test]
+    fn the_command_server_shares_the_vanilla_pack_cache() {
+        super::command_server();
+        let dir = std::env::temp_dir().join(format!("soulshale-scenario-{}", std::process::id()));
+        assert!(
+            !dir.join("cache").exists(),
+            "the command server directory has no cache of its own: {}",
+            dir.display()
+        );
     }
 }

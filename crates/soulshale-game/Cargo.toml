@@ -30,7 +30,12 @@ soulshale-datapack.workspace = true
 
 [dev-dependencies]
 getrandom.workspace = true
+microbench.workspace = true
 zip.workspace = true
+
+[[bench]]
+name = "poi"
+harness = false
 
 [lints]
 workspace = true

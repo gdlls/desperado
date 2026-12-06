@@ -47,6 +47,8 @@ pub fn stream(
     execution: Execution,
     sink: &mut dyn FnMut(&Trace, Frame) -> Result<bool, String>,
 ) -> Result<Trace, String> {
+    let progress = std::env::var_os("SOULSHALE_PROGRESS").is_some();
+    let started = std::time::Instant::now();
     let mut world = factory(&scenario.world, execution);
     for op in &scenario.setup {
         apply_in(world.as_mut(), scenario, op, false, &mut Vec::new())?;
@@ -54,6 +56,7 @@ pub fn stream(
     world.settle_light();
     world.add_entities(&scenario.entities, scenario.entity_seed)?;
     world.settle_light();
+    let built = started.elapsed();
     let mut trace = Trace::new(scenario.min, scenario.max);
     // Palette index per block state, filled as states show up.
     let mut cache = vec![u32::MAX; 1 << 16];
@@ -93,6 +96,18 @@ pub fn stream(
         if !sink(&trace, frame)? {
             break;
         }
+    }
+    if progress {
+        println!(
+            "  {} [{}] build {:.3} s, ticks {:.3} s",
+            scenario.name,
+            match execution {
+                Execution::Serial => "serial",
+                Execution::Parallel => "parallel",
+            },
+            built.as_secs_f64(),
+            (started.elapsed() - built).as_secs_f64()
+        );
     }
     Ok(trace)
 }
@@ -321,16 +336,26 @@ fn read_trace(path: &std::path::Path) -> Result<Trace, String> {
     Trace::parse(&text).map_err(|e| format!("{}: {e}", path.display()))
 }
 
+/// Whether the verify mode has two different runs to compare. The scenario world of
+/// [`crate::server_world::factory`] is a headless level unless the scenario crosses dimensions,
+/// and a headless level runs its whole tick on the calling thread under both executions: a
+/// second recording would repeat the first and prove nothing.
+fn verify_mode_applies(scenario: &Scenario) -> bool {
+    scenario.world.dimensions
+}
+
 /// Runs a scenario in verify mode and compares it with its golden (or blesses it).
 pub fn check(scenario: &Scenario, factory: WorldFactory) -> Result<(), String> {
-    let serial = record(scenario, factory, Execution::Serial)?;
-    let parallel = record(scenario, factory, Execution::Parallel)?;
-    let diff = serial.diff(&parallel, DIFF_LIMIT);
-    if !diff.is_empty() {
-        return Err(format!(
-            "verify mode: the parallel run differs from the serial run:\n  {}",
-            diff.join("\n  ")
-        ));
+    let mut serial = record(scenario, factory, Execution::Serial)?;
+    if verify_mode_applies(scenario) {
+        let parallel = record(scenario, factory, Execution::Parallel)?;
+        let diff = serial.diff(&parallel, DIFF_LIMIT);
+        if !diff.is_empty() {
+            return Err(format!(
+                "verify mode: the parallel run differs from the serial run:\n  {}",
+                diff.join("\n  ")
+            ));
+        }
     }
     if bless_requested(&scenario.name) {
         let path = blessed_path(scenario);
@@ -354,7 +379,6 @@ pub fn check(scenario: &Scenario, factory: WorldFactory) -> Result<(), String> {
             expected.push(read_trace(&path)?);
         }
     }
-    let mut serial = serial;
     if scenario.world.client_view && !scenario.world.view_events {
         // Level and entity events only count where the scenario asks for them.
         for trace in expected.iter_mut().chain([&mut serial]) {
@@ -496,6 +520,10 @@ fn check_where(tier: Tier, factory: WorldFactory, skip: &[&str]) -> Vec<String> 
     // Scenarios are independent: run them on all cores, report in name order.
     let threads = std::thread::available_parallelism().map_or(1, std::num::NonZero::get);
     let next = std::sync::atomic::AtomicUsize::new(0);
+    // `SOULSHALE_PROGRESS` prints one line per scenario as it ends, with how long it took. The
+    // tier otherwise reports only at the very end, so a run that is cut short says nothing about
+    // which scenarios ran and which one was slow.
+    let progress = std::env::var_os("SOULSHALE_PROGRESS").is_some();
     let mut results: Vec<(usize, String)> = std::thread::scope(|scope| {
         let workers: Vec<_> = (0..threads.min(todo.len()))
             .map(|_| {
@@ -506,7 +534,17 @@ fn check_where(tier: Tier, factory: WorldFactory, skip: &[&str]) -> Vec<String> 
                         let Some(s) = todo.get(i) else {
                             return failed;
                         };
-                        if let Err(e) = check(s, factory) {
+                        let started = std::time::Instant::now();
+                        let outcome = check(s, factory);
+                        if progress {
+                            println!(
+                                "scenario {} {} in {:.3} s",
+                                s.name,
+                                if outcome.is_ok() { "ok" } else { "FAILED" },
+                                started.elapsed().as_secs_f64()
+                            );
+                        }
+                        if let Err(e) = outcome {
                             failed.push((i, format!("{}: {e}", s.name)));
                         }
                     }
@@ -519,10 +557,46 @@ fn check_where(tier: Tier, factory: WorldFactory, skip: &[&str]) -> Vec<String> 
             .collect()
     });
     for (i, s) in alone.iter().enumerate() {
-        if let Err(e) = check(s, factory) {
+        let started = std::time::Instant::now();
+        let outcome = check(s, factory);
+        if progress {
+            println!(
+                "scenario {} {} in {:.3} s",
+                s.name,
+                if outcome.is_ok() { "ok" } else { "FAILED" },
+                started.elapsed().as_secs_f64()
+            );
+        }
+        if let Err(e) = outcome {
             results.push((todo.len().saturating_add(i), format!("{}: {e}", s.name)));
         }
     }
     results.sort_by_key(|r| r.0);
     results.into_iter().map(|r| r.1).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::verify_mode_applies;
+    use crate::scenario::Scenario;
+
+    /// The verify mode records a second, parallel run only where the world has parallel tick
+    /// phases: the scenarios across dimensions, which run on the server. Both classes exist, and
+    /// the predicate is exactly the one `server_world::factory` dispatches on.
+    #[test]
+    fn verify_mode_covers_the_scenarios_across_dimensions() {
+        let scenarios = Scenario::all().expect("scenarios");
+        let across = scenarios
+            .iter()
+            .filter(|s| verify_mode_applies(s))
+            .count();
+        assert!(across > 0, "no scenario crosses dimensions");
+        assert!(
+            across < scenarios.len(),
+            "every scenario crosses dimensions"
+        );
+        for s in &scenarios {
+            assert_eq!(verify_mode_applies(s), s.world.dimensions, "{}", s.name);
+        }
+    }
 }

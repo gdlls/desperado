@@ -199,3 +199,58 @@ impl MerchantOffers {
         self.0.iter().position(|o| o.satisfied_by(buy_a, buy_b))
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn cost_with_max_stack_size(value: i32) -> ItemCost {
+        let mut bytes = Vec::new();
+        soulshale_protocol::codec::write_varint(&mut bytes, value);
+        ItemCost {
+            item: soulshale_data::item::ids::STICK.0,
+            count: 4,
+            components: vec![(
+                soulshale_protocol::components::ids::MAX_STACK_SIZE,
+                bytes.into(),
+            )],
+        }
+    }
+
+    /// A stored offer whose cost carries a `max_stack_size` below 1 used to panic the world
+    /// thread in `modified_cost_count` (`i32::clamp(1, max)` with `max < 1`), which stops the
+    /// whole server. The villager AI reads `cost_a()` whenever a player holds an item nearby.
+    #[test]
+    fn modified_cost_count_survives_a_hostile_max_stack_size() {
+        for value in [-1, 0, i32::MIN] {
+            let offer = MerchantOffer::new(
+                cost_with_max_stack_size(value),
+                None,
+                ItemStack::new(soulshale_data::item::ids::STICK.0, 1),
+                0,
+                12,
+                0,
+                0.05,
+                0,
+            );
+            assert_eq!(offer.modified_cost_count(&offer.base_cost_a), 1);
+            assert_eq!(offer.cost_a().count, 1, "component {value}");
+        }
+    }
+
+    /// A value inside the codec's range still caps the price.
+    #[test]
+    fn modified_cost_count_is_capped_by_a_valid_max_stack_size() {
+        let offer = MerchantOffer::new(
+            cost_with_max_stack_size(2),
+            None,
+            ItemStack::new(soulshale_data::item::ids::STICK.0, 1),
+            0,
+            12,
+            0,
+            0.05,
+            0,
+        );
+        assert_eq!(offer.modified_cost_count(&offer.base_cost_a), 2);
+    }
+}

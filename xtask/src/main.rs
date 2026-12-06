@@ -570,6 +570,69 @@ pub fn write(path: &Path, contents: &str) -> Result<()> {
     std::fs::write(path, contents).map_err(|e| format!("{}: {e}", path.display()))
 }
 
+/// The text without carriage returns: a checkout with `core.autocrlf` writes CRLF while the
+/// generated text uses LF, and the two describe the same document.
+pub fn normalize_newlines(text: &str) -> String {
+    text.replace("\r\n", "\n")
+}
+
+/// Whether a committed file has the content `generated` has, ignoring line endings. Generated
+/// files (the configuration reference, the eggs, the version list) are compared against the
+/// working tree, which Git checks out with CRLF on Windows: without this, every such check
+/// fails there whatever the committed content says.
+pub fn same_text(committed: &str, generated: &str) -> bool {
+    normalize_newlines(committed) == normalize_newlines(generated)
+}
+
+/// The current UTC time as `strftime` would print it for `format`, without a `date` command
+/// (which Windows does not have in this form): `%Y`, `%m`, `%d`, `%H`, `%M` and `%S`, the
+/// `%%` escape and nothing else.
+pub fn utc_stamp(format: &str) -> String {
+    let secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs());
+    let (y, m, d, h, min, s) = civil_from_unix(secs);
+    let mut out = String::with_capacity(format.len() + 8);
+    let mut chars = format.chars();
+    while let Some(c) = chars.next() {
+        if c != '%' {
+            out.push(c);
+            continue;
+        }
+        match chars.next() {
+            Some('Y') => out.push_str(&format!("{y:04}")),
+            Some('m') => out.push_str(&format!("{m:02}")),
+            Some('d') => out.push_str(&format!("{d:02}")),
+            Some('H') => out.push_str(&format!("{h:02}")),
+            Some('M') => out.push_str(&format!("{min:02}")),
+            Some('S') => out.push_str(&format!("{s:02}")),
+            Some('%') => out.push('%'),
+            other => {
+                out.push('%');
+                out.extend(other);
+            }
+        }
+    }
+    out
+}
+
+/// The UTC calendar fields of a Unix timestamp: year, month, day, hour, minute, second.
+/// Howard Hinnant's `civil_from_days`, shifted so that the era starts on 0000-03-01.
+fn civil_from_unix(secs: u64) -> (i64, u32, u32, u32, u32, u32) {
+    let days = (secs / 86_400) as i64;
+    let rem = (secs % 86_400) as u32;
+    let z = days + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = (z - era * 146_097) as u64; // 0..=146_096
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365; // 0..=399
+    let y = yoe as i64 + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100); // 0..=365
+    let mp = (5 * doy + 2) / 153; // 0..=11
+    let d = (doy - (153 * mp + 2) / 5 + 1) as u32; // 1..=31
+    let m = if mp < 10 { mp + 3 } else { mp - 9 } as u32; // 1..=12
+    (if m <= 2 { y + 1 } else { y }, m, d, rem / 3600, rem % 3600 / 60, rem % 60)
+}
+
 #[cfg(test)]
 mod profile_guard_tests {
     #[test]
@@ -580,5 +643,39 @@ mod profile_guard_tests {
         for bad in ["paper", "performance", "nonsense"] {
             assert!(super::require_vanilla_profile(Some(bad)).is_err(), "{bad}");
         }
+    }
+
+    #[test]
+    fn civil_from_unix_matches_known_timestamps() {
+        // 1970-01-01T00:00:00Z, the epoch.
+        assert_eq!(super::civil_from_unix(0), (1970, 1, 1, 0, 0, 0));
+        // 2001-09-09T01:46:40Z, 1e9 seconds after the epoch.
+        assert_eq!(super::civil_from_unix(1_000_000_000), (2001, 9, 9, 1, 46, 40));
+        // 2024-02-29T23:59:59Z, a leap day; 2024-03-01T00:00:00Z follows it.
+        assert_eq!(super::civil_from_unix(1_709_251_199), (2024, 2, 29, 23, 59, 59));
+        assert_eq!(super::civil_from_unix(1_709_251_200), (2024, 3, 1, 0, 0, 0));
+        // 2100-03-01T00:00:00Z: 2100 is not a leap year, so 2100-02-28 is the day before.
+        // (2100-01-01 is day 47 482; March 1 is 59 days later.)
+        assert_eq!(super::civil_from_unix(4_107_542_400), (2100, 3, 1, 0, 0, 0));
+        assert_eq!(super::civil_from_unix(4_107_542_400 - 86_400), (2100, 2, 28, 0, 0, 0));
+        // 2038-01-19T03:14:08Z, the 32-bit signed overflow point.
+        assert_eq!(super::civil_from_unix(2_147_483_648), (2038, 1, 19, 3, 14, 8));
+    }
+
+    #[test]
+    fn utc_stamp_formats_every_field() {
+        let f = super::utc_stamp("%Y%m%dT%H%M%SZ");
+        assert_eq!(f.len(), 16, "{f}");
+        assert!(f.ends_with('Z'), "{f}");
+        assert_eq!(&f[8..9], "T", "{f}");
+        assert!(f[..8].chars().all(|c| c.is_ascii_digit()), "{f}");
+        assert!(f[9..15].chars().all(|c| c.is_ascii_digit()), "{f}");
+        // The other layouts the callers use.
+        assert_eq!(super::utc_stamp("%Y-%m-%d").len(), 10);
+        assert_eq!(super::utc_stamp("%Y-%m-%d %H:%M").len(), 16);
+        // Unknown conversions and the escape stay as written.
+        assert_eq!(super::utc_stamp("100%%"), "100%");
+        assert_eq!(super::utc_stamp("%q"), "%q");
+        assert_eq!(super::utc_stamp("plain"), "plain");
     }
 }

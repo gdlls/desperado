@@ -21,9 +21,9 @@ impl HostingGlobal for Services {
 }
 
 /// Provides Mojang's server jar to plugins (`vanilla_server_jar`): the local copy the server
-/// was started with, or one kept in `<server dir>/cache`.
+/// was started with, or one kept in the server's cache directory.
 pub(super) fn server_jar(
-    dir: &std::path::Path,
+    cache: &std::path::Path,
     pack: &crate::net::VanillaPack,
 ) -> Option<soulshale_plugin_host::ServerJar> {
     let local = match pack {
@@ -31,7 +31,7 @@ pub(super) fn server_jar(
         crate::net::VanillaPack::Jar(jar) => Some(jar.clone()),
         crate::net::VanillaPack::Download => None,
     };
-    let cache = dir.join("cache");
+    let cache = cache.to_path_buf();
     Some(soulshale_plugin_host::ServerJar(Arc::new(move || {
         soulshale_datapack::vanilla::ensure_server_jar(&cache, local.as_deref())
             .map_err(|e| e.to_string())

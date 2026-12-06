@@ -28,7 +28,8 @@ use soulshale_data::block::BlockState;
 use crate::{Inner, Plugin, PluginHost};
 
 /// Reads a plugin's generator table: a table of this ABI whole, one from before ABI 1.17 up to
-/// its size (the later functions unset). `None` for null or a table too small.
+/// its size (the later functions unset). `None` for null, a table that is not aligned the way
+/// this host's record is, or a table too small.
 ///
 /// # Safety
 ///
@@ -36,10 +37,12 @@ use crate::{Inner, Plugin, PluginHost};
 pub(crate) unsafe fn read_table(
     table: *const abi::ChunkGeneratorProvider,
 ) -> Option<abi::ChunkGeneratorProvider> {
-    if table.is_null() {
+    // A table the plugin built for another target may not be aligned the way this record is;
+    // reading it anyway is undefined behaviour, so it is refused.
+    if table.is_null() || !table.is_aligned() {
         return None;
     }
-    // SAFETY: non-null; every version of the table starts with `size`.
+    // SAFETY: non-null and aligned; every version of the table starts with `size`.
     let size = unsafe { table.cast::<u32>().read() } as usize;
     if size >= size_of::<abi::ChunkGeneratorProvider>() {
         // SAFETY: a table of at least this ABI's size.
@@ -1033,4 +1036,105 @@ pub(crate) fn valid_generator_name(name: &str) -> bool {
         && name
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.'))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::ffi::c_void;
+
+    unsafe extern "C" fn create(
+        _: *mut c_void,
+        _: *const abi::WorldInfo,
+        _: *mut *mut c_void,
+    ) -> abi::Status {
+        status::OK
+    }
+
+    unsafe extern "C" fn generate(
+        _: *mut c_void,
+        _: *const abi::GenChunk,
+        _: usize,
+        _: usize,
+    ) -> abi::Status {
+        status::OK
+    }
+
+    unsafe extern "C" fn destroy(_: *mut c_void) {}
+
+    /// A table the plugin could have passed. Its function pointers must not be null: an
+    /// `Option` of the record uses a null one to tell `None` from `Some`.
+    fn table() -> abi::ChunkGeneratorProvider {
+        abi::ChunkGeneratorProvider {
+            size: abi::size_of::<abi::ChunkGeneratorProvider>(),
+            data_version: 1,
+            user: std::ptr::null_mut(),
+            create,
+            generate,
+            destroy,
+            steps: None,
+            run_step: None,
+        }
+    }
+
+    /// A table that is not aligned the way this host's record is would be undefined behaviour
+    /// to read, so it is refused; a table of this ABI, and one from before ABI 1.17, are read.
+    #[test]
+    #[allow(
+        clippy::cast_ptr_alignment,
+        clippy::cast_possible_truncation,
+        reason = "the misaligned pointer is the subject of the test; the sizes fit a u32"
+    )]
+    fn a_misaligned_table_is_refused_and_the_rest_is_read() {
+        // SAFETY: null is allowed.
+        assert!(unsafe { read_table(std::ptr::null()) }.is_none());
+
+        // Room for a record and a second one a byte further in, so that a pointer one byte
+        // past an aligned record is inside the buffer too.
+        let mut bytes = [0u8; size_of::<abi::ChunkGeneratorProvider>() + 8];
+        let base = bytes.as_mut_ptr();
+        let offset = base.align_offset(std::mem::align_of::<abi::ChunkGeneratorProvider>());
+        assert!(offset <= 8, "the buffer can hold an aligned record");
+        // SAFETY: `offset` keeps the record inside the buffer, which is longer than the record.
+        let aligned = unsafe { base.add(offset) }.cast::<abi::ChunkGeneratorProvider>();
+        assert!(aligned.is_aligned());
+        // SAFETY: one byte past the aligned record, still inside the buffer.
+        let misaligned = unsafe { base.add(offset + 1) }.cast::<abi::ChunkGeneratorProvider>();
+        assert!(!misaligned.is_aligned());
+        // A table this ABI's size, one byte in: what a plugin built for another target would
+        // look like. Reading it is undefined behaviour, so it is refused.
+        // SAFETY: inside the buffer; `write_unaligned` takes a pointer of any alignment.
+        unsafe {
+            misaligned
+                .cast::<u32>()
+                .write_unaligned(abi::size_of::<abi::ChunkGeneratorProvider>() as u32);
+        }
+        // SAFETY: `read_table` returns before it reads a misaligned table.
+        assert!(unsafe { read_table(misaligned) }.is_none());
+
+        // A table of this ABI.
+        // SAFETY: the record fits the buffer and is written before it is read.
+        unsafe { aligned.write(table()) };
+        // SAFETY: as above.
+        let read = unsafe { read_table(aligned) }.expect("a table of this ABI");
+        assert_eq!(read.size, abi::size_of::<abi::ChunkGeneratorProvider>() as u32);
+        assert_eq!(read.data_version, 1);
+
+        // A table from before ABI 1.17: the functions after `steps` are unset.
+        let before = std::mem::offset_of!(abi::ChunkGeneratorProvider, steps) as u32;
+        // SAFETY: as above.
+        unsafe { aligned.cast::<u32>().write(before) };
+        // SAFETY: as above.
+        let read = unsafe { read_table(aligned) }.expect("a table of the size before ABI 1.17");
+        assert_eq!(read.size, before);
+        assert_eq!(read.data_version, 1);
+        assert!(read.steps.is_none());
+        assert!(read.run_step.is_none());
+
+        // Anything smaller than that has no fields this host can use.
+        // SAFETY: as above.
+        unsafe { aligned.cast::<u32>().write(before - 1) };
+        // SAFETY: as above.
+        assert!(unsafe { read_table(aligned) }.is_none());
+    }
 }

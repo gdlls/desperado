@@ -392,8 +392,9 @@ pub struct EntityStore {
     ticking_chunks: FxHashSet<(i32, i32)>,
     /// UUID → entity (`EntityLookup.byUuid`). With duplicate UUIDs it names one of them.
     by_uuid: FxHashMap<u128, EntityId>,
-    /// Entities whose UUID another live entity had when they were added (not in `by_uuid`).
-    duplicate_uuids: usize,
+    /// How many live entities with a UUID `by_uuid` does *not* name, per UUID; only UUIDs that
+    /// actually occur more than once have an entry, so an empty map means no scan ever runs.
+    duplicates: FxHashMap<u128, u32>,
 }
 
 impl EntityStore {
@@ -411,6 +412,7 @@ impl EntityStore {
         self.removed.shrink_to_fit();
         self.ticking_chunks.shrink_to_fit();
         self.by_uuid.shrink_to_fit();
+        self.duplicates.shrink_to_fit();
     }
 
     /// Number of entities.
@@ -508,12 +510,7 @@ impl EntityStore {
         self.order_slot.push(slot);
         self.sections
             .insert(section, class_of(new.kind), new.kind, id, aabb);
-        match self.by_uuid.entry(new.uuid) {
-            std::collections::hash_map::Entry::Vacant(e) => {
-                e.insert(id);
-            }
-            std::collections::hash_map::Entry::Occupied(_) => self.duplicate_uuids += 1,
-        }
+        self.index_uuid(id, new.uuid);
         id
     }
 
@@ -528,12 +525,7 @@ impl EntityStore {
         }
         self.unindex_uuid(id, old);
         self.core.uuid[row] = uuid;
-        match self.by_uuid.entry(uuid) {
-            std::collections::hash_map::Entry::Vacant(e) => {
-                e.insert(id);
-            }
-            std::collections::hash_map::Entry::Occupied(_) => self.duplicate_uuids += 1,
-        }
+        self.index_uuid(id, uuid);
     }
 
     /// Removes an entity. The caller removes the returned kind row from its kind store and
@@ -563,27 +555,56 @@ impl EntityStore {
         Some(removed)
     }
 
+    /// Adds `id` to the UUID index. The first entity with a UUID is named by `by_uuid`; every
+    /// further one only raises that UUID's count in `duplicates`.
+    fn index_uuid(&mut self, id: EntityId, uuid: u128) {
+        match self.by_uuid.entry(uuid) {
+            std::collections::hash_map::Entry::Vacant(e) => {
+                e.insert(id);
+            }
+            std::collections::hash_map::Entry::Occupied(_) => {
+                let count = self.duplicates.entry(uuid).or_insert(0);
+                *count = count.saturating_add(1);
+            }
+        }
+    }
+
     /// Removes `id` from the UUID index before it leaves the columns; another entity with the
     /// same UUID takes its place.
     fn unindex_uuid(&mut self, id: EntityId, uuid: u128) {
         if self.by_uuid.get(&uuid) != Some(&id) {
-            self.duplicate_uuids = self.duplicate_uuids.saturating_sub(1);
+            self.unindex_duplicate(uuid);
             return;
         }
         self.by_uuid.remove(&uuid);
-        if self.duplicate_uuids > 0 {
+        // Only a UUID that really has a second holder needs the scan below.
+        if self.duplicates.contains_key(&uuid) {
             self.index_duplicate(id, uuid);
         }
     }
 
-    /// Indexes another live entity with `uuid` than `id`, if there is one (rare: duplicates).
+    /// One entity with `uuid` that `by_uuid` does not name left.
+    fn unindex_duplicate(&mut self, uuid: u128) {
+        if let Some(count) = self.duplicates.get_mut(&uuid) {
+            *count = count.saturating_sub(1);
+            if *count == 0 {
+                self.duplicates.remove(&uuid);
+            }
+        }
+    }
+
+    /// Indexes another live entity with `uuid` than `id`. Only reached while a UUID really has
+    /// more than one holder, so the scan is bounded by the number of duplicates of that one UUID
+    /// in time and by the store size in space.
     #[cold]
     fn index_duplicate(&mut self, id: EntityId, uuid: u128) {
+        #[cfg(test)]
+        DUPLICATE_SCANS.with(|c| c.set(c.get().wrapping_add(1)));
         let core = &self.core;
         if let Some(other) = (0..core.id.len()).find(|&r| core.uuid[r] == uuid && core.id[r] != id)
         {
             self.by_uuid.insert(uuid, core.id[other]);
-            self.duplicate_uuids -= 1;
+            self.unindex_duplicate(uuid);
         }
     }
 
@@ -964,5 +985,292 @@ impl EntityMut<'_> {
     #[inline]
     pub fn mark_data_dirty(&mut self) {
         self.store.core.flags[self.row].set(EntityFlags::DATA_DIRTY, true);
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    static DUPLICATE_SCANS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// How often [`EntityStore::index_duplicate`] scanned the columns since the last
+/// [`reset_duplicate_scans`] (test builds only).
+#[cfg(test)]
+pub fn duplicate_scans() -> usize {
+    DUPLICATE_SCANS.with(std::cell::Cell::get)
+}
+
+/// Starts counting [`duplicate_scans`] again (test builds only).
+#[cfg(test)]
+pub fn reset_duplicate_scans() {
+    DUPLICATE_SCANS.with(|c| c.set(0));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use soulshale_data::entity::ids;
+
+    /// `count` entities with the UUIDs `base..base + count`.
+    fn fill(store: &mut EntityStore, count: usize, base: u128) -> Vec<EntityId> {
+        (0..count)
+            .map(|n| {
+                let uuid = base + n as u128;
+                let net = NetworkId(i32::try_from(n).unwrap_or(0) + 1);
+                let pos = Vec3::new(n as f64, 64.0, 0.0);
+                store.spawn(NewEntity::new(ids::PLAYER, net, uuid, pos), |_| 0)
+            })
+            .collect()
+    }
+
+    /// xorshift64*: a deterministic sequence, so a failure can be replayed.
+    struct Rng(u64);
+
+    impl Rng {
+        fn next(&mut self) -> u64 {
+            self.0 ^= self.0 >> 12;
+            self.0 ^= self.0 << 25;
+            self.0 ^= self.0 >> 27;
+            self.0.wrapping_mul(0x2545_F491_4F6C_DD1D)
+        }
+
+        /// A value in `0..n` (`n > 0`).
+        fn below(&mut self, n: usize) -> usize {
+            let n = u64::try_from(n).unwrap_or(1).max(1);
+            usize::try_from(self.next() % n).unwrap_or(0)
+        }
+    }
+
+    /// The index as it was before duplicates were counted per UUID: one flat counter for the
+    /// whole store, and a scan of every row whenever an entity `by_uuid` names leaves. Rows
+    /// mirror the store's, including the swap-in of the last row on removal.
+    struct FlatIndex {
+        rows: Vec<(EntityId, u128)>,
+        named: FxHashMap<u128, EntityId>,
+        duplicate_uuids: usize,
+    }
+
+    impl FlatIndex {
+        fn new() -> FlatIndex {
+            FlatIndex {
+                rows: Vec::new(),
+                named: FxHashMap::default(),
+                duplicate_uuids: 0,
+            }
+        }
+
+        fn index(&mut self, id: EntityId, uuid: u128) {
+            match self.named.entry(uuid) {
+                std::collections::hash_map::Entry::Vacant(e) => {
+                    e.insert(id);
+                }
+                std::collections::hash_map::Entry::Occupied(_) => self.duplicate_uuids += 1,
+            }
+        }
+
+        fn unindex(&mut self, id: EntityId, uuid: u128) {
+            if self.named.get(&uuid) != Some(&id) {
+                self.duplicate_uuids = self.duplicate_uuids.saturating_sub(1);
+                return;
+            }
+            self.named.remove(&uuid);
+            if self.duplicate_uuids > 0
+                && let Some(&(other, _)) = self.rows.iter().find(|&&(i, u)| u == uuid && i != id)
+            {
+                self.named.insert(uuid, other);
+                self.duplicate_uuids -= 1;
+            }
+        }
+
+        fn spawn(&mut self, id: EntityId, uuid: u128) {
+            self.rows.push((id, uuid));
+            self.index(id, uuid);
+        }
+
+        fn set_uuid(&mut self, id: EntityId, uuid: u128) {
+            let Some(row) = self.rows.iter().position(|&(i, _)| i == id) else {
+                return;
+            };
+            let old = self.rows[row].1;
+            if old == uuid {
+                return;
+            }
+            self.unindex(id, old);
+            self.rows[row].1 = uuid;
+            self.index(id, uuid);
+        }
+
+        fn despawn(&mut self, id: EntityId) {
+            let Some(row) = self.rows.iter().position(|&(i, _)| i == id) else {
+                return;
+            };
+            let uuid = self.rows[row].1;
+            self.unindex(id, uuid);
+            self.rows.swap_remove(row);
+        }
+    }
+
+    /// The index names exactly the entity the flat-counter index named, through random
+    /// spawns, despawns and `set_uuid` calls over a UUID pool small enough to collide a lot.
+    #[test]
+    fn the_index_names_what_the_flat_counter_index_named() {
+        const POOL: u128 = 40;
+        const STEPS: usize = 20_000;
+        let mut rng = Rng(0x9E37_79B9_7F4A_7C15);
+        let mut store = EntityStore::new();
+        let mut flat = FlatIndex::new();
+        let mut live: Vec<EntityId> = Vec::new();
+        let mut network_id = 1;
+        for step in 0..STEPS {
+            let roll = rng.below(10);
+            if roll < 5 || live.is_empty() {
+                let uuid = rng.below(POOL as usize) as u128;
+                let net = NetworkId(network_id);
+                network_id += 1;
+                let id = store.spawn(NewEntity::new(ids::PLAYER, net, uuid, Vec3::ZERO), |_| 0);
+                flat.spawn(id, uuid);
+                live.push(id);
+            } else if roll < 8 {
+                let at = rng.below(live.len());
+                let id = live.swap_remove(at);
+                assert!(store.despawn(id).is_some(), "step {step}");
+                flat.despawn(id);
+            } else {
+                let at = rng.below(live.len());
+                let id = live[at];
+                let uuid = rng.below(POOL as usize) as u128;
+                store.set_uuid(id, uuid);
+                flat.set_uuid(id, uuid);
+            }
+            // The rows the model walks must be the store's rows, or the comparison below is
+            // about two different orders.
+            assert_eq!(flat.rows.len(), store.len(), "step {step}");
+            for (row, &(id, uuid)) in flat.rows.iter().enumerate() {
+                assert_eq!(store.row(id), Some(row), "step {step}");
+                assert_eq!(store.columns().uuid[row], uuid, "step {step}");
+            }
+            for uuid in 0..POOL {
+                assert_eq!(
+                    store.by_uuid(uuid),
+                    flat.named.get(&uuid).copied(),
+                    "step {step}, uuid {uuid}"
+                );
+            }
+        }
+        assert!(!live.is_empty(), "the sequence removed everything");
+    }
+
+    /// Leaving with a UUID nothing else holds does not scan the store, even while some *other*
+    /// UUID is held twice.
+    #[test]
+    fn a_unique_uuid_leaves_without_scanning_for_a_duplicate_somewhere_else() {
+        let mut store = EntityStore::new();
+        let all = fill(&mut store, 10_000, 1);
+        // A second holder of the first entity's UUID, at the far end of the store.
+        let dup = NewEntity::new(ids::PLAYER, NetworkId(99_999), 1, Vec3::ZERO);
+        store.spawn(dup, |_| 0);
+        assert_eq!(store.duplicates.len(), 1);
+        reset_duplicate_scans();
+        for &id in &all[1..101] {
+            assert!(store.despawn(id).is_some());
+        }
+        assert_eq!(
+            duplicate_scans(),
+            0,
+            "removing an entity with a unique UUID scanned the columns"
+        );
+    }
+
+    /// A UUID held more than once: the entity the index names hands over to another holder,
+    /// the count follows, and the last holder leaves without a scan.
+    #[test]
+    fn a_second_holder_takes_over_when_the_named_one_leaves() {
+        let mut store = EntityStore::new();
+        let at = |n: i32| NewEntity::new(ids::PLAYER, NetworkId(n), 7, Vec3::ZERO);
+        let first = store.spawn(at(1), |_| 0);
+        let second = store.spawn(at(2), |_| 0);
+        let third = store.spawn(at(3), |_| 0);
+        assert_eq!(store.by_uuid(7), Some(first));
+        assert_eq!(store.duplicates.get(&7), Some(&2));
+
+        reset_duplicate_scans();
+        assert!(store.despawn(first).is_some());
+        assert_eq!(store.by_uuid(7), Some(second), "the lowest other row");
+        assert_eq!(store.duplicates.get(&7), Some(&1));
+
+        assert!(store.despawn(second).is_some());
+        assert_eq!(store.by_uuid(7), Some(third));
+        assert_eq!(store.duplicates.get(&7), None, "the last duplicate is gone");
+
+        assert!(store.despawn(third).is_some());
+        assert_eq!(store.by_uuid(7), None);
+        assert!(store.duplicates.is_empty());
+        assert_eq!(duplicate_scans(), 2, "only the two hand-overs scan");
+    }
+
+    /// A `set_uuid` that lands on a UUID already held counts as a duplicate of that UUID, and
+    /// one that leaves a doubly held UUID hands it over.
+    #[test]
+    fn set_uuid_counts_duplicates_per_uuid() {
+        let mut store = EntityStore::new();
+        let at = |n: i32, uuid: u128| NewEntity::new(ids::PLAYER, NetworkId(n), uuid, Vec3::ZERO);
+        let a = store.spawn(at(1, 1), |_| 0);
+        let b = store.spawn(at(2, 2), |_| 0);
+        assert!(store.duplicates.is_empty());
+
+        // `b` becomes the second holder of UUID 1.
+        store.set_uuid(b, 1);
+        assert_eq!(store.by_uuid(1), Some(a), "the first holder stays named");
+        assert_eq!(store.duplicates.get(&1), Some(&1));
+
+        // `a` gives up UUID 1 — `b` takes over — and becomes the only holder of UUID 3.
+        store.set_uuid(a, 3);
+        assert_eq!(store.by_uuid(1), Some(b));
+        assert_eq!(store.duplicates.get(&1), None, "the last duplicate is gone");
+        assert_eq!(store.by_uuid(3), Some(a));
+        assert!(store.duplicates.is_empty());
+
+        // `b` gives up UUID 1 for good and becomes the second holder of UUID 3.
+        store.set_uuid(b, 3);
+        assert_eq!(store.by_uuid(1), None);
+        assert_eq!(store.by_uuid(3), Some(a));
+        assert_eq!(store.duplicates.get(&3), Some(&1));
+    }
+
+    /// What a despawn costs while one duplicate UUID is in the store, and while none is.
+    #[test]
+    #[allow(
+        clippy::cast_precision_loss,
+        reason = "nanoseconds per despawn: the ratio is what is read, not the exact value"
+    )]
+    #[ignore = "benchmark: cargo test -p soulshale-world --profile release-fast --lib -- --ignored duplicate_uuid_despawn_bench --nocapture"]
+    fn duplicate_uuid_despawn_bench() {
+        const N: usize = 10_000;
+        const DESPAWNS: usize = 1_000;
+        for with_duplicate in [false, true] {
+            let mut samples = Vec::new();
+            for _ in 0..7 {
+                let mut store = EntityStore::new();
+                let all = fill(&mut store, N, 1);
+                if with_duplicate {
+                    // A second entity with the UUID of the first one.
+                    let dup = NewEntity::new(ids::PLAYER, NetworkId(99_999), 1, Vec3::ZERO);
+                    store.spawn(dup, |_| 0);
+                }
+                let started = std::time::Instant::now();
+                for &id in &all[1..=DESPAWNS] {
+                    assert!(store.despawn(id).is_some());
+                }
+                let per = started.elapsed().as_nanos() as f64 / DESPAWNS as f64;
+                samples.push(per);
+            }
+            samples.sort_by(f64::total_cmp);
+            println!(
+                "duplicate in store: {with_duplicate:5} — median {:.0} ns/despawn (best {:.0}, worst {:.0})",
+                samples[samples.len() / 2],
+                samples[0],
+                samples[samples.len() - 1],
+            );
+        }
     }
 }

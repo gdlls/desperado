@@ -132,11 +132,27 @@ fn copy_nodes(spec: &abi::CommandSpec) -> Result<Vec<Node>, String> {
     if spec.stride < size_of::<abi::CommandNode>() {
         return Err("command node records are too small".into());
     }
-    let raw = (0..spec.count).map(|i| {
-        // SAFETY: the plugin passes `count` records `stride` bytes apart, valid for the call.
-        unsafe { *spec.nodes.byte_add(i * spec.stride) }
-    });
-    raw.enumerate().map(|(i, raw)| copy_node(i, &raw)).collect()
+    // The offset of the last record must be one pointer arithmetic can express: a stride that
+    // overflows `count * stride` would wrap and read the first records again, or past whatever
+    // the plugin passed.
+    let span = spec
+        .count
+        .checked_mul(spec.stride)
+        .ok_or("command node records are too far apart")?;
+    if span > isize::MAX as usize {
+        return Err("command node records are too far apart".into());
+    }
+    (0..spec.count)
+        .map(|i| {
+            let at = i
+                .checked_mul(spec.stride)
+                .ok_or("command node records are too far apart")?;
+            // SAFETY: the plugin passes `count` records `stride` bytes apart, valid for the
+            // call, and `at` is below the span checked above.
+            let raw = unsafe { &*spec.nodes.byte_add(at) };
+            copy_node(i, raw)
+        })
+        .collect()
 }
 
 /// The nodes of an ABI 2 spec (the node records of both ABIs have the same fields).
@@ -984,6 +1000,66 @@ mod tests {
             next.parse_command("dup x", &Op).map(|p| p.command).ok(),
             Some(1)
         );
+    }
+
+    /// A plugin's node records: the root literal and one argument below it.
+    fn raw_nodes() -> [abi::CommandNode; 2] {
+        let literal = abi::CommandNode {
+            parent: abi::limits::ROOT,
+            kind: abi::node::LITERAL,
+            name: abi::Str::new("early"),
+            arg_type: 0,
+            has_min: 0,
+            min: 0.0,
+            has_max: 0,
+            max: 0.0,
+            level: 0,
+            permission: abi::Str::new(""),
+            executes: 1,
+            suggests: 0,
+        };
+        let argument = abi::CommandNode {
+            parent: 0,
+            kind: abi::node::ARGUMENT,
+            name: abi::Str::new("word"),
+            arg_type: abi::arg::WORD,
+            ..literal
+        };
+        [literal, argument]
+    }
+
+    fn spec_of(nodes: &[abi::CommandNode], stride: usize) -> abi::CommandSpec {
+        abi::CommandSpec {
+            size: abi::size_of::<abi::CommandSpec>(),
+            nodes: nodes.as_ptr(),
+            count: nodes.len(),
+            stride,
+            execute,
+            suggest: None,
+            user: std::ptr::null_mut(),
+        }
+    }
+
+    /// Nodes at the stride they were built with are copied; a stride whose offsets overflow
+    /// pointer arithmetic is refused before a record is read.
+    #[test]
+    fn a_stride_that_overflows_is_refused() {
+        let nodes = raw_nodes();
+        let copied = copy_nodes(&spec_of(&nodes, size_of::<abi::CommandNode>()));
+        let copied = copied.expect("the nodes are valid");
+        assert_eq!(copied.len(), 2);
+        assert_eq!(copied[0].name, "early");
+        assert!(copied[0].literal);
+        assert_eq!(copied[1].name, "word");
+        assert_eq!(copied[1].parent, Some(0));
+
+        // `count * stride` overflows: the offset of the second record cannot be expressed.
+        let overflowing = spec_of(&nodes, usize::MAX);
+        assert!(copy_nodes(&overflowing).is_err());
+        // So does a stride below the record size, and one whose span is past `isize::MAX`.
+        assert!(copy_nodes(&spec_of(&nodes, 1)).is_err());
+        let far = spec_of(&nodes, isize::MAX as usize);
+        assert!(copy_nodes(&far).is_err());
     }
 
     #[test]

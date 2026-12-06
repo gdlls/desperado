@@ -840,6 +840,16 @@ fn schedule_recheck(level: &mut Level, state: BlockState, pos: BlockPos) {
     }
 }
 
+/// The entity types that can have a container open: players and copper golems. `recheck_open`
+/// asks the section index for these alone instead of walking every player and mob of the level.
+static VIEWERS: std::sync::LazyLock<soulshale_world::entity::KindSet> =
+    std::sync::LazyLock::new(|| {
+        soulshale_world::entity::KindSet::of(&[
+            soulshale_data::entity::ids::PLAYER,
+            crate::mob::Kind::CopperGolem.type_id(),
+        ])
+    });
+
 /// `tick` of chests, barrels and ender chests: `recheckOpen` (`recheckOpeners`): the viewers
 /// are counted again from the players and copper golems that have the container open near it
 /// (a viewer that left without closing no longer counts); while any remain, again in 5 ticks.
@@ -852,56 +862,45 @@ fn recheck_open(level: &mut Level, state: BlockState, pos: BlockPos) {
     // `getEntitiesWithContainerOpen`: the box of the block inflated by the interaction range
     // (a player's 4.5) plus 4.
     let range = 4.5 + 4.0;
-    let (min, max) = (
-        Vec3::new(
-            f64::from(pos.x) - range,
-            f64::from(pos.y) - range,
-            f64::from(pos.z) - range,
-        ),
-        Vec3::new(
-            f64::from(pos.x) + 1.0 + range,
-            f64::from(pos.y) + 1.0 + range,
-            f64::from(pos.z) + 1.0 + range,
-        ),
+    let area = Aabb::new(
+        f64::from(pos.x) - range,
+        f64::from(pos.y) - range,
+        f64::from(pos.z) - range,
+        f64::from(pos.x) + 1.0 + range,
+        f64::from(pos.y) + 1.0 + range,
+        f64::from(pos.z) + 1.0 + range,
     );
-    let near = |level: &Level, id: EntityId| {
-        level.entities.store.get(id).is_some_and(|e| {
-            let b = e.aabb();
-            b.max_x > min.x
-                && b.min_x < max.x
-                && b.max_y > min.y
-                && b.min_y < max.y
-                && b.max_z > min.z
-                && b.min_z < max.z
-        })
-    };
+    // Only a player and a copper golem can hold a container open, so the section index answers
+    // with those two types alone: a world full of other mobs costs nothing per open container.
+    let ents = &level.entities;
     let mut count = 0;
-    for (id, p) in level.entities.players.iter() {
-        if p.game_mode == soulshale_config::GameMode::Spectator || !near(level, id) {
-            continue;
+    ents.store.for_each_of_kinds_in(&area, &VIEWERS, |id| {
+        if let Some(p) = ents.player(id) {
+            if p.game_mode == soulshale_config::GameMode::Spectator {
+                return;
+            }
+            let viewing = p.inventory.container.as_ref().is_some_and(|m| {
+                m.storage_positions()
+                    .into_iter()
+                    .flatten()
+                    .any(|v| v == pos)
+            });
+            if viewing {
+                count += 1;
+            }
+        } else if let Some(m) = ents.mob(id) {
+            if m.kind != crate::mob::Kind::CopperGolem {
+                return;
+            }
+            let golem = crate::mob::fam::mount::copper_golem::golem(m);
+            let open = golem.opened_chest.is_some_and(|(opened, c)| {
+                opened == pos || matches!(c, ContainerRef::Double(a, b) if a == pos || b == pos)
+            });
+            if open {
+                count += 1;
+            }
         }
-        let viewing = p.inventory.container.as_ref().is_some_and(|m| {
-            m.storage_positions()
-                .into_iter()
-                .flatten()
-                .any(|v| v == pos)
-        });
-        if viewing {
-            count += 1;
-        }
-    }
-    for (id, m) in level.entities.mobs.iter() {
-        if m.kind != crate::mob::Kind::CopperGolem || !near(level, id) {
-            continue;
-        }
-        let golem = crate::mob::fam::mount::copper_golem::golem(m);
-        let open = golem.opened_chest.is_some_and(|(opened, c)| {
-            opened == pos || matches!(c, ContainerRef::Double(a, b) if a == pos || b == pos)
-        });
-        if open {
-            count += 1;
-        }
-    }
+    });
     match level.block_entity_mut(pos) {
         Some(BlockEntity::Container(c)) => c.openers = count,
         Some(BlockEntity::EnderChest { openers }) => *openers = count,
@@ -1284,5 +1283,147 @@ impl Container {
                 save_items(&self.items, out);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{ContainerRef, recheck_open};
+    use crate::level::tests::flat_level;
+    use crate::level::{BlockEntity, Level, update};
+    use crate::mob::Kind;
+    use soulshale_base::{Aabb, BlockPos};
+    use soulshale_data::block::ids;
+
+    const SIDE: i32 = 64;
+    const MOBS: i32 = SIDE * SIDE;
+
+    /// A flat world with `MOBS` pigs on a grid and a chest in the middle of it.
+    fn crowded_level() -> (Level, BlockPos) {
+        let mut level = flat_level();
+        for i in 0..MOBS {
+            let x = (i % SIDE) - SIDE / 2;
+            let z = (i / SIDE) - SIDE / 2;
+            let nbt = format!(
+                "{{id:\"minecraft:pig\",Pos:[{x}.5d,-60.0d,{z}.5d],UUID:[I;{i},{i},{i},{i}]}}"
+            );
+            assert!(level.load_entity(soulshale_nbt::snbt::parse_compound(&nbt).expect("snbt")));
+        }
+        let chest = BlockPos::new(0, -60, 0);
+        assert!(level.set_block(chest, ids::CHEST.default_state(), update::ALL));
+        (level, chest)
+    }
+
+    /// A small generator of its own: the sequence has to be the same on every run.
+    struct Lcg(u64);
+
+    impl Lcg {
+        fn next(&mut self, bound: usize) -> usize {
+            self.0 = self
+                .0
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            ((self.0 >> 33) % bound as u64) as usize
+        }
+    }
+
+    /// The box `recheck_open` looks in: the block inflated by a player's interaction range plus 4.
+    fn viewer_box(pos: BlockPos) -> Aabb {
+        let range = 4.5 + 4.0;
+        Aabb::new(
+            f64::from(pos.x) - range,
+            f64::from(pos.y) - range,
+            f64::from(pos.z) - range,
+            f64::from(pos.x) + 1.0 + range,
+            f64::from(pos.y) + 1.0 + range,
+            f64::from(pos.z) + 1.0 + range,
+        )
+    }
+
+    /// The section index finds exactly the viewers a walk over every mob of the level finds:
+    /// copper golems that hold the chest open and whose box reaches the container's box.
+    #[test]
+    fn the_section_index_finds_the_viewers_a_full_scan_finds() {
+        let mut level = flat_level();
+        let chest = BlockPos::new(0, -60, 0);
+        assert!(level.set_block(chest, ids::CHEST.default_state(), update::ALL));
+        let mut rng = Lcg(0xc0ffee);
+        // Positions from -20 to 20 on each axis: some inside the ±8.5 box, some outside, and
+        // some whose box only reaches into it.
+        let kinds = ["copper_golem", "pig", "cow", "copper_golem", "sheep", "copper_golem"];
+        for i in 0..900 {
+            let x = rng.next(41) as i32 - 20;
+            let y = -60 + rng.next(9) as i32 - 4;
+            let z = rng.next(41) as i32 - 20;
+            let kind = kinds[rng.next(kinds.len())];
+            let nbt = format!(
+                "{{id:\"minecraft:{kind}\",Pos:[{x}.5d,{y}.0d,{z}.5d],UUID:[I;{i},{i},{i},{i}]}}"
+            );
+            assert!(level.load_entity(soulshale_nbt::snbt::parse_compound(&nbt).expect("snbt")));
+        }
+        // Every third copper golem holds the chest open; some name it as the second half of a
+        // double chest, which counts too.
+        let mut golems = 0;
+        for (_, m) in level.entities.mobs.iter_mut() {
+            if m.kind != Kind::CopperGolem {
+                continue;
+            }
+            golems += 1;
+            let other = BlockPos::new(1, -60, 0);
+            let reference = match golems % 3 {
+                0 => ContainerRef::Block(chest),
+                1 => ContainerRef::Double(other, chest),
+                _ => continue,
+            };
+            crate::mob::fam::mount::copper_golem::golem_mut(m).opened_chest =
+                Some((chest, reference));
+        }
+        assert!(golems > 100, "{golems} copper golems");
+        let area = viewer_box(chest);
+        let mut expected = 0;
+        for (id, m) in level.entities.mobs.iter() {
+            if m.kind != Kind::CopperGolem {
+                continue;
+            }
+            let open = crate::mob::fam::mount::copper_golem::golem(m)
+                .opened_chest
+                .is_some_and(|(opened, c)| {
+                    opened == chest || matches!(c, ContainerRef::Double(a, b) if a == chest || b == chest)
+                });
+            if open && level.entities.store.get(id).is_some_and(|e| e.aabb().intersects(&area)) {
+                expected += 1;
+            }
+        }
+        assert!(expected > 0, "the layout has viewers inside the box");
+        let state = level.block(chest);
+        recheck_open(&mut level, state, chest);
+        let openers = match level.block_entity(chest) {
+            Some(BlockEntity::Container(c)) => c.openers,
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(openers, expected, "the section index and the full scan agree");
+    }
+
+    /// Measures `recheck_open`, which every open chest, barrel and ender chest runs every five
+    /// ticks: it counts the viewers near the container.
+    /// `cargo test -p soulshale-game --release-fast -- --ignored recheck_open_bench --nocapture`.
+    #[test]
+    #[ignore = "benchmark: cargo test -p soulshale-game --release-fast -- --ignored recheck_open_bench --nocapture"]
+    fn recheck_open_bench() {
+        use std::time::Instant;
+
+        const CALLS: u32 = 20_000;
+        let (mut level, chest) = crowded_level();
+        let state = level.block(chest);
+        let start = Instant::now();
+        for _ in 0..CALLS {
+            recheck_open(&mut level, state, chest);
+        }
+        let elapsed = start.elapsed();
+        println!(
+            "{MOBS} mobs: {:?} per recheck, {:.2} ns per mob",
+            elapsed / CALLS,
+            elapsed.as_nanos() as f64 / f64::from(CALLS) / f64::from(MOBS)
+        );
     }
 }

@@ -1017,11 +1017,28 @@ fn recompute_path(t: &mut Tick<'_, '_>) {
     nav.has_delayed_recomputation = false;
 }
 
+// How often `block_shape_changed` ran on this thread (tests: the benchmarks report it, to tell
+// a full scan from a path that was never taken).
+#[cfg(test)]
+std::thread_local! {
+    static BLOCK_SHAPE_CHANGED_CALLS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// The number of `block_shape_changed` calls on this thread (tests only).
+#[cfg(test)]
+pub fn block_shape_changed_calls() -> usize {
+    BLOCK_SHAPE_CHANGED_CALLS.with(std::cell::Cell::get)
+}
+
 /// `ServerLevel.sendBlockUpdated` for the navigating mobs after the collision shape at `pos`
 /// changed: every mob whose remaining path passes near it (`shouldRecomputePath`) recomputes
 /// its path (`recomputePath`): at once if its last computation is more than 20 ticks ago,
 /// else on its next navigation tick.
 pub fn block_shape_changed(level: &mut crate::level::Level, pos: BlockPos) {
+    #[cfg(test)]
+    {
+        BLOCK_SHAPE_CHANGED_CALLS.with(|c| c.set(c.get() + 1));
+    }
     let mut due: Vec<soulshale_world::entity::EntityId> = Vec::new();
     {
         let ents = &level.entities;

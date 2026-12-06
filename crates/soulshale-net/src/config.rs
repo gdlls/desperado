@@ -103,8 +103,8 @@ pub struct NetConfig {
     pub keepalive_interval: Duration,
     /// Timeout of the session-server request. Default 10 s.
     pub auth_timeout: Duration,
-    /// Outbound bytes queued per connection before it is dropped as not reading (SEC-17).
-    /// Default 8 MiB.
+    /// What a connection may hold queued for it before it is dropped as not reading (SEC-17):
+    /// the payload of every queued message and what it costs to hold the message. Default 8 MiB.
     pub max_outbound_bytes: usize,
     /// Inbound play packets queued per connection for the world (SEC-17); a full queue kicks.
     /// Default 4096 (about a minute of a playing client's packets, so server lag spikes never

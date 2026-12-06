@@ -1,8 +1,10 @@
 //! Tests of the brain AI mobs: brains, spawn setup, NBT and synched data.
 
+use soulshale_base::random::{LegacyRandom, RandomSource};
+use soulshale_base::BlockPos;
 use soulshale_nbt::Compound;
 
-use super::{state, state_mut};
+use super::{JumpCandidates, state, state_mut};
 use crate::mob::brain::{Activity, MemValue, MemoryType as M};
 use crate::mob::fam::{SpawnContext, SpawnReason};
 use crate::mob::{Kind, MobData, kinds};
@@ -154,6 +156,135 @@ fn synched_data_uses_the_class_ids() {
     }
     assert_eq!(out[0], 16);
     assert!(out.contains(&17));
+}
+
+/// `WeightedRandom.getRandomItem` as a scan of the remaining weights plus `Vec::remove`: the
+/// behaviour [`JumpCandidates`] has to keep.
+fn reference_pick(slots: &mut Vec<(BlockPos, i32)>, roll: i64) -> Option<BlockPos> {
+    let total: i64 = slots.iter().map(|&(_, w)| i64::from(w)).sum();
+    if total <= 0 {
+        slots.clear();
+        return None;
+    }
+    let mut rest = roll;
+    let mut index = 0;
+    for (i, &(_, w)) in slots.iter().enumerate() {
+        rest -= i64::from(w);
+        if rest < 0 {
+            index = i;
+            break;
+        }
+    }
+    Some(slots.remove(index).0)
+}
+
+/// The weights of `LongJumpToRandomPos.start` around `me` (`w` and `h` half extents).
+fn cube_weights(me: BlockPos, w: i32, h: i32) -> Vec<(BlockPos, i32)> {
+    let mut out = Vec::new();
+    for z in me.z - w..=me.z + w {
+        for y in me.y - h..=me.y + h {
+            for x in me.x - w..=me.x + w {
+                let p = BlockPos::new(x, y, z);
+                if p != me {
+                    out.push((p, me.dist_sqr(p).ceil() as i32));
+                }
+            }
+        }
+    }
+    out
+}
+
+#[test]
+fn fenwick_picks_match_the_scan_and_remove() {
+    let me = BlockPos::new(3, -60, 7);
+    let mut cases: Vec<(String, Vec<(BlockPos, i32)>)> = Vec::new();
+    // The real shapes: a goat's 1 330 candidates and a frog's 404.
+    cases.push(("goat cube".into(), cube_weights(me, 5, 5)));
+    cases.push(("frog cube".into(), cube_weights(me, 4, 2)));
+    for n in [0usize, 1, 2, 3, 7, 16, 64, 257, 1024] {
+        let pos = |i: usize| BlockPos::new(i as i32, 0, 0);
+        cases.push((format!("n {n} all one"), (0..n).map(|i| (pos(i), 1)).collect()));
+        cases.push((
+            format!("n {n} ascending"),
+            (0..n).map(|i| (pos(i), i as i32 + 1)).collect(),
+        ));
+        cases.push((
+            format!("n {n} descending"),
+            (0..n).map(|i| (pos(i), n as i32 - i as i32)).collect(),
+        ));
+        let mut r = LegacyRandom::new(0x5EED + n as i64);
+        cases.push((
+            format!("n {n} random"),
+            (0..n)
+                .map(|i| (pos(i), r.next_int_bounded(97) + 1))
+                .collect(),
+        ));
+        // A weight of 0 is never a goat's, but `find` must not pick it either.
+        cases.push((
+            format!("n {n} with zeros"),
+            (0..n)
+                .map(|i| (pos(i), if i % 3 == 0 { 0 } else { 5 }))
+                .collect(),
+        ));
+    }
+
+    for (name, slots) in cases {
+        for seed in 0..3 {
+            let mut want = slots.clone();
+            let mut got = JumpCandidates::default();
+            for &(p, w) in &slots {
+                got.push(p, w);
+            }
+            got.seal();
+            let mut r = LegacyRandom::new(seed);
+            // Drain the whole list, then ask once more (the `total <= 0` exit).
+            for step in 0..=slots.len() {
+                let total: i64 = want.iter().map(|&(_, w)| i64::from(w)).sum();
+                let roll = if total <= 0 {
+                    0
+                } else {
+                    i64::from(r.next_int_bounded(i32::try_from(total).unwrap_or(i32::MAX)))
+                };
+                let a = reference_pick(&mut want, roll);
+                let b = got.pick(roll);
+                assert_eq!(a, b, "{name} seed {seed} step {step} roll {roll}");
+                assert_eq!(
+                    want.is_empty(),
+                    got.is_empty(),
+                    "{name} seed {seed} step {step}"
+                );
+            }
+            assert!(got.is_empty(), "{name} seed {seed}");
+            assert_eq!(got.pick(0), None, "{name} seed {seed}");
+        }
+    }
+}
+
+#[test]
+fn fenwick_total_follows_the_remaining_weights() {
+    let me = BlockPos::new(0, 0, 0);
+    let slots = cube_weights(me, 5, 5);
+    let mut got = JumpCandidates::default();
+    for &(p, w) in &slots {
+        got.push(p, w);
+    }
+    got.seal();
+    let mut r = LegacyRandom::new(11);
+    let mut want: i64 = slots.iter().map(|&(_, w)| i64::from(w)).sum();
+    for step in 0..slots.len() {
+        assert_eq!(got.total(), want, "step {step}");
+        let roll = i64::from(r.next_int_bounded(i32::try_from(want).unwrap()));
+        let p = got.pick(roll).expect("a candidate");
+        let w = slots
+            .iter()
+            .find(|&&(q, _)| q == p)
+            .map(|&(_, w)| i64::from(w))
+            .expect("picked from the list");
+        want -= w;
+    }
+    assert_eq!(got.total(), 0);
+    assert!(got.is_empty());
+    assert_eq!(got.pick(0), None, "nothing left to draw");
 }
 
 #[test]

@@ -60,16 +60,16 @@ impl Hardware {
     /// Measures or reads the hardware class and lowers the defaults on weak hardware; logs
     /// one line. Without the network (tests) the core score is not measured.
     /// Returns the budget of the limits the server runs under.
-    pub(crate) fn setup(dir: &Path, config: &mut Config, measure: bool) -> (Arc<Budget>, Hardware) {
+    pub(crate) fn setup(cache: &Path, config: &mut Config, measure: bool) -> (Arc<Budget>, Hardware) {
         let limits = Limits::detect(config.server.budget.cpu, config.server.budget.memory);
-        let hardware = Hardware::detect(dir, &limits, config.server.hardware.class, measure);
+        let hardware = Hardware::detect(cache, &limits, config.server.hardware.class, measure);
         let changes = hardware.adapt(config);
         hardware.log(config, &changes);
         let budget = Budget::new(limits, config.server.threads.compute_nice);
         (Arc::new(budget), hardware)
     }
 
-    fn detect(dir: &Path, limits: &Limits, class: HardwareClass, measure: bool) -> Hardware {
+    fn detect(cache: &Path, limits: &Limits, class: HardwareClass, measure: bool) -> Hardware {
         let steal = steal_share();
         let memory = limits.memory.or_else(total_memory);
         let mut hardware = Hardware {
@@ -88,7 +88,7 @@ impl Hardware {
             "not measured".clone_into(&mut hardware.source);
             return hardware;
         }
-        let (score, source) = cached_score(dir, limits);
+        let (score, source) = cached_score(cache, limits);
         hardware.score = Some(score);
         hardware.source = source;
         hardware.class = classify(score, hardware.cores, memory);
@@ -235,8 +235,8 @@ fn set_int(v: &toml::Value, value: i64) -> Option<toml::Value> {
 }
 
 /// The cached core score for this hardware, or a new measurement; with where it comes from.
-fn cached_score(dir: &Path, limits: &Limits) -> (u32, String) {
-    let path = dir.join("cache").join("hardware.toml");
+fn cached_score(cache: &Path, limits: &Limits) -> (u32, String) {
+    let path = cache.join("hardware.toml");
     let fingerprint = fingerprint(limits);
     let cached: Option<toml::Table> = std::fs::read_to_string(&path)
         .ok()
@@ -260,7 +260,7 @@ fn cached_score(dir: &Path, limits: &Limits) -> (u32, String) {
     table.insert("fingerprint".to_owned(), fingerprint.into());
     table.insert("score".to_owned(), i64::from(score).into());
     table.insert("runs".to_owned(), (runs + 1).into());
-    let written = std::fs::create_dir_all(path.parent().unwrap_or(dir))
+    let written = std::fs::create_dir_all(path.parent().unwrap_or(cache))
         .and_then(|()| std::fs::write(&path, table.to_string()));
     if let Err(e) = written {
         log::debug!("Cannot cache the hardware score in {}: {e}", path.display());

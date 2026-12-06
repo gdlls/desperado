@@ -45,6 +45,19 @@ pub fn out_dir(root: &Path) -> PathBuf {
     root.join("target/parity-coverage")
 }
 
+/// Where the JaCoCo data goes. The agent writes its `destfile` through the platform's native
+/// encoding and writes nothing at all, without a message, when the path has characters that
+/// encoding cannot represent — a checkout under a directory such as `코딩` on Windows. The
+/// data therefore goes to an ASCII path: the output directory when it is ASCII, else a
+/// directory of the temporary directory (which is ASCII on every system this runs on).
+fn exec_dir(out: &Path) -> PathBuf {
+    if out.as_os_str().is_ascii() {
+        out.join("exec")
+    } else {
+        std::env::temp_dir().join("soulshale-parity-coverage-exec")
+    }
+}
+
 /// The history file `--history` and `--trend` use when given no path.
 fn default_history(root: &Path) -> PathBuf {
     out_dir(root).join("history.jsonl")
@@ -86,17 +99,19 @@ pub fn run_coverage(root: &Path, args: &[&str]) -> Result<()> {
     let tools = root.join("target/vanilla/jacoco");
     let agent = fetch(&tools, AGENT)?;
     let cli = fetch(&tools, CLI)?;
-    let exec_dir = out.join("exec");
+    let exec_dir = exec_dir(&out);
     let work_dir = root.join("target/vanilla").join(&key.minecraft);
     // The last run's figures, for `--report-only`.
     let mut stats = crate::read_json(&out.join("coverage.json"))
         .map(|j| j["run"].clone())
         .unwrap_or_else(|_| json!({}));
     if !report_only {
-        for d in ["exec", "traces", "logs", "html"] {
+        for d in ["traces", "logs", "html"] {
             remove_dir(&out.join(d))?;
             std::fs::create_dir_all(out.join(d)).map_err(|e| e.to_string())?;
         }
+        remove_dir(&exec_dir)?;
+        std::fs::create_dir_all(&exec_dir).map_err(|e| e.to_string())?;
         let (classes, cp, broken) = golden::harness(root, &key)?;
         if broken
             .files
@@ -139,7 +154,7 @@ pub fn run_coverage(root: &Path, args: &[&str]) -> Result<()> {
                 .arg("dev.soulshale.extractor.golden.ScenarioRecorder");
             cmd
         };
-        let failed = record_all(&java, &scenarios, &out, jobs)?;
+        let failed = record_all(&java, &scenarios, &out, &exec_dir, jobs)?;
         println!(
             "coverage: recorded in {:.0} s, {} failed",
             started.elapsed().as_secs_f64(),
@@ -222,8 +237,7 @@ fn append_history(root: &Path, file: &Path, json: &Value) -> Result<()> {
         .flatten()
         .filter_map(|s| Some((s["name"].as_str()?.to_owned(), pct(s))))
         .collect();
-    let date =
-        crate::loadtest::command_output(Command::new("date").args(["-u", "+%Y-%m-%d %H:%M"]))?;
+    let date = crate::utc_stamp("%Y-%m-%d %H:%M");
     let commit = crate::loadtest::git(root, &["rev-parse", "--short=12", "HEAD"])
         .unwrap_or_else(|_| "unknown".to_owned());
     let run = &json["run"];
@@ -351,6 +365,7 @@ fn record_all(
     java: &(dyn Fn(&Path) -> Command + Sync),
     scenarios: &[PathBuf],
     out: &Path,
+    exec_dir: &Path,
     jobs: usize,
 ) -> Result<Vec<String>> {
     let queue: Mutex<VecDeque<usize>> = Mutex::new((0..scenarios.len()).collect());
@@ -376,7 +391,7 @@ fn record_all(
                         return;
                     }
                     let n = runs.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                    let mut cmd = java(&out.join("exec").join(format!("run-{n:04}.exec")));
+                    let mut cmd = java(&exec_dir.join(format!("run-{n:04}.exec")));
                     for &i in &chunk {
                         cmd.arg(&scenarios[i]).arg(trace(i));
                     }
@@ -415,8 +430,9 @@ fn record_all(
     Ok(failed.into_inner().unwrap_or_else(|e| e.into_inner()))
 }
 
-/// Waits for a recorder; one that makes no progress for [`STALL`] is stopped with SIGTERM (its
-/// shutdown hooks still write the coverage), then killed.
+/// Waits for a recorder; one that makes no progress for [`STALL`] is stopped with SIGTERM on
+/// Unix (its shutdown hooks still write the coverage), then killed. Windows has no signals: the
+/// process is ended there, which loses the coverage of the stalled JVM.
 fn watch(child: &mut std::process::Child, progress: impl Fn() -> usize) {
     let mut last = (progress(), Instant::now());
     loop {
@@ -427,9 +443,12 @@ fn watch(child: &mut std::process::Child, progress: impl Fn() -> usize) {
         if p != last.0 {
             last = (p, Instant::now());
         } else if last.1.elapsed() > STALL {
+            #[cfg(unix)]
             let _ = Command::new("kill")
                 .args(["-TERM", &child.id().to_string()])
                 .status();
+            #[cfg(windows)]
+            let _ = child.kill();
             let end = Instant::now() + Duration::from_secs(60);
             while Instant::now() < end && matches!(child.try_wait(), Ok(None)) {
                 std::thread::sleep(Duration::from_millis(200));
@@ -1024,4 +1043,39 @@ fn summarise(minecraft: &str, classes: &[Class], stats: Value) -> (Value, String
          parity fuzz` weights its scenarios by `coverage.json`.\n",
     );
     (json, md)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::exec_dir;
+    use std::path::Path;
+
+    /// The JaCoCo agent writes its `destfile` through the platform's native encoding and
+    /// writes nothing at all, without a message, when the path has characters that encoding
+    /// cannot represent: a run under `C:\Users\ghdrl\Documents\코딩\...` produced 84 recorder
+    /// JVMs and no coverage data at all. The data must therefore land on an ASCII path.
+    #[test]
+    fn the_coverage_data_lands_on_an_ascii_path() {
+        let ascii = Path::new("C:/soulshale-target/parity-coverage");
+        assert_eq!(exec_dir(ascii), ascii.join("exec"));
+        for out in [
+            Path::new("C:/Users/ghdrl/Documents/코딩/Desperado/soulshale/target/parity-coverage"),
+            Path::new("/home/사용자/soulshale/target/parity-coverage"),
+        ] {
+            let dir = exec_dir(out);
+            assert!(dir.as_os_str().is_ascii(), "{} is not ASCII", dir.display());
+            assert!(
+                !dir.starts_with(out),
+                "{} is still under the non-ASCII output directory",
+                dir.display()
+            );
+        }
+        // The fallback is only good if the temporary directory itself is ASCII.
+        let temp = std::env::temp_dir();
+        assert!(
+            temp.as_os_str().is_ascii(),
+            "{} is not ASCII",
+            temp.display()
+        );
+    }
 }

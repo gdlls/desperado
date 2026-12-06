@@ -516,7 +516,7 @@ fn suite(root: &Path, args: &[&str]) -> Result<()> {
     if publish && dirty {
         return Err("--publish needs a checkout without local changes".into());
     }
-    let stamp = loadtest::command_output(Command::new("date").args(["-u", "+%Y%m%dT%H%M%SZ"]))?;
+    let stamp = crate::utc_stamp("%Y%m%dT%H%M%SZ");
     let mut ctx = Ctx {
         host: loadtest::bench_host(),
         root,
@@ -1045,7 +1045,7 @@ fn nightly(root: &Path, args: &[&str]) -> Result<()> {
         )
     };
     xtask(&["bench", "all", "--publish"])?;
-    let date = loadtest::command_output(Command::new("date").args(["-u", "+%Y-%m-%d"]))?;
+    let date = crate::utc_stamp("%Y-%m-%d");
     let branch = format!("bench/results-{date}");
     let git = |args: &[&str]| crate::devenv::run(Command::new("git").current_dir(&tree).args(args));
     git(&["checkout", "--quiet", "-B", &branch])?;

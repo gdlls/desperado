@@ -482,18 +482,9 @@ pub fn start(b: &mut Behavior, t: &mut Tick<'_, '_>, _now: i64) {
             candidate,
             reached_at,
         } => {
-            // `findClosest(ramTargeting)`: the targeting test needs the mutable tick.
-            let mut chosen = None;
-            let list = brain_ref(t)
-                .entities(M::NearestVisibleLivingEntities)
-                .to_vec();
-            for id in list {
-                if ram_targetable(t, id) && sensing::visible_contains(t, id) {
-                    chosen = Some(id);
-                    break;
-                }
-            }
-            if let Some(target) = chosen {
+            // `findClosest(ramTargeting)`: the targeting test needs the mutable tick, which
+            // `visible_find_closest_mut` hands it inside the one pass over the list.
+            if let Some(target) = sensing::visible_find_closest_mut(t, ram_targetable) {
                 choose_ram_position(t, target, candidate, reached_at);
             }
         }
@@ -544,11 +535,12 @@ pub fn start(b: &mut Behavior, t: &mut Tick<'_, '_>, _now: i64) {
                         let p = BlockPos::new(x, y, z);
                         if p != me {
                             let weight = me.dist_sqr(p).ceil() as i32;
-                            s.jump_candidates.push((p, weight));
+                            s.jump_candidates.push(p, weight);
                         }
                     }
                 }
             }
+            s.jump_candidates.seal();
             if *jumper == Jumper::Frog {
                 // `LongJumpToPreferredBlock.start`.
                 *wanting_preferred = t.mob().random.next_float() < 0.5;
@@ -917,31 +909,19 @@ fn jump_candidate(
 }
 
 /// `WeightedRandom.getRandomItem` with the level random; removes the pick.
+/// `WeightedRandom.getRandomItem` with the level random; removes the pick.
 fn weighted_pick(t: &mut Tick<'_, '_>) -> Option<BlockPos> {
-    let total: i64 = state(t.mob_ref())
-        .jump_candidates
-        .iter()
-        .map(|c| i64::from(c.1))
-        .sum();
+    let total = state(t.mob_ref()).jump_candidates.total();
     if total <= 0 {
-        state_mut(t.mob()).jump_candidates.clear();
+        state_mut(t.mob()).jump_candidates.drain();
         return None;
     }
-    let mut roll = i64::from(
+    let roll = i64::from(
         t.env
             .random
             .next_int_bounded(i32::try_from(total).unwrap_or(i32::MAX)),
     );
-    let s = state_mut(t.mob());
-    let mut index = 0;
-    for (i, c) in s.jump_candidates.iter().enumerate() {
-        roll -= i64::from(c.1);
-        if roll < 0 {
-            index = i;
-            break;
-        }
-    }
-    Some(s.jump_candidates.remove(index).0)
+    state_mut(t.mob()).jump_candidates.pick(roll)
 }
 
 /// `LongJumpToRandomPos.defaultAcceptableLandingSpot` (frogs also accept water and lily

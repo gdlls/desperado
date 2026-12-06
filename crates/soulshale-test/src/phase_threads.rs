@@ -1,0 +1,117 @@
+//! A scheduler that runs the urgent jobs of the tick phases on helper threads and every
+//! background job inline.
+//!
+//! The scenario worlds run without network and with blocking chunk tickets, so background jobs
+//! (chunk generation, lighting, saving, compression) must stay synchronous: chunks have to
+//! arrive in the tick that asks for them, or a scenario's trace depends on timing. What can be
+//! measured with it is the *tick phases*: [`soulshale_server::Scheduler::spawn_urgent`] jobs
+//! (players' collisions and block walks worked out ahead, parallel tracking, fan-out, the mobs'
+//! path searches) go to `helpers` threads, and [`soulshale_server::Scheduler::help`] lets the
+//! waiting thread take part.
+//!
+//! [`soulshale_server::InlineScheduler`] is the same without the helpers.
+
+use std::collections::VecDeque;
+use std::sync::{Arc, Condvar, Mutex, PoisonError};
+use std::thread::JoinHandle;
+
+use soulshale_server::{Job, Scheduler};
+
+/// A scheduler with `helpers` threads for the urgent jobs of the tick phases and every
+/// background job inline (chunks generate and load in the tick that asks, as with
+/// [`soulshale_server::InlineScheduler`]).
+pub struct PhaseThreads {
+    queue: Arc<(Mutex<Queue>, Condvar)>,
+    helpers: usize,
+    threads: Mutex<Vec<JoinHandle<()>>>,
+}
+
+#[derive(Default)]
+struct Queue {
+    jobs: VecDeque<Job>,
+    stop: bool,
+}
+
+impl PhaseThreads {
+    /// `helpers` threads besides the thread that waits for a tick phase.
+    pub fn new(helpers: usize) -> PhaseThreads {
+        let queue: Arc<(Mutex<Queue>, Condvar)> = Arc::default();
+        let threads = (0..helpers)
+            .map(|_| {
+                let queue = Arc::clone(&queue);
+                std::thread::spawn(move || {
+                    loop {
+                        let job = {
+                            let (lock, ready) = &*queue;
+                            let mut q = lock.lock().unwrap_or_else(PoisonError::into_inner);
+                            loop {
+                                if let Some(job) = q.jobs.pop_front() {
+                                    break job;
+                                }
+                                if q.stop {
+                                    return;
+                                }
+                                q = ready.wait(q).unwrap_or_else(PoisonError::into_inner);
+                            }
+                        };
+                        job();
+                    }
+                })
+            })
+            .collect();
+        PhaseThreads {
+            queue,
+            helpers,
+            threads: Mutex::new(threads),
+        }
+    }
+}
+
+impl Scheduler for PhaseThreads {
+    fn workers(&self) -> usize {
+        0
+    }
+    fn phase_helpers(&self) -> usize {
+        self.helpers
+    }
+    fn spawn_urgent(&self, job: Job) {
+        let (lock, ready) = &*self.queue;
+        lock.lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .jobs
+            .push_back(job);
+        ready.notify_one();
+    }
+    fn spawn_background(&self, _priority: u32, job: Job) {
+        job();
+    }
+    fn help(&self) -> bool {
+        let job = self
+            .queue
+            .0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .jobs
+            .pop_front();
+        job.map(|job| job()).is_some()
+    }
+    fn spawn_thread(&self, name: String, body: Job) -> std::io::Result<JoinHandle<()>> {
+        std::thread::Builder::new().name(name).spawn(body)
+    }
+    fn shutdown(&self) {
+        let (lock, ready) = &*self.queue;
+        lock.lock().unwrap_or_else(PoisonError::into_inner).stop = true;
+        ready.notify_all();
+        let threads =
+            std::mem::take(&mut *self.threads.lock().unwrap_or_else(PoisonError::into_inner));
+        for thread in threads {
+            let _ = thread.join();
+        }
+    }
+}
+
+impl Drop for PhaseThreads {
+    fn drop(&mut self) {
+        self.shutdown();
+    }
+}

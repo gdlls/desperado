@@ -213,6 +213,25 @@ pub fn visible_find_closest(
     .flatten()
 }
 
+/// `NearestVisibleLivingEntities.findClosest(filter)` for a filter that needs the mutable tick
+/// (the line of sight test writes its per-tick cache). Same order, same `sees` cache as
+/// [`visible_find_closest`], but without the copy of the list the callers used to make.
+pub fn visible_find_closest_mut(
+    t: &mut Tick<'_, '_>,
+    filter: impl Fn(&mut Tick<'_, '_>, EntityId) -> bool,
+) -> Option<EntityId> {
+    with_visible(t, |t, v| {
+        for i in 0..v.entities.len() {
+            let id = v.entities[i];
+            if filter(t, id) && sees(t, v, i) {
+                return Some(id);
+            }
+        }
+        None
+    })
+    .flatten()
+}
+
 /// `NearestVisibleLivingEntities.findAll(filter)` into `out`.
 pub fn visible_find_all(
     t: &mut Tick<'_, '_>,

@@ -81,16 +81,23 @@ pub fn item_id(stack: &ItemStack) -> ItemId {
 }
 
 /// `getMaxStackSize`: the `max_stack_size` component, patched or default.
+///
+/// Vanilla's component codec is `ExtraCodecs.intRange(1, 99)`, so a valid item can never carry
+/// a smaller value. Values below 1 still reach here from stored NBT, from a plugin and from an
+/// imported world, and every caller divides, clamps or loops on the result: `MerchantOffer::
+/// modified_cost_count` clamps to `(1, max)` (a panic below 1) and `PlayerInventory::
+/// place_back_inner` splits `max - count` items per round (a loop that never ends at 0). The
+/// value is therefore floored at 1, which is what Vanilla's own `is_removed` branch returns.
 pub fn max_stack_size(stack: &ItemStack) -> i32 {
     if let Some(p) = stack.patch() {
         if let Some(v) = p.get(ids::MAX_STACK_SIZE).and_then(varint_value) {
-            return v;
+            return v.max(1);
         }
         if p.is_removed(ids::MAX_STACK_SIZE) {
             return 1;
         }
     }
-    i32::from(item_id(stack).info().max_stack_size)
+    i32::from(item_id(stack).info().max_stack_size).max(1)
 }
 
 /// `max_damage`, 0 if the stack has none.
@@ -776,6 +783,29 @@ pub fn attribute_value(base: f64, modifiers: &[(u8, f64)], min: f64, max: f64) -
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A `max_stack_size` component below 1 cannot come out of Vanilla's codec, but it does
+    /// come out of stored NBT, an imported world and plugins. Callers clamp and loop on it.
+    #[test]
+    fn max_stack_size_never_goes_below_one() {
+        let hostile = |value: i32| {
+            let mut bytes = Vec::new();
+            soulshale_protocol::codec::write_varint(&mut bytes, value);
+            let mut stack = ItemStack::new(soulshale_data::item::ids::STICK.0, 1);
+            stack.set_component(ids::MAX_STACK_SIZE, bytes.into());
+            stack
+        };
+        for value in [-1, 0, i32::MIN] {
+            let stack = hostile(value);
+            assert_eq!(max_stack_size(&stack), 1, "component {value}");
+            assert!(!is_stackable(&stack), "component {value}");
+        }
+        // A value inside the codec's range is untouched, and so is an item without the patch.
+        assert_eq!(max_stack_size(&hostile(16)), 16);
+        assert_eq!(max_stack_size(&hostile(99)), 99);
+        let plain = ItemStack::new(soulshale_data::item::ids::STICK.0, 1);
+        assert_eq!(max_stack_size(&plain), 64);
+    }
 
     #[test]
     fn sword_attack_damage_and_speed() {

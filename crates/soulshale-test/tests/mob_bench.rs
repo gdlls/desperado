@@ -2,8 +2,11 @@
 //! scenario server (`vanilla` profile, compute jobs inline). Prints the tick times. Run with
 //! `cargo test --release -p soulshale-test --test mob_bench -- --ignored --nocapture`;
 //! `MOBS=zombie,cow` picks the kinds (default: zombie, villager, cow, sheep, bat, cod),
-//! `COUNT` the number of mobs (default 1000) and `TICKS` the ticks (default 100). Under
-//! callgrind (`--toggle-collect='*mob_bench_step*'`) the cost per tick is the difference of a `TICKS=N` and a `TICKS=2N` run.
+//! `COUNT` the number of mobs (default 1000) and `TICKS` the ticks (default 100).
+//! `HELPERS=n` runs the tick phases' urgent jobs on `n` threads besides the tick thread
+//! (default 0: every compute job inline, as the scenarios run). Under callgrind
+//! (`--toggle-collect='*mob_bench_step*'`) the cost per tick is the difference of a `TICKS=N`
+//! and a `TICKS=2N` run.
 
 use soulshale_base::BlockPos;
 use soulshale_test::scenario::Scenario;
@@ -56,7 +59,15 @@ fn mob_scale_bench() {
         "entities": entities,
     });
     let scenario = Scenario::parse("mob_scale_bench", &text.to_string()).unwrap();
-    let mut world = soulshale_test::server_world::factory(&scenario.world, Execution::Serial);
+    let helpers: usize = env("HELPERS", 0);
+    let mut world = if helpers == 0 {
+        soulshale_test::server_world::factory(&scenario.world, Execution::Serial)
+    } else {
+        Box::new(
+            soulshale_test::server_world::ServerWorld::with_phase_threads(&scenario.world, helpers)
+                .unwrap_or_else(|e| panic!("{e}")),
+        ) as Box<dyn soulshale_test::world::ScenarioWorld>
+    };
     let water = parse_state("minecraft:water").unwrap();
     for i in 0..count {
         if kinds[i % kinds.len()].ends_with(":cod") {
@@ -100,7 +111,7 @@ fn mob_scale_bench() {
     let p = |q: f64| times[((times.len() - 1) as f64 * q) as usize];
     println!(
         "mob scale: {count} mobs of {kinds:?}, {} alive (state {state:016x}), {ticks} ticks, \
-         total {total:.1} ms, p50 {:.2} ms, p99 {:.2} ms",
+         helpers {helpers}, total {total:.1} ms, p50 {:.2} ms, p99 {:.2} ms",
         obs.len(),
         p(0.5),
         p(0.99)

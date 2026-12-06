@@ -130,6 +130,29 @@ fn invalid(message: String) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, message)
 }
 
+/// Where [`RegionFile::write_record`] is cut off, to test what a crash leaves behind.
+#[cfg(test)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum CrashPoint {
+    None,
+    /// After the record's sectors are written, before the header points to them.
+    BeforeHeader,
+    /// After the header points to the new record, before it replaces an external file.
+    BeforeReplace,
+}
+
+// The crash the next `RegionFile::write_record` stops at (thread-local: the tests of a crate
+// run in parallel threads).
+#[cfg(test)]
+thread_local! {
+    static CRASH: std::cell::Cell<CrashPoint> = const { std::cell::Cell::new(CrashPoint::None) };
+}
+
+#[cfg(test)]
+fn crash_point() -> CrashPoint {
+    CRASH.get()
+}
+
 impl RegionFile {
     /// Opens a region file; creates it if `create` is set, otherwise returns `None` when it does
     /// not exist.
@@ -383,7 +406,9 @@ impl RegionFile {
 
     /// Writes the record of a chunk (compression id, then the compressed bytes). New sectors
     /// are written before the header points to them, and the old ones stay reserved until the
-    /// next sync, so a crash leaves the old version readable.
+    /// next sync, so a crash leaves the old version readable. An external file that is already
+    /// there is the old version too: it is replaced only once the header points to the new
+    /// record.
     pub fn write_record(&mut self, pos: ChunkPos, record: &[u8]) -> io::Result<()> {
         let Some((&id, data)) = record.split_first() else {
             return Err(invalid(format!("chunk {pos:?}: empty record")));
@@ -395,10 +420,21 @@ impl RegionFile {
         let index = slot(pos);
         let external_path = self.external_path(pos);
         let needed = (data.len() + 5).div_ceil(SECTOR);
-        let (id, body): (u8, &[u8]) = if needed > MAX_SECTORS {
-            let tmp = external_path.with_extension("mcc.tmp");
+        let external = needed > MAX_SECTORS;
+        let tmp = external_path.with_extension("mcc.tmp");
+        // The external file that is already there holds the old record, whose compression id
+        // the header still names: it must stay as it is until the header points to the new
+        // record, or a crash would leave the old id with the new bytes. A file that is not
+        // there yet can be put in place first; a crash then leaves the old record in the region
+        // and an unused file.
+        let replaces = external && external_path.exists();
+        if external {
             fs::write(&tmp, data)?;
-            fs::rename(&tmp, &external_path)?;
+            if !replaces {
+                fs::rename(&tmp, &external_path)?;
+            }
+        }
+        let (id, body): (u8, &[u8]) = if external {
             (id | EXTERNAL, &[])
         } else {
             (id, data)
@@ -412,11 +448,25 @@ impl RegionFile {
         buffer.resize(count * SECTOR, 0);
         if let Err(e) = write_at(&self.file, &buffer, (start * SECTOR) as u64) {
             self.mark(start, count, false);
+            let _ = fs::remove_file(&tmp);
             return Err(e);
         }
+        #[cfg(test)]
+        if crash_point() == CrashPoint::BeforeHeader {
+            return Err(io::Error::other("injected crash before the header"));
+        }
         let offset = (start as u32) << 8 | count as u32;
-        self.set_entry(index, offset)?;
-        if id & EXTERNAL == 0 && external_path.exists() {
+        if let Err(e) = self.set_entry(index, offset) {
+            let _ = fs::remove_file(&tmp);
+            return Err(e);
+        }
+        #[cfg(test)]
+        if crash_point() == CrashPoint::BeforeReplace {
+            return Err(io::Error::other("injected crash before the replace"));
+        }
+        if replaces {
+            fs::rename(&tmp, &external_path)?;
+        } else if !external && external_path.exists() {
             fs::remove_file(external_path)?;
         }
         Ok(())
@@ -527,6 +577,152 @@ mod tests {
             assert_eq!(record.len(), 5001);
             assert_eq!(record[1], read.slot as u8);
         }
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// A directory of its own for a test, removed first so that nothing is left from an
+    /// earlier run.
+    fn fresh_dir(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir()
+            .join(format!("soulshale-region-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    /// Bigger than 255 sectors, so that it is stored in an external file.
+    fn external_record(byte: u8) -> Vec<u8> {
+        vec![byte; 2 * 1024 * 1024]
+    }
+
+    /// Bytes no compression shrinks, so that a record of them stays above 255 sectors whatever
+    /// the compression is.
+    #[allow(
+        clippy::cast_possible_truncation,
+        reason = "the top bits of a 64-bit generator are the ones worth keeping"
+    )]
+    fn incompressible(len: usize, seed: u64) -> Vec<u8> {
+        let mut state = seed;
+        (0..len)
+            .map(|_| {
+                state = state
+                    .wrapping_mul(6_364_136_223_846_793_005)
+                    .wrapping_add(1_442_695_040_888_963_407);
+                (state >> 33) as u8
+            })
+            .collect()
+    }
+
+    /// A crash before the header points to the new record must leave the old record and its
+    /// compression id together: an external file that is already there holds the old record,
+    /// so the new one must not replace it before the header names it.
+    #[test]
+    fn a_crash_before_the_header_keeps_the_old_external_record() {
+        let dir = fresh_dir("crash-header");
+        let path = dir.join("r.0.0.mca");
+        let pos = ChunkPos::new(3, 4);
+        let first = incompressible(2 * 1024 * 1024, 1);
+        let second = incompressible(2 * 1024 * 1024, 2);
+        {
+            let mut region = RegionFile::open(&path, true).unwrap().unwrap();
+            region.write(pos, Compression::None, &first).unwrap();
+            assert!(
+                dir.join("c.3.4.mcc").exists(),
+                "the first record is an external one"
+            );
+            // The second write replaces the external file and uses another compression.
+            CRASH.set(CrashPoint::BeforeHeader);
+            assert!(region.write(pos, Compression::Lz4, &second).is_err());
+        }
+        // The server starts again with what the crash left on disk.
+        let mut region = RegionFile::open(&path, false).unwrap().unwrap();
+        let (compression, data) = region.read(pos).unwrap().unwrap();
+        assert_eq!(
+            compression,
+            Compression::None,
+            "the header still names the old compression"
+        );
+        // Not `assert_eq!`: the records are megabytes long.
+        assert!(
+            data == first,
+            "the header points to the old record ({} bytes read, {} expected)",
+            data.len(),
+            first.len()
+        );
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// The window that stays: the header names the new record and the external file still
+    /// holds the old one. With the same compression the chunk reads as the old record, which
+    /// is a lost write and nothing else; with another compression the id and the bytes no
+    /// longer belong together (see `worklog/07`).
+    #[test]
+    #[allow(
+        clippy::manual_assert_eq,
+        reason = "the records are megabytes long; assert_eq! would print them"
+    )]
+    fn a_crash_before_the_replace_leaves_the_header_ahead_of_the_file() {
+        let dir = fresh_dir("crash-replace");
+        let path = dir.join("r.0.0.mca");
+        let pos = ChunkPos::new(3, 4);
+        let first = external_record(1);
+        let second = external_record(2);
+        {
+            let mut region = RegionFile::open(&path, true).unwrap().unwrap();
+            region.write(pos, Compression::None, &first).unwrap();
+            CRASH.set(CrashPoint::BeforeReplace);
+            assert!(region.write(pos, Compression::None, &second).is_err());
+        }
+        let mut region = RegionFile::open(&path, false).unwrap().unwrap();
+        let (compression, data) = region.read(pos).unwrap().unwrap();
+        assert_eq!(compression, Compression::None);
+        // Not `assert_eq!`: the records are megabytes long.
+        assert!(
+            data == first,
+            "the old record, a lost write ({} bytes read, {} expected)",
+            data.len(),
+            first.len()
+        );
+        // The write that was cut off left its temporary file behind; the next one overwrites
+        // it and the rename takes it away.
+        assert!(dir.join("c.3.4.mcc.tmp").exists());
+        CRASH.set(CrashPoint::None);
+        region.write(pos, Compression::None, &second).unwrap();
+        assert!(!dir.join("c.3.4.mcc.tmp").exists());
+        assert!(region.read(pos).unwrap().unwrap().1 == second);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// A chunk that moves from an external file into the region leaves no file behind, and a
+    /// chunk that moves out of the region gets one.
+    #[test]
+    #[allow(
+        clippy::manual_assert_eq,
+        reason = "the records are megabytes long; assert_eq! would print them"
+    )]
+    fn a_chunk_that_changes_between_region_and_external_file() {
+        let dir = fresh_dir("in-and-out");
+        let path = dir.join("r.0.0.mca");
+        let pos = ChunkPos::new(5, 6);
+        let big = external_record(7);
+        let small = vec![9u8; 10_000];
+        let mut region = RegionFile::open(&path, true).unwrap().unwrap();
+        assert!(!dir.join("c.5.6.mcc").exists());
+        region.write(pos, Compression::None, &big).unwrap();
+        assert!(dir.join("c.5.6.mcc").exists());
+        region.write(pos, Compression::None, &small).unwrap();
+        assert!(!dir.join("c.5.6.mcc").exists());
+        assert!(region.read(pos).unwrap().unwrap().1 == small);
+        // A crash before the header of the write that moves it out leaves the region record.
+        CRASH.set(CrashPoint::BeforeHeader);
+        assert!(region.write(pos, Compression::None, &big).is_err());
+        CRASH.set(CrashPoint::None);
+        assert!(region.read(pos).unwrap().unwrap().1 == small);
+        drop(region);
+        let mut region = RegionFile::open(&path, false).unwrap().unwrap();
+        assert!(region.read(pos).unwrap().unwrap().1 == small);
+        region.write(pos, Compression::None, &big).unwrap();
+        assert!(region.read(pos).unwrap().unwrap().1 == big);
         fs::remove_dir_all(dir).unwrap();
     }
 }

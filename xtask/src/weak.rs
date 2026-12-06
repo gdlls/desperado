@@ -183,14 +183,14 @@ pub fn run(root: &Path, args: &[&str]) -> Result<()> {
     let loadbot = bin_dir.join("loadbot");
 
     let commit = git(root, &["rev-parse", "--short=12", "HEAD"]).unwrap_or_default();
-    let stamp = command_output(Command::new("date").args(["-u", "+%Y%m%dT%H%M%SZ"]))?;
+    let stamp = crate::utc_stamp("%Y%m%dT%H%M%SZ");
     let out = base.join(&stamp);
     let dir = out.join("server");
     std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     // The Vanilla data pack is downloaded once and shared by all runs.
     let cache = base.join("cache");
     std::fs::create_dir_all(&cache).map_err(|e| format!("{}: {e}", cache.display()))?;
-    std::os::unix::fs::symlink(&cache, dir.join("cache")).map_err(|e| format!("cache: {e}"))?;
+    link_dir(&cache, &dir.join("cache"))?;
     crate::write(&dir.join("eula.txt"), "eula=true\n")?;
     crate::write(&dir.join("server.properties"), &properties(o.port))?;
 
@@ -299,6 +299,26 @@ fn properties(port: u16) -> String {
     ]
     .join("\n")
         + "\n"
+}
+
+/// Links the shared cache directory into a run directory: a symbolic link on Unix, a directory
+/// symbolic link on Windows (which needs `SeCreateSymbolicLink`: an elevated shell or developer
+/// mode).
+fn link_dir(target: &Path, at: &Path) -> Result<()> {
+    #[cfg(unix)]
+    return std::os::unix::fs::symlink(target, at).map_err(|e| format!("{}: {e}", at.display()));
+    #[cfg(windows)]
+    return std::os::windows::fs::symlink_dir(target, at).map_err(|e| {
+        format!(
+            "{}: {e} (a directory symbolic link needs an elevated shell or developer mode)",
+            at.display()
+        )
+    });
+    #[cfg(not(any(unix, windows)))]
+    {
+        let _ = (target, at);
+        Err("directory links need a Unix system or Windows".to_owned())
+    }
 }
 
 /// The CPUs this process may run on (`Cpus_allowed_list`, e.g. `0-3,8`).

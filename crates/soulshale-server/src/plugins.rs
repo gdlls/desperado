@@ -98,6 +98,7 @@ const BACKGROUND_PRIORITY: u32 = 1 << 20;
 /// Loads the plugins of `dir/plugins` with the `plugins.*` settings.
 pub(crate) fn load(
     dir: &std::path::Path,
+    cache: &std::path::Path,
     config: &Config,
     pack: &crate::net::VanillaPack,
 ) -> PluginHost {
@@ -119,7 +120,7 @@ pub(crate) fn load(
             pins: rules.pins.clone(),
             skip,
             data_version: soulshale_data::version::DATA_VERSION,
-            server_jar: hosting::server_jar(dir, pack),
+            server_jar: hosting::server_jar(cache, pack),
         },
     )
 }

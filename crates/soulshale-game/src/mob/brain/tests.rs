@@ -272,3 +272,162 @@ fn gates_run_one_child_and_behaviours_last_their_duration() {
         assert!(matches!(b.nodes[0].behavior, Behavior::Gate { .. }));
     });
 }
+
+/// `visible_find_closest_mut` returns what the per-entry `visible_contains` scan returns, for
+/// any mix of cached sights and any filter: the shape `PrepareRam` used before it moved to the
+/// one pass.
+#[test]
+fn visible_find_closest_mut_matches_the_per_entry_scan() {
+    for &n in &[0usize, 1, 2, 5, 17, 64] {
+        for pattern in 0..5u32 {
+            for skip in 0..3usize {
+                let (mut level, id) = level_with(Kind::Goat, 1);
+                let mut ids = Vec::new();
+                for i in 0..n {
+                    ids.push(crate::mob::spawn::add_mob(
+                        &mut level,
+                        MobData::new(Kind::Cow, i as i64),
+                        Vec3::new(1.5 + i as f64, -60.0, 1.5),
+                        0.0,
+                        crate::mob::fam::SpawnReason::Command,
+                    ));
+                }
+                let mut b = Brain::default();
+                b.register(MemoryType::NearestVisibleLivingEntities);
+                level.entities.mob_mut(id).expect("mob").brain = Some(Box::new(b));
+                let sight: Vec<u8> = (0..n)
+                    .map(|i| match pattern {
+                        0 => 1,
+                        1 => 2,
+                        2 => u8::try_from(i % 2 + 1).unwrap_or(1),
+                        3 => {
+                            if i == n / 2 {
+                                1
+                            } else {
+                                2
+                            }
+                        }
+                        _ => 0,
+                    })
+                    .collect();
+                // The filter of `ram_targetable` rejects some entries; `skip` picks one.
+                let reject = ids.get(skip).copied();
+                let filter = move |_: &mut Tick<'_, '_>, e: EntityId| Some(e) != reject;
+                // The `sees` cache is written by the scan, so each variant starts from the same
+                // memory.
+                let setup = |t: &mut Tick<'_, '_>| {
+                    let mut v = Visible::default();
+                    v.entities.extend_from_slice(&ids);
+                    v.sight.extend_from_slice(&sight);
+                    brain(t).set(
+                        MemoryType::NearestVisibleLivingEntities,
+                        MemValue::Visible(v),
+                    );
+                };
+                let per_entry = with_tick(&mut level, id, 0, |t| {
+                    setup(t);
+                    let list = brain_ref(t)
+                        .entities(MemoryType::NearestVisibleLivingEntities)
+                        .to_vec();
+                    let mut chosen = None;
+                    for e in list {
+                        if filter(t, e) && super::sensing::visible_contains(t, e) {
+                            chosen = Some(e);
+                            break;
+                        }
+                    }
+                    chosen
+                });
+                let one_pass = with_tick(&mut level, id, 0, |t| {
+                    setup(t);
+                    super::sensing::visible_find_closest_mut(t, filter)
+                });
+                assert_eq!(
+                    per_entry, one_pass,
+                    "n {n}, sight pattern {pattern}, rejecting entry {skip}"
+                );
+            }
+        }
+    }
+}
+
+/// The visible-list scan behind `PrepareRam`: `visible_contains` for every entry of the list
+/// (a linear search of the list per entry, plus a copy of it) against one
+/// `visible_find_closest_mut` pass. Both find the last entry, so both walk the whole list.
+#[test]
+#[ignore = "benchmark"]
+fn visible_list_scan_bench() {
+    use std::time::Instant;
+    for &n in &[32usize, 64, 128, 256, 512, 1024] {
+        let (mut level, id) = level_with(Kind::Goat, 1);
+        let mut ids = Vec::new();
+        for i in 0..n {
+            ids.push(crate::mob::spawn::add_mob(
+                &mut level,
+                MobData::new(Kind::Cow, i as i64),
+                Vec3::new(1.5 + i as f64, -60.0, 1.5),
+                0.0,
+                crate::mob::fam::SpawnReason::Command,
+            ));
+        }
+        let want = *ids.last().expect("at least one entry");
+        let mut b = Brain::default();
+        b.register(MemoryType::NearestVisibleLivingEntities);
+        level.entities.mob_mut(id).expect("mob").brain = Some(Box::new(b));
+        let rounds = 2000;
+        // Both variants reset the memory the same way; the reset alone is measured too, so the
+        // scan cost is the variant minus the reset. Every entry passes the filter and only the
+        // last one is visible, so both scans walk the whole list — the shape of `PrepareRam`,
+        // whose filter (`ram_targetable`) holds for every non-goat around it.
+        let reset = |t: &mut Tick<'_, '_>| {
+            let mut v = Visible::default();
+            v.entities.extend_from_slice(&ids);
+            v.sight.resize(ids.len(), 2);
+            if let Some(last) = v.sight.last_mut() {
+                *last = 1;
+            }
+            brain(t).set(
+                MemoryType::NearestVisibleLivingEntities,
+                MemValue::Visible(v),
+            );
+        };
+        let mut run = |scan: &dyn Fn(&mut Tick<'_, '_>) -> Option<EntityId>| {
+            let mut total = 0u128;
+            let mut found = None;
+            with_tick(&mut level, id, 0, |t| {
+                let started = Instant::now();
+                for _ in 0..rounds {
+                    reset(t);
+                    found = scan(t);
+                }
+                total = started.elapsed().as_nanos();
+            });
+            (total as f64 / rounds as f64, found)
+        };
+        let (base, _) = run(&|_| None);
+        let (nested, nested_found) = run(&|t| {
+            let list = brain_ref(t)
+                .entities(MemoryType::NearestVisibleLivingEntities)
+                .to_vec();
+            let mut chosen = None;
+            for e in list {
+                if super::sensing::visible_contains(t, e) {
+                    chosen = Some(e);
+                    break;
+                }
+            }
+            chosen
+        });
+        let (single, single_found) =
+            run(&|t| super::sensing::visible_find_closest_mut(t, |_, _| true));
+        assert_eq!(nested_found, Some(want), "the per-entry scan finds the last entry");
+        assert_eq!(single_found, Some(want), "the one pass finds the last entry");
+        println!(
+            "n {n:>5}: reset {base:>9.1} ns, per entry {nested:>10.1} ns, one pass {single:>9.1} ns \
+             -> scan {:.1} ns vs {:.1} ns, {:.1}x",
+            nested - base,
+            single - base,
+            (nested - base) / (single - base).max(1.0),
+        );
+    }
+}

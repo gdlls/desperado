@@ -148,7 +148,120 @@ fn comparator_subtracts_and_reads_a_composter() {
     assert_eq!(level.comparator_output(BlockPos::new(1, y, 0)), 0);
 }
 
-/// Measures a 48 × 48 wire plane powered from four redstone blocks below it, switched on and
+/// Measures the torch burnout bookkeeping on a field of torches whose supports are switched
+/// between a redstone block and stone on staggered 9 tick cycles, so that every torch turns off
+/// once every 9 ticks: 6 turns off inside the 60 tick window, just short of the 8 that burn it
+/// out, and the toggle lists stay as long as they can get. Prints the tick time distribution and
+/// the mean tick per position in a 64 tick period, which shows what a periodic sweep costs.
+/// `cargo test -p soulshale-game --release-fast -- --ignored torch_toggles_bench --nocapture`.
+#[test]
+#[ignore = "benchmark: cargo test -p soulshale-game --release-fast -- --ignored torch_toggles_bench --nocapture"]
+fn torch_toggles_bench() {
+    use std::time::{Duration, Instant};
+
+    use soulshale_worldgen::behaviour::PosExt;
+
+    const SIDE: i32 = 32;
+    const TICKS: usize = 768;
+    /// Ticks of one on/off cycle of a torch's support.
+    const PERIOD: usize = 9;
+    /// Ticks of the cycle the support is a redstone block.
+    const POWERED: usize = 4;
+    /// Ticks of the period the per-tick means are grouped by.
+    const GROUP: usize = 64;
+    let y = -60;
+    let mut level = flat_level();
+    // Two blocks apart, so that no torch powers a neighbour's support.
+    let supports: Vec<BlockPos> = (0..SIDE)
+        .flat_map(|x| (0..SIDE).map(move |z| BlockPos::new(x * 2, y, z * 2)))
+        .collect();
+    let mut powered = vec![false; supports.len()];
+    let stone = ids::STONE.default_state();
+    let block = ids::REDSTONE_BLOCK.default_state();
+    let mut times: Vec<Duration> = Vec::with_capacity(TICKS);
+    let mut switches = 0usize;
+    let phase = "setup";
+    let set = |level: &mut Level, pos: BlockPos, state: BlockState, phase: &str| {
+        assert!(
+            level.set_block(pos, state, update::ALL),
+            "{phase}: {pos:?} -> {state:?}"
+        );
+    };
+    for support in &supports {
+        set(&mut level, *support, stone, phase);
+        set(
+            &mut level,
+            support.above(),
+            ids::REDSTONE_TORCH.default_state(),
+            phase,
+        );
+    }
+    let phase = "cycle";
+    for t in 0..TICKS {
+        for (i, support) in supports.iter().enumerate() {
+            let want = (t + i) % PERIOD < POWERED;
+            if want != powered[i] {
+                powered[i] = want;
+                set(
+                    &mut level,
+                    *support,
+                    if want { block } else { stone },
+                    phase,
+                );
+                switches += 1;
+            }
+        }
+        let start = Instant::now();
+        tick(&mut level);
+        times.push(start.elapsed());
+    }
+    // With every support plain stone again, a torch that did not burn out relights. `set_block`
+    // reports no change for a support that already is stone.
+    for support in &supports {
+        let _ = level.set_block(*support, stone, update::ALL);
+    }
+    for _ in 0..10 {
+        tick(&mut level);
+    }
+    let burnt = supports
+        .iter()
+        .filter(|s| !level.block(s.above()).flag("lit"))
+        .count();
+    let total: Duration = times.iter().sum();
+    let mut sorted = times.clone();
+    sorted.sort_unstable();
+    let at = |q: usize| sorted[(sorted.len() - 1) * q / 100];
+    let worst_at = times
+        .iter()
+        .position(|&t| t == sorted[sorted.len() - 1])
+        .unwrap_or(0);
+    let mut groups = [Duration::ZERO; GROUP];
+    let mut counts = [0u32; GROUP];
+    for (t, &time) in times.iter().enumerate() {
+        groups[t % GROUP] += time;
+        counts[t % GROUP] += 1;
+    }
+    let group_mean = |i: usize| groups[i] / counts[i].max(1);
+    let torches = supports.len();
+    println!("{torches} torches, {switches} support switches, {burnt} burnt out");
+    println!(
+        "tick: mean {:?}, p50 {:?}, p95 {:?}, p99 {:?}, max {:?} (tick {worst_at})",
+        total / u32::try_from(TICKS).unwrap_or(1),
+        at(50),
+        at(95),
+        at(99),
+        sorted[sorted.len() - 1]
+    );
+    let cheapest = (0..GROUP).map(group_mean).min().unwrap_or_default();
+    let dearest = (0..GROUP).map(group_mean).max().unwrap_or_default();
+    let dearest_at = (0..GROUP).max_by_key(|&i| group_mean(i)).unwrap_or(0);
+    println!(
+        "mean per tick of a {GROUP} tick period: cheapest {cheapest:?}, dearest {dearest:?} (tick {dearest_at} of the period)"
+    );
+    assert_eq!(burnt, 0, "the cycle stays under the 8 toggles of a burnout");
+}
+
+/// Measures the 48 × 48 wire plane powered from four redstone blocks below it, switched on and
 /// off, with Vanilla's wire and with Alternate Current, and checks that both end with the same
 /// powers. `cargo test -p soulshale-game --release -- --ignored alternate_current_bench
 /// --nocapture`.

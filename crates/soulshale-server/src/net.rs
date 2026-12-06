@@ -155,13 +155,13 @@ pub(crate) fn load_world_packs(
 pub(crate) fn prepare(
     config: &Config,
     dir: &Path,
+    cache: &Path,
     level_dir: &Path,
     pack: &VanillaPack,
     player_store: &PlayerDataStore,
     phases: &mut crate::startup::StartupPhases,
 ) -> Result<Prepared, StartError> {
-    let cache = dir.join("cache");
-    let vanilla = vanilla_root(pack, &cache)?;
+    let vanilla = vanilla_root(pack, cache)?;
     phases.lap("vanilla pack");
     let language = vanilla
         .as_deref()
@@ -173,7 +173,7 @@ pub(crate) fn prepare(
     let selected = crate::packs::select(
         vanilla,
         level_dir,
-        &cache,
+        cache,
         (
             &properties.initial_enabled_packs,
             &properties.initial_disabled_packs,

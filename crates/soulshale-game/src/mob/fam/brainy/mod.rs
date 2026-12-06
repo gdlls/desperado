@@ -79,12 +79,152 @@ pub struct State {
     pub sniffer_state: u8,
     pub drop_seed_at_tick: i32,
     /// `LongJumpToRandomPos.jumpCandidates` and the not preferred ones of frogs.
-    pub jump_candidates: Vec<(BlockPos, i32)>,
+    pub jump_candidates: JumpCandidates,
     pub not_preferred: Vec<(BlockPos, i32)>,
     /// The frog's tongue target as wire value (network id + 1, 0 for none).
     pub tongue_net_id: i32,
     /// The air supply before `baseTick` (axolotls drying out).
     pub pre_air: i32,
+}
+
+/// `LongJumpToRandomPos.jumpCandidates`: positions with weights, drawn without replacement by
+/// `WeightedRandom.getRandomItem` until one is accepted. A goat fills 1 330 of them and
+/// `prepareLongJump` drains the whole list in one call, so a draw that scans the remaining
+/// weights, finds the slot and removes it costs O(n) each and O(n²) per drain. The weights
+/// still in the draw are kept in a Fenwick tree instead: the total is kept up to date and a
+/// roll finds its slot in O(log n), and a drawn slot keeps its place with weight 0 rather than
+/// shifting the slots behind it. Same draws, same slots, same order.
+#[derive(Clone, Debug, Default)]
+pub struct JumpCandidates {
+    /// Every candidate in the order of `BlockPos.betweenClosedStream`; a drawn one keeps its
+    /// slot (its weight is 0 in [`Self::tree`]).
+    slots: Vec<(BlockPos, i32)>,
+    /// Fenwick tree over the weights still in the draw (1-based, `slots.len() + 1` entries).
+    tree: Vec<i64>,
+    /// `slots.len()` when [`Self::seal`] last built the tree; `usize::MAX` while the slots
+    /// changed since, so a stale tree is never used.
+    sealed: usize,
+    /// The weights still in the draw.
+    total: i64,
+    /// The slots still in the draw.
+    remaining: usize,
+}
+
+impl JumpCandidates {
+    /// Whether no candidate is left to draw (`jumpCandidates.isEmpty()`).
+    #[inline]
+    pub fn is_empty(&self) -> bool {
+        self.remaining == 0
+    }
+
+    /// The number of candidates ever pushed (the slots, drawn or not).
+    #[inline]
+    pub fn len(&self) -> usize {
+        self.slots.len()
+    }
+
+    /// The weights still in the draw.
+    #[inline]
+    pub fn total(&self) -> i64 {
+        if self.sealed != self.slots.len() {
+            self.slots.iter().map(|&(_, w)| i64::from(w)).sum()
+        } else {
+            self.total
+        }
+    }
+
+    pub fn clear(&mut self) {
+        self.slots.clear();
+        self.tree.clear();
+        self.sealed = usize::MAX;
+        self.total = 0;
+        self.remaining = 0;
+    }
+
+    /// Leaves nothing to draw, as `jumpCandidates.clear()` did when the total ran out. The
+    /// tree keeps its shape, so the next [`Self::pick`] does not rebuild it and bring the
+    /// drawn candidates back.
+    pub fn drain(&mut self) {
+        self.tree.clear();
+        self.tree.resize(self.slots.len() + 1, 0);
+        self.total = 0;
+        self.remaining = 0;
+    }
+
+    pub fn push(&mut self, pos: BlockPos, weight: i32) {
+        self.slots.push((pos, weight));
+        self.sealed = usize::MAX;
+    }
+
+    /// Builds the tree once the slots are filled; [`Self::pick`] does it if it was not called.
+    pub fn seal(&mut self) {
+        let n = self.slots.len();
+        self.tree.clear();
+        self.tree.resize(n + 1, 0);
+        self.total = 0;
+        for (i, &(_, w)) in self.slots.iter().enumerate() {
+            let w = i64::from(w);
+            self.total += w;
+            let mut k = i + 1;
+            while k <= n {
+                self.tree[k] += w;
+                k += k & k.wrapping_neg();
+            }
+        }
+        self.sealed = n;
+        self.remaining = n;
+    }
+
+    #[inline]
+    fn add(&mut self, i: usize, delta: i64) {
+        let n = self.slots.len();
+        let mut k = i + 1;
+        while k <= n {
+            self.tree[k] += delta;
+            k += k & k.wrapping_neg();
+        }
+    }
+
+    /// The first slot whose prefix sum exceeds `roll`; a slot drawn already has weight 0, so it
+    /// is never the one (`roll` is below [`Self::total`], which is at most `i32::MAX`).
+    #[inline]
+    fn find(&self, roll: i64) -> usize {
+        let n = self.slots.len();
+        let mut pos = 0;
+        let mut rest = roll;
+        let mut step = 1;
+        while step * 2 <= n {
+            step *= 2;
+        }
+        while step > 0 {
+            let next = pos + step;
+            if next <= n && self.tree[next] <= rest {
+                pos = next;
+                rest -= self.tree[next];
+            }
+            step >>= 1;
+        }
+        debug_assert!(pos < n, "roll {roll} is not below the total");
+        pos.min(n.saturating_sub(1))
+    }
+
+    /// `WeightedRandom.getRandomItem` with a `roll` in `[0, total)`: the picked position, out
+    /// of the draw from now on.
+    pub fn pick(&mut self, roll: i64) -> Option<BlockPos> {
+        if self.sealed != self.slots.len() {
+            self.seal();
+        }
+        if self.total <= 0 || self.remaining == 0 {
+            self.drain();
+            return None;
+        }
+        let index = self.find(roll);
+        let (pos, weight) = self.slots[index];
+        self.add(index, -i64::from(weight));
+        self.total -= i64::from(weight);
+        self.remaining -= 1;
+        Some(pos)
+    }
 }
 
 /// The ticking mob's family state.

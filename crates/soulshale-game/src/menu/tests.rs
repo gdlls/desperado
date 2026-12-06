@@ -284,6 +284,56 @@ fn fuel_and_cooking_times() {
     assert!(r.cooking_for(CookingKind::Smoking, &iron).is_none());
 }
 
+/// How long a furnace's per-tick recipe lookup takes, and what it costs a furnace array.
+#[test]
+#[ignore = "benchmark: cargo test -p soulshale-game --profile release-fast --lib -- --ignored cooking_for_bench --nocapture"]
+fn cooking_for_bench() {
+    let data = install_data();
+    let r = &data.recipes;
+    println!("cooking recipes: {}", r.cooking.len());
+
+    // Every recipe with an input its own ingredient takes: what a working furnace looks up,
+    // spread over the whole list (the lookup stops where the recipe sits).
+    let mut own = Vec::new();
+    for c in &r.cooking {
+        let Some(&item) = c.ingredient.items().first() else {
+            continue;
+        };
+        let mut s = stack("raw_iron", 1);
+        s.item = item;
+        own.push((c.kind, s, true));
+    }
+    // An input no recipe of the kind takes: the whole list is walked.
+    let missing = stack("diamond", 1);
+    let none = vec![(CookingKind::Smelting, missing, false); 1];
+
+    let rounds = 20_000;
+    for (label, inputs) in [("own ingredient", &own), ("no recipe", &none)] {
+        let mut samples = Vec::new();
+        for _ in 0..7 {
+            let started = std::time::Instant::now();
+            let mut hits = 0usize;
+            for _ in 0..rounds {
+                for (kind, input, _) in inputs {
+                    hits += usize::from(r.cooking_for(*kind, input).is_some());
+                }
+            }
+            let per = started.elapsed().as_nanos() as f64 / (rounds * inputs.len()) as f64;
+            let expected = inputs.iter().filter(|(_, _, hit)| *hit).count() * rounds;
+            assert_eq!(hits, expected, "the lookups of {label} answer as expected");
+            samples.push(per);
+        }
+        samples.sort_by(f64::total_cmp);
+        println!(
+            "{label:>15} ({} inputs): median {:.1} ns/lookup, best {:.1} ns, worst {:.1} ns",
+            inputs.len(),
+            samples[samples.len() / 2],
+            samples[0],
+            samples[samples.len() - 1],
+        );
+    }
+}
+
 // --- Inventory crafting ----------------------------------------------------------------------
 
 #[test]

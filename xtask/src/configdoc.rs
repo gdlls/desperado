@@ -33,7 +33,7 @@ pub fn run(root: &Path, args: &[&str]) -> Result<()> {
 /// Fails if the committed reference differs from the generated one.
 pub fn check(root: &Path) -> Result<()> {
     let committed = crate::read(&root.join(DOC_PATH)).unwrap_or_default();
-    if committed != render() {
+    if !crate::same_text(&committed, &render()) {
         return Err(format!(
             "{DOC_PATH} is out of date with the configuration schema; run `cargo xtask config-docs`"
         ));
@@ -241,4 +241,26 @@ fn cell(doc: &str) -> String {
         .collect::<Vec<_>>()
         .join(" ")
         .replace('|', "\\|")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::render;
+
+    /// A checkout with `core.autocrlf` writes CRLF: the check must not report a difference for
+    /// line endings alone, or `cargo xtask egg --check` and its test fail on Windows whatever
+    /// the committed reference says.
+    #[test]
+    fn crlf_checkout_is_current() {
+        let crlf = render().replace('\n', "\r\n");
+        assert_ne!(crlf, render(), "the fixture must differ in line endings");
+        assert!(crate::same_text(&crlf, &render()));
+    }
+
+    /// A real difference still fails.
+    #[test]
+    fn a_changed_reference_is_not_current() {
+        let changed = render().replacen("| Key |", "| KeyX |", 1);
+        assert!(!crate::same_text(&changed, &render()));
+    }
 }

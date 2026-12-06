@@ -274,7 +274,7 @@ pub fn run(root: &Path, args: &[&str]) -> Result<()> {
     }
     let commit = git(root, &["rev-parse", "--short=12", "HEAD"])?;
     let dirty = !git(root, &["status", "--porcelain", "--untracked-files=no"])?.is_empty();
-    let stamp = command_output(Command::new("date").args(["-u", "+%Y%m%dT%H%M%SZ"]))?;
+    let stamp = crate::utc_stamp("%Y%m%dT%H%M%SZ");
     let out_dir = root.join("target/loadtest").join(&stamp);
     let plugins = o
         .plugins

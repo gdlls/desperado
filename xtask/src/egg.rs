@@ -301,7 +301,10 @@ pub fn run(root: &Path, args: &[&str]) -> Result<()> {
 /// eggs differ in what they share, or if the configuration reference is stale.
 pub fn check(root: &Path) -> Result<()> {
     crate::configdoc::check(root)?;
-    if crate::read(&root.join(VERSIONS_PATH)).unwrap_or_default() != render_versions(root)? {
+    if !crate::same_text(
+        &crate::read(&root.join(VERSIONS_PATH)).unwrap_or_default(),
+        &render_versions(root)?,
+    ) {
         return Err(format!(
             "{VERSIONS_PATH} lacks the Minecraft version or release channel of the sources; run \
              `cargo xtask egg`"
@@ -313,7 +316,7 @@ pub fn check(root: &Path) -> Result<()> {
         check_format(&egg)?;
         let path = kind.path();
         let committed = crate::read(&root.join(path)).unwrap_or_default();
-        if committed != egg {
+        if !crate::same_text(&committed, &egg) {
             return Err(format!(
                 "{path} is out of date with the configuration schema; run `cargo xtask egg`"
             ));

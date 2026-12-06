@@ -200,6 +200,8 @@ struct WorldThread {
 #[derive(Debug)]
 pub struct ServerBuilder {
     dir: PathBuf,
+    /// Where the Vanilla data pack and the hardware score are cached; `<dir>/cache` by default.
+    cache: Option<PathBuf>,
     scheduler: Slot<dyn Scheduler>,
     entity_tracker: Slot<dyn EntityTrackerProvider>,
     chunk_storage: Slot<dyn ChunkStoreProvider>,
@@ -232,6 +234,7 @@ impl ServerBuilder {
     pub fn new(dir: impl Into<PathBuf>) -> ServerBuilder {
         ServerBuilder {
             dir: dir.into(),
+            cache: None,
             scheduler: Slot::new("scheduler"),
             entity_tracker: Slot::new("entity-tracker"),
             chunk_storage: Slot::new("chunk-storage"),
@@ -276,6 +279,14 @@ impl ServerBuilder {
     /// Where the Vanilla data pack comes from (default: downloaded once into `cache/`).
     pub fn vanilla_pack(&mut self, pack: VanillaPack) -> &mut Self {
         self.vanilla_pack = pack;
+        self
+    }
+
+    /// Where the Vanilla data pack and the hardware score are cached, instead of `<dir>/cache`.
+    /// The cache holds nothing of a world: several servers may share one, and the first to
+    /// extract the pack wins (the parity harness runs a server per scenario).
+    pub fn cache_dir(&mut self, cache: impl Into<PathBuf>) -> &mut Self {
+        self.cache = Some(cache.into());
         self
     }
 
@@ -335,10 +346,11 @@ impl ServerBuilder {
         log::info!("Starting {}", self.version);
         let dir = self.dir;
         fs::create_dir_all(&dir).map_err(|e| StartError::io(&dir, e))?;
+        let cache = self.cache.unwrap_or_else(|| dir.join("cache"));
         log::info!("Loading properties");
         let mut config = Config::load(&dir)?;
         log::info!("Using profile {}", config.profile);
-        let (budget, hardware) = crate::hardware::Hardware::setup(&dir, &mut config, self.network);
+        let (budget, hardware) = crate::hardware::Hardware::setup(&cache, &mut config, self.network);
         if config.profile != Profile::Vanilla {
             log::info!(
                 "Profile \"{}\": {}. Set profile = \"vanilla\" for the most exact Vanilla \
@@ -364,7 +376,7 @@ impl ServerBuilder {
         phases.lap("config");
 
         // Plugins load first: they register commands, events and slot providers.
-        let plugins = crate::plugins::load(&dir, &config, &self.vanilla_pack);
+        let plugins = crate::plugins::load(&dir, &cache, &config, &self.vanilla_pack);
         phases.lap("plugins");
         let parallel = config.server.tick.parallel_dimensions;
         // One worker per core at a lower OS priority: the tick threads take a core whenever they
@@ -425,6 +437,7 @@ impl ServerBuilder {
         let prepared = crate::net::prepare(
             &config,
             &dir,
+            &cache,
             &level_dir,
             &self.vanilla_pack,
             &player_store,

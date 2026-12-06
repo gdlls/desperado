@@ -43,13 +43,21 @@ fn initial_spawn(profile: &str) -> [i32; 3] {
         PathBuf::from,
     );
     let cache = std::fs::canonicalize(&cache).unwrap_or(cache);
-    #[cfg(unix)]
-    std::os::unix::fs::symlink(&cache, dir.join("cache")).unwrap();
+    // The shared Vanilla pack cache, where the link `dir/cache` used to stand; that link was a
+    // symlink, which only the Unix build made, so Windows extracted a pack per test.
     let mut builder = ServerBuilder::new(&dir);
-    builder.vanilla_pack(VanillaPack::Download).network(false);
+    builder
+        .vanilla_pack(VanillaPack::Download)
+        .network(false)
+        .cache_dir(&cache);
     let mut server = builder.start().unwrap();
     server.stop();
     server.run();
+    assert!(
+        !dir.join("cache").exists(),
+        "the server directory has no Vanilla pack cache of its own: {}",
+        dir.display()
+    );
     let spawn = LevelData::read(&dir.join("world"))
         .unwrap()
         .and_then(|level| level.spawn)

@@ -28,8 +28,12 @@
 use std::collections::HashMap;
 use std::fs::{self, File};
 use std::io::Write;
+#[cfg(unix)]
 use std::os::unix::fs::MetadataExt;
+#[cfg(unix)]
 use std::os::unix::process::CommandExt;
+#[cfg(windows)]
+use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, SystemTime};
@@ -146,7 +150,13 @@ pub fn auto(repo: &Path) {
     let Ok(exe) = std::env::current_exe() else {
         return;
     };
-    let _ = Command::new("nice")
+    let _ = detached_sweep(&exe, repo);
+}
+
+/// Starts the sweep as a detached low-priority process.
+#[cfg(unix)]
+fn detached_sweep(exe: &Path, repo: &Path) -> std::io::Result<std::process::Child> {
+    Command::new("nice")
         .args(["-n", "19"])
         .arg(exe)
         .args(["clean-stale", "--auto-now"])
@@ -155,7 +165,24 @@ pub fn auto(repo: &Path) {
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .process_group(0)
-        .spawn();
+        .spawn()
+}
+
+/// Windows has no `nice`: the sweep starts detached (no console), in its own process group and
+/// at idle priority, the lowest there is.
+#[cfg(windows)]
+fn detached_sweep(exe: &Path, repo: &Path) -> std::io::Result<std::process::Child> {
+    const DETACHED_PROCESS: u32 = 0x0000_0008;
+    const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
+    const IDLE_PRIORITY_CLASS: u32 = 0x0000_0040;
+    Command::new(exe)
+        .args(["clean-stale", "--auto-now"])
+        .current_dir(repo)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .creation_flags(DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP | IDLE_PRIORITY_CLASS)
+        .spawn()
 }
 
 /// The sweep `auto` starts; writes its result into the stamp file.
@@ -494,7 +521,12 @@ fn disk_usage(path: &Path) -> u64 {
     let Ok(meta) = fs::symlink_metadata(path) else {
         return 0;
     };
+    // The blocks a file occupies on Unix; Windows keeps no such accounting in the metadata, so
+    // its length is used.
+    #[cfg(unix)]
     let mut bytes = meta.blocks() * 512;
+    #[cfg(not(unix))]
+    let mut bytes = meta.len();
     if meta.is_dir() {
         for entry in fs::read_dir(path).into_iter().flatten().flatten() {
             bytes += disk_usage(&entry.path());

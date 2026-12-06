@@ -255,6 +255,16 @@ impl ServerWorld {
         Self::with_scheduler(spec, Box::new(soulshale_server::InlineScheduler))
     }
 
+    /// [`ServerWorld::new`] with the urgent jobs of the tick phases on `helpers` threads
+    /// besides the tick thread ([`crate::phase_threads::PhaseThreads`]); background jobs stay
+    /// inline, so chunks still arrive in the tick that asks for them.
+    pub fn with_phase_threads(spec: &WorldSpec, helpers: usize) -> Result<Self, String> {
+        Self::with_scheduler(
+            spec,
+            Box::new(crate::phase_threads::PhaseThreads::new(helpers)),
+        )
+    }
+
     /// [`ServerWorld::new`] with the server's jobs on `scheduler` instead of inline (the
     /// stream-identity check runs the tick phases on threads).
     pub(crate) fn with_scheduler(
@@ -307,8 +317,9 @@ impl ServerWorld {
             PathBuf::from,
         );
         let cache = std::fs::canonicalize(&cache).unwrap_or(cache);
-        #[cfg(unix)]
-        std::os::unix::fs::symlink(&cache, dir.join("cache")).map_err(io)?;
+        // Every scenario server shares the one extracted Vanilla pack: the builder takes the
+        // cache directory itself, where the link `dir/cache` used to stand (a symlink, which
+        // only Unix got — Windows downloaded and extracted the pack into every scenario).
         let pack_dimensions = match &spec.datapack {
             Some(name) => install_datapack(&dir.join("world"), name)?,
             None => Vec::new(),
@@ -320,7 +331,8 @@ impl ServerWorld {
         builder
             .vanilla_pack(soulshale_server::VanillaPack::Download)
             .network(false)
-            .harness();
+            .harness()
+            .cache_dir(&cache);
         builder
             .scheduler(scheduler)
             .and_then(|b| {
@@ -497,8 +509,10 @@ impl ServerWorld {
     }
 
     /// [`crate::world::WorldFactory`] of scenarios across dimensions.
-    pub fn factory(spec: &WorldSpec, _execution: Execution) -> Box<dyn ScenarioWorld> {
-        Box::new(Self::new(spec).unwrap_or_else(|e| panic!("{e}")))
+    pub fn factory(spec: &WorldSpec, execution: Execution) -> Box<dyn ScenarioWorld> {
+        Box::new(
+            Self::with_scheduler(spec, scheduler_for(execution)).unwrap_or_else(|e| panic!("{e}")),
+        )
     }
 
     /// The level random of every world (and with `rand_value` the LCG of random tick
@@ -786,6 +800,24 @@ impl ServerWorld {
         packet: soulshale_protocol::sets::ServerboundPlay,
     ) -> Result<(), String> {
         self.send(name, packet)
+    }
+
+    /// The server's directory (the profiler writes its reports under `profiles/`).
+    pub(crate) fn dir(&self) -> &std::path::Path {
+        &self.dir
+    }
+
+    /// [`ScenarioWorld::step`] with its two halves timed apart, in milliseconds: the harness's
+    /// chunk settle and the server's tick. Benchmarks need the tick's time without the
+    /// settle's, which is an artefact of the harness and not part of a server tick.
+    pub(crate) fn step_timed(&mut self) -> (f64, f64) {
+        let started = std::time::Instant::now();
+        self.settle_chunks();
+        let settled = started.elapsed().as_secs_f64() * 1000.0;
+        let started = std::time::Instant::now();
+        self.server.step();
+        let ticked = started.elapsed().as_secs_f64() * 1000.0;
+        (settled, ticked)
     }
 }
 
@@ -1341,6 +1373,27 @@ fn scenario_stack(
     Ok(soulshale_game::item_nbt::stack_from_nbt(&c))
 }
 
+/// Helper threads of the tick phases under `Execution::Parallel`: the tick thread plus these,
+/// so a scenario's phases run on several threads at once and a difference from the serial run
+/// shows up in its trace.
+pub const PARITY_HELPERS: usize = 3;
+
+/// The scheduler of the scenario server. `Execution::Serial` runs every job inline on the
+/// calling thread; `Execution::Parallel` runs the urgent jobs of the tick phases on
+/// [`PARITY_HELPERS`] threads and keeps the background jobs inline, so chunks still arrive in
+/// the tick that asks for them.
+///
+/// `runner::check` compares a serial and a parallel recording of every scenario across
+/// dimensions. That comparison only means something because the two schedulers differ: a
+/// factory that returned the same scheduler for both would record one run twice and prove
+/// nothing (which is what it did before this was honoured).
+fn scheduler_for(execution: Execution) -> Box<dyn soulshale_server::Scheduler> {
+    match execution {
+        Execution::Serial => Box::new(soulshale_server::InlineScheduler),
+        Execution::Parallel => Box::new(crate::phase_threads::PhaseThreads::new(PARITY_HELPERS)),
+    }
+}
+
 /// The scenario world of a scenario: across dimensions on the server, else the headless
 /// level.
 pub fn factory(spec: &WorldSpec, execution: Execution) -> Box<dyn ScenarioWorld> {
@@ -1348,5 +1401,54 @@ pub fn factory(spec: &WorldSpec, execution: Execution) -> Box<dyn ScenarioWorld>
         ServerWorld::factory(spec, execution)
     } else {
         crate::game_world::GameWorld::factory(spec, execution)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{PARITY_HELPERS, scheduler_for};
+    use crate::world::Execution;
+    use soulshale_server::Scheduler;
+
+    /// The parallel recording of the verify mode has to run the tick phases on other threads.
+    #[test]
+    fn parallel_execution_runs_the_tick_phases_on_threads() {
+        assert!(PARITY_HELPERS > 0);
+        assert_eq!(scheduler_for(Execution::Serial).phase_helpers(), 0);
+        assert_eq!(
+            scheduler_for(Execution::Parallel).phase_helpers(),
+            PARITY_HELPERS
+        );
+    }
+
+    /// The scenario servers share the one extracted Vanilla pack: the builder takes the cache
+    /// directory itself, so no scenario downloads and extracts a pack into its own world
+    /// directory. That used to be a `dir/cache` symlink, which only the Unix build made: on
+    /// Windows every scenario across dimensions fetched the server jar again and wrote some
+    /// 9 900 files, which is what made the parity suite take hours.
+    #[test]
+    fn the_scenario_server_shares_the_vanilla_pack_cache() {
+        let scenario = crate::scenario::Scenario::all()
+            .expect("scenarios")
+            .into_iter()
+            .find(|s| s.name == "command_snbt_errors")
+            .expect("the scenario");
+        assert!(scenario.world.dimensions, "the scenario runs on the server");
+        let world = super::ServerWorld::new(&scenario.world).expect("the scenario world");
+        let cache = std::env::var_os("SOULSHALE_CACHE").map_or_else(
+            || std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/vanilla-cache"),
+            std::path::PathBuf::from,
+        );
+        let vanilla = cache.join("vanilla");
+        let complete = std::fs::read_dir(&vanilla)
+            .expect("the shared cache")
+            .filter_map(Result::ok)
+            .any(|e| e.path().join(".complete").exists());
+        assert!(complete, "the shared cache holds the extracted pack: {}", vanilla.display());
+        assert!(
+            !world.dir.join("cache").exists(),
+            "the scenario directory has no cache of its own: {}",
+            world.dir.display()
+        );
     }
 }

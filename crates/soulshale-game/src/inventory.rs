@@ -989,3 +989,47 @@ impl PlayerInventory {
         inv
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn hostile(value: i32, count: i32) -> ItemStack {
+        let mut bytes = Vec::new();
+        soulshale_protocol::codec::write_varint(&mut bytes, value);
+        let mut stack = ItemStack::new(soulshale_data::item::ids::STICK.0, count);
+        stack.set_component(
+            soulshale_protocol::components::ids::MAX_STACK_SIZE,
+            bytes.into(),
+        );
+        stack
+    }
+
+    /// A stack whose `max_stack_size` component is 0 or less used to make `place_back` loop for
+    /// ever: no slot had remaining space, the split part was empty, `add` refused it and the
+    /// stack never shrank. The world thread then spun until the watchdog killed the process.
+    #[test]
+    fn place_back_ends_with_a_hostile_max_stack_size() {
+        for value in [-1, 0, i32::MIN] {
+            let mut inv = PlayerInventory::default();
+            let mut drops = Vec::new();
+            inv.place_back(hostile(value, 5), false, &mut drops);
+            assert!(drops.is_empty(), "component {value} dropped {drops:?}");
+            let placed: i32 = inv.items.iter().map(|s| s.count).sum();
+            assert_eq!(placed, 5, "component {value}");
+        }
+    }
+
+    /// The same stack with no room left is dropped instead of looping.
+    #[test]
+    fn place_back_drops_a_hostile_stack_that_does_not_fit() {
+        let mut inv = PlayerInventory::default();
+        for slot in 0..inv.items.len() {
+            inv.items[slot] = hostile(1, 1);
+        }
+        let mut drops = Vec::new();
+        inv.place_back(hostile(-1, 3), false, &mut drops);
+        assert_eq!(drops.len(), 1);
+        assert_eq!(drops[0].stack.count, 3);
+    }
+}

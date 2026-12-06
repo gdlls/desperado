@@ -50,15 +50,23 @@ pub(crate) enum Out {
     Close,
 }
 
+/// What a queued message costs besides its payload: the message in the channel's block, the
+/// link to the next slot of the block and the allocator's rounding of its buffer. Counting only
+/// the payload let a client that stopped reading queue messages of a byte or less up to the
+/// byte limit while holding many times that in memory (SEC-17).
+const ENTRY_COST: usize = size_of::<Out>() + 8 + 32;
+
 impl Out {
-    /// The bytes this message counts against the connection's outbound limit.
+    /// What this message counts against the connection's outbound limit: its payload and what
+    /// it costs to hold it.
     fn queued(&self) -> usize {
-        match self {
+        let payload = match self {
             Out::Body(body) | Out::Untapped(body) => body.len(),
             Out::Shared(packet) => packet.len(),
             Out::Batch(frames, ..) => frames.len(),
             _ => 0,
-        }
+        };
+        payload.saturating_add(ENTRY_COST)
     }
 }
 
@@ -139,10 +147,12 @@ impl Outbound {
         )
     }
 
-    fn push(&self, msg: Out, bytes: usize) -> bool {
+    /// Queues `msg`; `more` is what it queues besides itself (the bodies of [`Urgent`]).
+    fn push(&self, msg: Out, more: usize) -> bool {
         if self.closed.load(Ordering::Relaxed) {
             return false;
         }
+        let bytes = msg.queued().saturating_add(more);
         let total = self
             .queued
             .fetch_add(bytes, Ordering::Relaxed)
@@ -176,15 +186,12 @@ impl Outbound {
 
     /// Queues a typed packet. Returns false if the connection is closed or overloaded.
     pub fn send<P: Packet>(&self, packet: &P) -> bool {
-        let body = encode_body(packet);
-        let n = body.len();
-        self.push(Out::Body(body), n)
+        self.push(Out::Body(encode_body(packet)), 0)
     }
 
     /// Queues an encoded body.
     pub fn send_body(&self, body: Vec<u8>) -> bool {
-        let n = body.len();
-        self.push(Out::Body(body), n)
+        self.push(Out::Body(body), 0)
     }
 
     /// Queues an encoded body that the listeners of the packet tap do not see (a packet a
@@ -193,7 +200,7 @@ impl Outbound {
     pub fn send_untapped(&self, body: Vec<u8>) -> bool {
         let n = body.len();
         if !Urgent::current(self.connection) {
-            return self.push(Out::Untapped(body), n);
+            return self.push(Out::Untapped(body), 0);
         }
         if self.closed.load(Ordering::Relaxed) {
             return false;
@@ -228,8 +235,7 @@ impl Outbound {
     /// the broadcast stage there ([`PacketTap::shared`]). `mark` lets the writer skip looking
     /// into the batch ([`PacketTap::batch_mark`]); [`BatchMark::UNKNOWN`] is always right.
     pub fn send_batch(&self, frames: Vec<u8>, threshold: Option<usize>, mark: BatchMark) -> bool {
-        let n = frames.len();
-        self.push(Out::Batch(frames, threshold, mark), n)
+        self.push(Out::Batch(frames, threshold, mark), 0)
     }
 
     /// The compression threshold the connection's writer uses once everything queued so far
@@ -249,7 +255,7 @@ impl Outbound {
 
     /// Queues a shared packet.
     pub fn send_shared(&self, packet: &Arc<SharedPacket>) -> bool {
-        self.push(Out::Shared(Arc::clone(packet)), packet.len())
+        self.push(Out::Shared(Arc::clone(packet)), 0)
     }
 
     pub(crate) fn control(&self, msg: Out) -> bool {
@@ -263,6 +269,9 @@ impl Outbound {
     /// Flushes what is queued and closes the connection.
     pub fn close(&self) {
         if !self.closed.swap(true, Ordering::Relaxed) {
+            // Counted like every other message, so that the writer's subtraction of it leaves
+            // the connection's count at zero.
+            self.queued.fetch_add(ENTRY_COST, Ordering::Relaxed);
             let _ = self.tx.send(Out::Close);
             self.flushes.notify.notify_one();
         }
@@ -795,7 +804,7 @@ pub(crate) async fn tcp_writer(
             let (early, msg) = ordered(&mut tap, &rx.urgent, msg, &mut wire.codec);
             let consumed = early
                 .iter()
-                .map(Vec::len)
+                .map(|body| body.len().saturating_add(ENTRY_COST))
                 .fold(consumed, usize::saturating_add);
             for msg in early.into_iter().map(Out::Untapped).chain(msg) {
                 record(&sent, ms, &msg);
@@ -883,7 +892,7 @@ pub(crate) async fn virtual_writer(
         queued.fetch_sub(msg.queued(), Ordering::Relaxed);
         let (early, msg) = ordered(&mut tap, &rx.urgent, msg, &mut codec);
         let early = early.into_iter().map(|body| {
-            queued.fetch_sub(body.len(), Ordering::Relaxed);
+            queued.fetch_sub(body.len().saturating_add(ENTRY_COST), Ordering::Relaxed);
             Out::Untapped(body)
         });
         for msg in early.chain(msg) {
@@ -1230,5 +1239,79 @@ mod tests {
                 .is_none()
             );
         }
+    }
+
+    /// What a message counts against the limit is its payload and what it costs to hold it.
+    #[test]
+    fn a_message_counts_for_what_it_costs_to_hold() {
+        // The message itself and the link to the next slot of the channel's block.
+        assert!(ENTRY_COST >= size_of::<Out>() + 8);
+        assert_eq!(Out::Wake.queued(), ENTRY_COST);
+        assert_eq!(Out::State(State::Play).queued(), ENTRY_COST);
+        assert_eq!(Out::Body(vec![0; 10]).queued(), 10 + ENTRY_COST);
+        assert_eq!(Out::Untapped(vec![0; 3]).queued(), 3 + ENTRY_COST);
+    }
+
+    /// A client that stops reading must not be able to queue messages far beyond the limit by
+    /// making each of them tiny: what it holds is counted, not just the payload.
+    #[test]
+    fn tiny_messages_are_limited_by_what_they_cost() {
+        let limit = 64 * 1024;
+        let (out, _rx, queued) = Outbound::new(limit, 1);
+        let mut accepted = 0usize;
+        for _ in 0..limit {
+            if !out.send_body(Vec::new()) {
+                break;
+            }
+            accepted += 1;
+        }
+        assert!(
+            out.is_closed(),
+            "{accepted} empty messages were queued without reaching the limit of {limit}"
+        );
+        assert!(
+            accepted <= limit / ENTRY_COST,
+            "{accepted} messages were queued for a limit of {limit}"
+        );
+        // The message that went over the limit and the closing one.
+        assert!(queued.load(Ordering::Relaxed) <= limit + 2 * ENTRY_COST);
+    }
+
+    /// What the senders add to the connection's count is what the writer takes off it: the
+    /// count is zero once everything is written, or the limit and `is_congested` would drift.
+    #[test]
+    fn the_count_is_zero_once_the_writer_took_everything() {
+        let Ok(rt) = tokio::runtime::Builder::new_current_thread().build() else {
+            panic!("runtime");
+        };
+        rt.block_on(async {
+            let (out, rx, queued) = Outbound::new(1 << 20, 7);
+            let (tx, mut sink) = mpsc::channel::<Vec<u8>>(64);
+            let writer = tokio::spawn(virtual_writer(
+                tx,
+                rx,
+                Arc::clone(&queued),
+                out.sent_log(),
+                Arc::new(PacketTap::new()),
+                Peer::default(),
+            ));
+            let shared = Arc::new(SharedPacket::new(vec![9, 1, 2]));
+            let frames = batch(&[vec![5, 1], vec![6, 2]], None);
+            assert!(out.send_body(vec![1, 2, 3]));
+            assert!(out.send_shared(&shared));
+            assert!(out.send_batch(frames, None, BatchMark::UNKNOWN));
+            assert!(out.send_untapped(vec![4, 5]));
+            assert!(out.control(Out::State(State::Play)));
+            assert!(out.control(Out::Wake));
+            assert!(queued.load(Ordering::Relaxed) > 0);
+            out.close();
+            assert!(writer.await.is_ok());
+            let mut written = 0;
+            while let Ok(body) = sink.try_recv() {
+                written += body.len();
+            }
+            assert!(written > 0, "the bodies went out");
+            assert_eq!(queued.load(Ordering::Relaxed), 0);
+        });
     }
 }

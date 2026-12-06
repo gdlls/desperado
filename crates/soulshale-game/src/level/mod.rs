@@ -47,6 +47,7 @@ pub type SharedRandomSequences = Arc<std::sync::Mutex<RandomSequences>>;
 #[cfg(test)]
 pub(crate) mod tests;
 
+use std::collections::VecDeque;
 use std::sync::Arc;
 
 use soulshale_base::hash::{FxHashMap, FxHashSet};
@@ -277,9 +278,12 @@ pub struct Level {
     wire_signals: bool,
     /// What redstone wire cascades read again and again ([`redstone_memo`]).
     pub(crate) redstone_memo: redstone_memo::RedstoneMemo,
-    /// `RedstoneTorchBlock.RECENT_TOGGLES` of this level: torch positions and when they turned
-    /// off, oldest first.
-    pub(crate) torch_toggles: Vec<(BlockPos, i64)>,
+    /// `RedstoneTorchBlock.RECENT_TOGGLES` of this level: when each torch position turned off,
+    /// oldest first per position. Vanilla keeps a `Map<BlockPos, List<Long>>`; a flat list
+    /// would make every torch tick scan the toggles of the whole level.
+    pub(crate) torch_toggles: FxHashMap<BlockPos, VecDeque<i64>>,
+    /// The game time of the last sweep of [`Self::torch_toggles`].
+    pub(crate) torch_toggle_sweep: i64,
     /// Scratch list of [`Level::tick_chunk_runtime`].
     chunk_scratch: Vec<ChunkPos>,
     /// Scratch list of the visibility changes.
@@ -451,7 +455,8 @@ impl Level {
             handling_tick: false,
             wire_signals: true,
             redstone_memo: redstone_memo::RedstoneMemo::default(),
-            torch_toggles: Vec::new(),
+            torch_toggles: FxHashMap::default(),
+            torch_toggle_sweep: 0,
             chunk_scratch: Vec::new(),
             visibility_scratch: Vec::new(),
             pending_entity_loads: Vec::new(),
