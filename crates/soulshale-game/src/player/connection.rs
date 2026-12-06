@@ -279,6 +279,24 @@ pub struct ChatContext<'a> {
     pub settings: &'a ChatSettings,
 }
 
+/// What one call of [`Connection::take_ahead`] spent, for measurement only.
+///
+/// The two stages differ in kind: `take_nanos` is one uncontended-looking lock of the player's
+/// inbound queue and a move of its packets, `collide_nanos` is the collision work itself
+/// against the blocks. Which of them grows when the call runs on a helper thread says where a
+/// parallel phase loses. Reading the clock twice inside the call costs about a tenth of a
+/// microsecond, so a caller that sums these must not compare its wall time with a run without
+/// the counters.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct AheadCost {
+    /// Nanoseconds moving this tick's packets out of the inbound queue.
+    pub take_nanos: u64,
+    /// Nanoseconds working out the collisions of those packets' moves.
+    pub collide_nanos: u64,
+    /// Packets taken.
+    pub packets: usize,
+}
+
 /// A player's connection: packet queues and per-connection protocol state.
 pub struct Connection {
     /// Clientbound packets.
@@ -482,22 +500,34 @@ impl Connection {
     /// Takes this tick's packets (at most `budget`) before [`Connection::handle_packets`]
     /// and works out the collisions of their moves into `out`
     /// ([`super::Movement::collide_ahead`]), read-only towards the world and on any thread.
-    /// `ctx` and `body` are those the handling starts with.
+    /// `ctx` and `body` are those the handling starts with. Returns what the two stages cost
+    /// ([`AheadCost`]).
     pub fn take_ahead(
         &mut self,
         budget: usize,
         body: &super::movement::Body,
         ctx: MoveContext<'_>,
         out: &mut super::movement::MovesAhead,
-    ) {
+    ) -> AheadCost {
+        let started = std::time::Instant::now();
         self.taken.clear();
         self.taken_ahead = Some(self.inbound.take(budget, &mut self.taken).is_err());
+        let packets = self.taken.len();
+        let taken_at = std::time::Instant::now();
         let ctx = MoveContext {
             chunks: Some(&self.chunks),
             ..ctx
         };
         self.movement
             .collide_ahead(self.taken.iter().map(|i| &i.packet), body, ctx, out);
+        let collided_at = std::time::Instant::now();
+        AheadCost {
+            take_nanos: u64::try_from(taken_at.duration_since(started).as_nanos())
+                .unwrap_or(u64::MAX),
+            collide_nanos: u64::try_from(collided_at.duration_since(taken_at).as_nanos())
+                .unwrap_or(u64::MAX),
+            packets,
+        }
     }
 
     fn handle(

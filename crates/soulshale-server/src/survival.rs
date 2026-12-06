@@ -9,6 +9,7 @@
 )]
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use soulshale_base::hash::FxHashMap;
 use soulshale_base::random::LegacyRandom;
@@ -68,6 +69,24 @@ impl BlockAccess for WorldBlocks<'_> {
     }
 }
 
+/// Walks worked out ahead on the tick phase threads, of both kinds ([`inside_ahead`] here and
+/// the pressure plates' in [`crate::world::ServerWorld::players_inside_blocks`]); a part adds
+/// its own players' walks once, after its last player.
+static WALKS_WORKED_OUT: AtomicU64 = AtomicU64::new(0);
+
+/// Adds the walks one part worked out ahead.
+pub(crate) fn note_walks_worked_out(walks: u64) {
+    WALKS_WORKED_OUT.fetch_add(walks, Ordering::Relaxed);
+}
+
+/// How many walks have been worked out ahead on the tick phase threads since the last read.
+///
+/// The counter is process-wide and never reset; take the difference between two reads. What
+/// the players' ticks made of them is in [`soulshale_game::survival::inside::walk_ahead_stats`].
+pub fn walks_worked_out() -> u64 {
+    WALKS_WORKED_OUT.load(Ordering::Relaxed)
+}
+
 /// The players' walks through the blocks of their tick (`applyEffectsFromBlocks`) worked out
 /// ahead into `out` (by player row), in parallel against the blocks as they are now; each
 /// player's tick takes its walk only for the same way while the blocks are unchanged.
@@ -83,8 +102,11 @@ fn inside_ahead(
     out.resize_with(rows.len(), Default::default);
     compute.parts(
         &mut out[..rows.len()],
-        crate::players::AHEAD_PART,
+        crate::players::ahead_part(),
         |offset, part| {
+            // Summed here and added once per part: a part that touched a shared atomic per
+            // player would measure its own contention.
+            let mut walked = 0u64;
             for (out, (id, player)) in part
                 .iter_mut()
                 .zip(ids[offset..].iter().zip(&rows[offset..]))
@@ -93,7 +115,7 @@ fn inside_ahead(
                 let Some(e) = store.get(*id) else {
                     continue;
                 };
-                soulshale_game::survival::blocks::inside_blocks_ahead(
+                walked += u64::from(soulshale_game::survival::blocks::inside_blocks_ahead(
                     blocks,
                     facts,
                     e.dims(),
@@ -101,8 +123,9 @@ fn inside_ahead(
                     &player.connection.movement.path,
                     e.pos(),
                     out,
-                );
+                ));
             }
+            note_walks_worked_out(walked);
         },
     );
 }

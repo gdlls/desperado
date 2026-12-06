@@ -58,15 +58,42 @@ const LATENCY_UPDATE_TICKS: u64 = 600;
 /// would cost more than it saves.
 const AHEAD_MIN_PLAYERS: usize = 16;
 /// Players per part of the work done ahead.
-pub(crate) const AHEAD_PART: usize = 8;
+const AHEAD_PART: usize = 8;
+
+/// The players per part of the work done ahead: [`AHEAD_PART`], or what
+/// `SOULSHALE_AHEAD_PART` says for measurement. An unset, unparsable or zero value keeps the
+/// compiled-in constant.
+///
+/// With `players` players a part holds `players / parts` of them, so a larger value means
+/// fewer, larger parts: the way to tell what a part costs by itself from what the threads
+/// cost. [`Compute::parts`] never splits finer than one part per `min_part` items, so the
+/// value cannot make a part hold fewer players than it already does.
+pub(crate) fn ahead_part() -> usize {
+    static OVERRIDE: OnceLock<Option<usize>> = OnceLock::new();
+    OVERRIDE
+        .get_or_init(|| {
+            std::env::var("SOULSHALE_AHEAD_PART")
+                .ok()
+                .and_then(|v| v.parse::<usize>().ok())
+                .filter(|v| *v > 0)
+        })
+        .unwrap_or(AHEAD_PART)
+}
 
 /// Whether the per-player work of a phase is worked out ahead in parallel for `players`
 /// players: with several tick phase threads and enough players.
 ///
 /// `SOULSHALE_AHEAD_MIN_PLAYERS` raises the bound for measurement; it never lowers it below
 /// the compiled-in one, and an unset or unparsable value keeps the compiled-in constant.
+///
+/// `SOULSHALE_AHEAD_FORCE=1` makes the work run ahead even with a single tick phase thread,
+/// which the compiled-in rule never does. That is for measurement only: it is the one way to
+/// see what the same code costs on one thread, and without it the single-thread side of a
+/// comparison would be a different code path altogether. The outcome is the same either way
+/// (a part with one thread runs inline), so it changes no behaviour but which code runs where.
 pub(crate) fn works_ahead(compute: &Compute, players: usize) -> bool {
     static OVERRIDE: OnceLock<Option<usize>> = OnceLock::new();
+    static FORCE: OnceLock<bool> = OnceLock::new();
     let min = OVERRIDE
         .get_or_init(|| {
             std::env::var("SOULSHALE_AHEAD_MIN_PLAYERS")
@@ -75,13 +102,95 @@ pub(crate) fn works_ahead(compute: &Compute, players: usize) -> bool {
         })
         .unwrap_or(AHEAD_MIN_PLAYERS)
         .max(AHEAD_MIN_PLAYERS);
-    compute.phase_threads() > 1 && players >= min
+    let force = *FORCE
+        .get_or_init(|| std::env::var("SOULSHALE_AHEAD_FORCE").is_ok_and(|v| v == "1"));
+    force || (compute.phase_threads() > 1 && players >= min)
 }
 
 /// Viewers per fan-out job at least: fewer are sent on the world thread.
 const FAN_OUT_VIEWERS_PER_JOB: usize = 64;
 /// Pairs (message, viewer) per fan-out job at least: fewer are copied on the world thread.
 const FAN_OUT_PAIRS_PER_JOB: usize = 64 * 1024;
+
+// Measurement of the two stages of the work done ahead (`Connection::take_ahead`), apart from
+// `part_nanos` (which sums the whole part body). A part adds its own totals once, after its
+// last player, so the counters cost a part nothing while it runs.
+static AHEAD_TAKE_NANOS: AtomicU64 = AtomicU64::new(0);
+static AHEAD_COLLIDE_NANOS: AtomicU64 = AtomicU64::new(0);
+static AHEAD_PACKETS: AtomicU64 = AtomicU64::new(0);
+static AHEAD_WORKED_OUT: AtomicU64 = AtomicU64::new(0);
+static AHEAD_PLAYERS: AtomicU64 = AtomicU64::new(0);
+static AHEAD_EMPTY_PLAYERS: AtomicU64 = AtomicU64::new(0);
+static AHEAD_MAX_TAKE_NANOS: AtomicU64 = AtomicU64::new(0);
+static AHEAD_MAX_COLLIDE_NANOS: AtomicU64 = AtomicU64::new(0);
+
+/// What one part of the work done ahead spent, summed over its players.
+///
+/// A part keeps one of these on its own stack and hands it over once when it is done: nothing
+/// shared is written while the part runs.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct AheadPartCost {
+    /// Nanoseconds moving the players' packets out of their inbound queues.
+    pub take_nanos: u64,
+    /// Nanoseconds working out the collisions of those packets' moves.
+    pub collide_nanos: u64,
+    /// Packets taken.
+    pub packets: u64,
+    /// Collisions worked out ahead (the handling takes them while the blocks are unchanged).
+    pub worked_out: u64,
+    /// Players the part worked on.
+    pub players: u64,
+    /// Of those, the ones whose queue was empty.
+    pub empty_players: u64,
+    /// The longest `take_nanos` of one player.
+    pub max_take_nanos: u64,
+    /// The longest `collide_nanos` of one player.
+    pub max_collide_nanos: u64,
+}
+
+impl AheadPartCost {
+    /// Adds what one more player spent.
+    pub(crate) fn add(&mut self, spent: soulshale_game::player::AheadCost, worked_out: u64) {
+        self.take_nanos += spent.take_nanos;
+        self.collide_nanos += spent.collide_nanos;
+        self.packets += spent.packets as u64;
+        self.worked_out += worked_out;
+        self.players += 1;
+        self.empty_players += u64::from(spent.packets == 0);
+        self.max_take_nanos = self.max_take_nanos.max(spent.take_nanos);
+        self.max_collide_nanos = self.max_collide_nanos.max(spent.collide_nanos);
+    }
+}
+
+/// Adds what one part of the work done ahead spent to the counters [`ahead_cost_stats`] reads.
+pub(crate) fn note_ahead_cost(part: AheadPartCost) {
+    AHEAD_TAKE_NANOS.fetch_add(part.take_nanos, Ordering::Relaxed);
+    AHEAD_COLLIDE_NANOS.fetch_add(part.collide_nanos, Ordering::Relaxed);
+    AHEAD_PACKETS.fetch_add(part.packets, Ordering::Relaxed);
+    AHEAD_WORKED_OUT.fetch_add(part.worked_out, Ordering::Relaxed);
+    AHEAD_PLAYERS.fetch_add(part.players, Ordering::Relaxed);
+    AHEAD_EMPTY_PLAYERS.fetch_add(part.empty_players, Ordering::Relaxed);
+    AHEAD_MAX_TAKE_NANOS.fetch_max(part.max_take_nanos, Ordering::Relaxed);
+    AHEAD_MAX_COLLIDE_NANOS.fetch_max(part.max_collide_nanos, Ordering::Relaxed);
+}
+
+/// What the two stages of the work done ahead cost since the last read.
+///
+/// The sums are per process and never reset; take the difference between two reads. The two
+/// longest ones are the largest single player since the process started and cannot be told
+/// apart by a difference, so a run that wants its own maximum needs a process of its own.
+pub fn ahead_cost_stats() -> AheadPartCost {
+    AheadPartCost {
+        take_nanos: AHEAD_TAKE_NANOS.load(Ordering::Relaxed),
+        collide_nanos: AHEAD_COLLIDE_NANOS.load(Ordering::Relaxed),
+        packets: AHEAD_PACKETS.load(Ordering::Relaxed),
+        worked_out: AHEAD_WORKED_OUT.load(Ordering::Relaxed),
+        players: AHEAD_PLAYERS.load(Ordering::Relaxed),
+        empty_players: AHEAD_EMPTY_PLAYERS.load(Ordering::Relaxed),
+        max_take_nanos: AHEAD_MAX_TAKE_NANOS.load(Ordering::Relaxed),
+        max_collide_nanos: AHEAD_MAX_COLLIDE_NANOS.load(Ordering::Relaxed),
+    }
+}
 
 // Measurement of the two stages of a fan-out, apart from `part_nanos` (which sums both).
 static FILL_NANOS: AtomicU64 = AtomicU64::new(0);

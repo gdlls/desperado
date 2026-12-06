@@ -640,10 +640,12 @@ pub fn sweep(cfg: &Config, helpers: &[usize]) -> Result<Vec<Run>, String> {
         let before = fan_out_counters();
         let ahead_before = ahead_counters();
         let walk_before = walk_counters();
+        let cost_before = ahead_cost_counters();
         let run = run(cfg, n)?;
         let after = fan_out_counters();
         let ahead_after = ahead_counters();
         let walk_after = walk_counters();
+        let cost_after = ahead_cost_counters();
         println!("{}", run.line());
         println!("{}", run.resources.line());
         println!("{}", fan_out_line(before, after, run.resources.ticks));
@@ -652,14 +654,45 @@ pub fn sweep(cfg: &Config, helpers: &[usize]) -> Result<Vec<Run>, String> {
             "{}",
             walk_line(walk_before, walk_after, run.resources.ticks)
         );
+        println!(
+            "{}",
+            ahead_cost_line(cost_before, cost_after, run.resources.ticks)
+        );
         runs.push(run);
     }
     Ok(runs)
 }
 
+fn ahead_cost_counters() -> soulshale_server::AheadPartCost {
+    soulshale_server::ahead_cost_stats()
+}
+
+/// What the two stages of the work done ahead cost per measured tick. The two longest ones are
+/// the process's largest single player so far, not this run's.
+fn ahead_cost_line(
+    before: soulshale_server::AheadPartCost,
+    after: soulshale_server::AheadPartCost,
+    ticks: usize,
+) -> String {
+    let ticks = ticks.max(1) as f64;
+    let per = |b: u64, a: u64| a.saturating_sub(b) as f64 / ticks;
+    format!(
+        "ahead-cost: take {:>6.3} ms/tick, collide {:>6.3} ms/tick over {:>6.1} players \
+         ({:>5.1} without packets, {:>5.1} packets/tick); longest player so far: take \
+         {:>6.1} us, collide {:>6.1} us",
+        per(before.take_nanos, after.take_nanos) / 1_000_000.0,
+        per(before.collide_nanos, after.collide_nanos) / 1_000_000.0,
+        per(before.players, after.players),
+        per(before.empty_players, after.empty_players),
+        per(before.packets, after.packets),
+        after.max_take_nanos as f64 / 1000.0,
+        after.max_collide_nanos as f64 / 1000.0,
+    )
+}
+
 fn walk_counters() -> [u64; 3] {
-    let (a, b, c) = soulshale_game::survival::inside::walk_ahead_stats();
-    [a, b, c]
+    let (a, b) = soulshale_game::survival::inside::walk_ahead_stats();
+    [soulshale_server::walks_worked_out(), a, b]
 }
 
 /// What the walks through the blocks worked out ahead were worth per measured tick.
@@ -683,8 +716,13 @@ fn walk_line(before: [u64; 3], after: [u64; 3], ticks: usize) -> String {
 }
 
 fn ahead_counters() -> [u64; 4] {
-    let (a, b, c, d) = soulshale_game::player::ahead_stats();
-    [a, b, c, d]
+    let (a, b, c) = soulshale_game::player::ahead_stats();
+    [
+        soulshale_server::ahead_cost_stats().worked_out,
+        a,
+        b,
+        c,
+    ]
 }
 
 /// What the collisions worked out ahead were worth per measured tick.

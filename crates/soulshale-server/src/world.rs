@@ -1396,11 +1396,15 @@ impl ServerWorld {
             let (level, ids) = (&self.level, &self.player_scratch);
             compute.parts(
                 &mut self.plates_ahead[..ids.len()],
-                crate::players::AHEAD_PART,
+                crate::players::ahead_part(),
                 |offset, part| {
+                    // Summed here and added once per part: a part that touched a shared atomic
+                    // per player would measure its own contention.
+                    let mut walked = 0u64;
                     for (out, &id) in part.iter_mut().zip(&ids[offset..]) {
-                        plate::plates_ahead(level, id, out);
+                        walked += u64::from(plate::plates_ahead(level, id, out));
                     }
+                    crate::survival::note_walks_worked_out(walked);
                 },
             );
         } else if !self.plates_ahead.is_empty() {

@@ -893,12 +893,9 @@ impl Movement {
             on_ground = flags.on_ground;
             last_good = pos;
         }
-        AHEAD_WORKED_OUT.fetch_add(u64::from(out.len), Ordering::Relaxed);
     }
 }
 
-/// Collisions [`Movement::collide_ahead`] worked out on the tick phase threads.
-static AHEAD_WORKED_OUT: AtomicU64 = AtomicU64::new(0);
 /// Collisions the handling took from what was worked out ahead.
 static AHEAD_TAKEN: AtomicU64 = AtomicU64::new(0);
 /// Collisions the handling had to work out itself although an answer was worked out ahead: the
@@ -909,14 +906,17 @@ static AHEAD_STALE: AtomicU64 = AtomicU64::new(0);
 static AHEAD_ABSENT: AtomicU64 = AtomicU64::new(0);
 
 /// What the collision answers worked out ahead were worth since the last read, as
-/// `(worked out ahead, taken by the handling, worked out again, no answer ahead)`.
+/// `(taken by the handling, worked out again, no answer ahead)`.
 ///
-/// `taken` against `worked out` says whether the threads' work paid off: a low share means the
-/// answers were mostly dropped and the pass cost thread time for nothing. The counters are
+/// `taken` against the collisions worked out ahead (the server counts those once per part, see
+/// [`MovesAhead::len`]) says whether the threads' work paid off: a low share means the answers
+/// were mostly dropped and the pass cost thread time for nothing. The counters are
 /// process-wide and never reset; take the difference between two reads.
-pub fn ahead_stats() -> (u64, u64, u64, u64) {
+///
+/// Only the handling counts here, and it runs on one thread. A counter a parallel part wrote
+/// per player would share its cache line with these and slow the parts it is meant to measure.
+pub fn ahead_stats() -> (u64, u64, u64) {
     (
-        AHEAD_WORKED_OUT.load(Ordering::Relaxed),
         AHEAD_TAKEN.load(Ordering::Relaxed),
         AHEAD_STALE.load(Ordering::Relaxed),
         AHEAD_ABSENT.load(Ordering::Relaxed),
@@ -933,6 +933,19 @@ pub struct MovesAhead {
 }
 
 impl MovesAhead {
+    /// How many collisions [`Movement::collide_ahead`] worked out into this.
+    ///
+    /// For a caller that sums it over a part's players and adds the sum once: a part must not
+    /// touch a shared counter per player.
+    pub fn len(&self) -> usize {
+        usize::from(self.len)
+    }
+
+    /// Whether nothing was worked out.
+    pub fn is_empty(&self) -> bool {
+        self.len == 0
+    }
+
     /// The answer for exactly `input`, if the blocks still have the stamp it was worked out
     /// with.
     fn answer(

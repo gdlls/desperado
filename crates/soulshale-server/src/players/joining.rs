@@ -1,7 +1,7 @@
 //! Joining players and their incoming packets.
 
 use super::{
-    AHEAD_PART, Arrival, PACKETS_PER_TICK, WorldBlocks, WorldPlayers, actor_of, arrival, body_of,
+    ahead_part, Arrival, PACKETS_PER_TICK, WorldBlocks, WorldPlayers, actor_of, arrival, body_of,
     chunk_of, game_mode, works_ahead,
 };
 use crate::blocks::WorldLevel;
@@ -734,8 +734,11 @@ impl WorldPlayers {
         compute.parts_zip(
             rows,
             &mut self.moves_ahead,
-            AHEAD_PART,
+            ahead_part(),
             |offset, rows, out| {
+                // Summed here and added to the counters once per part: a part that touched a
+                // shared atomic per player would measure its own contention.
+                let mut cost = super::AheadPartCost::default();
                 for (i, (player, out)) in rows.iter_mut().zip(out).enumerate() {
                     let Some(entity) = ids.get(offset + i).and_then(|&id| store.get(id)) else {
                         continue;
@@ -762,10 +765,13 @@ impl WorldPlayers {
                         sleeping: player.survival.sleeping_pos.is_some(),
                         ..ctx
                     };
-                    player
+                    let spent = player
                         .connection
                         .take_ahead(PACKETS_PER_TICK, &body, ctx, out);
+                    let worked_out = out.len() as u64;
+                    cost.add(spent, worked_out);
                 }
+                super::note_ahead_cost(cost);
             },
         );
         true

@@ -533,6 +533,7 @@ pub type InsideAhead = super::inside::WalkAhead<(Inside, Vec<super::inside::Cell
 
 /// [`inside_blocks`] of `movements` finished at `pos` ([`super::inside::finish`]) into `out`,
 /// read-only and on any thread; [`super::inside::WalkAhead::get`] hands it to the tick.
+/// Returns whether it worked a walk out (`out` keeps nothing otherwise).
 pub fn inside_blocks_ahead(
     blocks: &dyn BlockAccess,
     facts: &BlockFacts,
@@ -541,13 +542,15 @@ pub fn inside_blocks_ahead(
     movements: &[super::inside::Movement],
     pos: soulshale_base::Vec3,
     out: &mut InsideAhead,
-) {
-    if let Some((path, (inside, cells))) = out.start(blocks, dims, fast_fall, movements, pos) {
-        cells.clear();
-        *inside = inside_blocks(blocks, facts, dims, fast_fall, path, |cell| {
-            cells.push(*cell)
-        });
-    }
+) -> bool {
+    let Some((path, (inside, cells))) = out.start(blocks, dims, fast_fall, movements, pos) else {
+        return false;
+    };
+    cells.clear();
+    *inside = inside_blocks(blocks, facts, dims, fast_fall, path, |cell| {
+        cells.push(*cell)
+    });
+    true
 }
 
 /// The blocks an entity of the size `dims` is inside on the movements of a tick

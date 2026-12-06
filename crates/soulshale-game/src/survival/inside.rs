@@ -102,7 +102,6 @@ impl<T> WalkAhead<T> {
         self.path.clear();
         self.path.extend_from_slice(path);
         finish(&mut self.path, pos, pos);
-        WALK_WORKED_OUT.fetch_add(1, Ordering::Relaxed);
         Some((&self.path, &mut self.value))
     }
 
@@ -141,8 +140,6 @@ impl<T> WalkAhead<T> {
     }
 }
 
-/// Walks [`WalkAhead::start`] worked out on the tick phase threads.
-static WALK_WORKED_OUT: AtomicU64 = AtomicU64::new(0);
 /// Walks the tick took from what was worked out ahead.
 static WALK_TAKEN: AtomicU64 = AtomicU64::new(0);
 /// Walks the tick had to walk itself although one was worked out ahead: the blocks changed, or
@@ -150,13 +147,16 @@ static WALK_TAKEN: AtomicU64 = AtomicU64::new(0);
 static WALK_STALE: AtomicU64 = AtomicU64::new(0);
 
 /// What the walks worked out ahead were worth since the last read, as
-/// `(worked out ahead, taken by the tick, walked again)`.
+/// `(taken by the tick, walked again)`.
 ///
-/// `taken` against `worked out` says whether the threads' work paid off. The counters are
-/// process-wide and never reset; take the difference between two reads.
-pub fn walk_ahead_stats() -> (u64, u64, u64) {
+/// `taken` against the walks started ahead (a caller counts those, see [`WalkAhead::start`])
+/// says whether the threads' work paid off. The counters are process-wide and never reset;
+/// take the difference between two reads.
+///
+/// Only the tick counts here, and it runs on one thread. A counter a parallel part wrote per
+/// player would share its cache line with these and slow the parts it is meant to measure.
+pub fn walk_ahead_stats() -> (u64, u64) {
     (
-        WALK_WORKED_OUT.load(Ordering::Relaxed),
         WALK_TAKEN.load(Ordering::Relaxed),
         WALK_STALE.load(Ordering::Relaxed),
     )

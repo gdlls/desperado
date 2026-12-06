@@ -313,24 +313,27 @@ pub fn for_each_inside(
 pub type PlatesAhead = crate::survival::inside::WalkAhead<Vec<BlockPos>>;
 
 /// The blocks [`check_inside_blocks`] of the player `entity` would walk now, into `out`;
-/// read-only and on any thread.
-pub fn plates_ahead(level: &Level, entity: EntityId, out: &mut PlatesAhead) {
+/// read-only and on any thread. Returns whether it worked a walk out (`out` keeps nothing
+/// otherwise).
+pub fn plates_ahead(level: &Level, entity: EntityId, out: &mut PlatesAhead) -> bool {
     out.clear();
     let Some(player) = level.entities.player(entity) else {
-        return;
+        return false;
     };
     let Some(e) = level.entities.store.get(entity) else {
-        return;
+        return false;
     };
     if player.unseen() {
-        return;
+        return false;
     }
     let path = &player.connection.movement.path;
     let view = level.view();
-    if let Some((path, cells)) = out.start(&view, e.dims(), false, path, e.pos()) {
-        cells.clear();
-        for_each_inside(level, e.dims(), path, |pos| cells.push(pos));
-    }
+    let Some((path, cells)) = out.start(&view, e.dims(), false, path, e.pos()) else {
+        return false;
+    };
+    cells.clear();
+    for_each_inside(level, e.dims(), path, |pos| cells.push(pos));
+    true
 }
 
 /// `entityInside` of the blocks of [`for_each_inside`], right away; `ahead` may have them
